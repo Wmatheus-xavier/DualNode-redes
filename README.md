@@ -87,11 +87,7 @@ sequenceDiagram
     Note over L: lobby pode cair aqui sem afetar a partida
 ```
 
-<<<<<<< HEAD
-Depois do `MATCH_START`, **nenhuma mensagem de jogo passa pelo lobby**. Como o processo do jogador cuida da partida em um único laço e não atende o TCP durante ela, o lobby **não envia `PING` a quem está em partida** (estado `IN_GAME`). A conexão continua aberta: no fim, o host avisa com `MATCH_END` e os demais voltam ao menu com o primeiro pedido (seção 11). Se o lobby cair antes ou durante a partida, a partida em andamento não é afetada.
-=======
-Depois do `MATCH_START`, **nenhuma mensagem de jogo passa pelo lobby**. A conexão TCP do jogador com o lobby continua aberta, mas o processo do jogador cuida da partida em um único laço e não a atende durante ela; por isso o lobby **não envia `PING`** a quem está em partida (seção 11). Se o lobby cair durante a partida, ela não é afetada. Ao terminar, o host tenta enviar o `MATCH_END` ao lobby (melhor esforço) e os jogadores voltam ao menu.
->>>>>>> 4aad2a3 (readme atalizado)
+Depois do `MATCH_START`, **nenhuma mensagem de jogo passa pelo lobby**. Como o processo do jogador cuida da partida em um único laço e não atende o TCP durante ela, o lobby **não envia `PING` a quem está em partida** (estado `IN_GAME`). A conexão continua aberta: no fim, o host tenta enviar `MATCH_END` ao lobby (melhor esforço) e os demais voltam ao menu com o primeiro pedido (seção 11). Se o lobby cair antes ou durante a partida, a partida em andamento não é afetada.
 
 ## 3. Estrutura do projeto
 
@@ -188,11 +184,7 @@ O host lê da configuração exatamente estas chaves: `peer.bind_host`, `timeout
 
 ## 6. Como executar
 
-<<<<<<< HEAD
 Todos os comandos são executados **a partir da raiz do projeto** (a pasta que contém `main.py`, `lobby/`, `peer/` e `common/`).
-=======
-Comandos:
->>>>>>> 4aad2a3 (readme atalizado)
 
 ### Principais comandos
 
@@ -273,7 +265,6 @@ Cada processo grava o seu log em `logs/`: `logs/<nome do jogador>.log` (o do hos
 
 ### Problemas comuns
 
-<<<<<<< HEAD
 | O que aparece | Causa e solução |
 |---------------|-----------------|
 | `ModuleNotFoundError: No module named 'common'` (ou `peer`) | O comando foi executado fora da raiz do projeto. Entre na pasta que contém `main.py` |
@@ -284,11 +275,6 @@ Cada processo grava o seu log em `logs/`: `logs/<nome do jogador>.log` (o do hos
 | `outro jogador da sala já usa IP:porta; use outra --udp-port` | Dois jogadores na mesma máquina com a mesma porta UDP. Use `--udp-port` diferente em cada um |
 | `Erro de configuracao: chave desconhecida ...` | Erro de digitação no `config.json`. A mensagem diz qual chave |
 | A partida termina logo com "Partida encerrada." e o log do jogador diz `o host nao respondeu ao HELLO` | Os datagramas UDP não chegam ao host: firewall do host ou do jogador, IP errado ou rede que isola os clientes |
-=======
-Execute sempre a partir da raiz do projeto. Em máquinas diferentes, use o IP real do lobby em `--lobby-host`; os endereços que o lobby entrega no `MATCH_START` precisam ser **IPs numéricos alcançáveis** pelos outros jogadores (`localhost` ou `0.0.0.0` quebram a validação de origem).
-
-**Opções de teste** (seção 16): `--sim-loss 0.2` (descarta 20% dos datagramas, nos dois sentidos) e `--sim-delay-ms 80` (atraso artificial) preenchem o bloco `sim` da configuração do **host**; como todo o tráfego da partida passa por ele, basta aplicá-los ali. Cada jogador grava seu log em `logs/<nome>.log` (os registros novos são acrescentados ao final do arquivo); o log de quem é o host traz os eventos da partida.
->>>>>>> 4aad2a3 (readme atalizado)
 
 ## 7. Como jogar
 
@@ -454,11 +440,7 @@ stateDiagram-v2
 | `CONNECTED` | `REGISTER`, `PONG` | `ERROR BAD_STATE` |
 | `REGISTERED` | `LIST_MATCHES`, `CREATE_MATCH`, `JOIN_MATCH`, `PONG` | `ERROR BAD_STATE` |
 | `IN_ROOM` | `LEAVE_MATCH`, `START_MATCH` (criador), `LIST_MATCHES`, `PONG` | `ERROR BAD_STATE` |
-<<<<<<< HEAD
-| `IN_GAME` | `MATCH_END` (host, opcional) | ignorada. O lobby **não** envia `PING` a quem está em partida; um pedido de menu (`LIST_MATCHES`, `CREATE_MATCH` ou `JOIN_MATCH`) devolve o jogador ao menu |
-=======
-| `IN_GAME` | `MATCH_END` (host, opcional) | ignorada. O lobby **não** envia `PING` a quem está em partida, e o fechamento da conexão é tratado como normal |
->>>>>>> 4aad2a3 (readme atalizado)
+| `IN_GAME` | `MATCH_END` (host, opcional), `HOST_MIGRATED` | ignorada. O lobby **não** envia `PING` a quem está em partida; um pedido de menu (`LIST_MATCHES`, `CREATE_MATCH` ou `JOIN_MATCH`) devolve o jogador ao menu |
 
 ### Jogador comum (peer ≠ host) durante a partida
 
@@ -663,35 +645,19 @@ Quando um peer não conecta, o que olhar:
 **Principais dificuldades encontradas**
 
 - *Host:* a deriva do relógio ao dormir um intervalo fixo por ciclo; o último datagrama perdido, que deixava um peer sem o resultado; um peer lento que desistia durante a espera dos demais (só apareceu ao testar com IPs diferentes); a validação de origem, que exige que cada peer envie do mesmo socket em que escuta; e o conflito entre `print` e a tela do terminal, resolvido com log em arquivo.
-<<<<<<< HEAD
-- 
-=======
->>>>>>> 4aad2a3 (readme atalizado)
 
 ## 18. Equipe
 
 | Nome | Matrícula | Responsabilidades |
 |------|-----------|-------------------|
-<<<<<<< HEAD
-| Washington Xavier | 252024622 | **Host da partida** (`peer/host.py`): handshake, ciclo fixo, `TICK` com janela de `ack`, detecção de queda de jogadores, fim confiável e saída controlada. **Interfaces de terminal**: tela do jogo (`peer/ui.py`) e telas do lobby (`peer/lobby_ui.py`). Simulador de perda e atraso de rede (`common/simnet.py`) e scripts de teste do host (`testes_manuais/`) |
-| Luiz Eduardo | 252009134 | **Protocolo e fluxo do jogador**: codificação e validação das mensagens UDP e TCP (`common/protocol.py`), configuração (`common/config.py`), cliente do lobby (`peer/lobby_client.py`) e ponto de entrada com os menus e o fluxo do jogador (`main.py`). Testes de protocolo e de configuração |
-| Pablo Rafael | 221003986 | **Cliente da partida** (`peer/client.py`): jogador comum com handshake e reenvio do `HELLO`, `INPUT` a cada ciclo, aplicação dos `TICK` em ordem, detecção de queda do host e reação ao `ABORT`, confirmação do fim da partida |
-| Sara da Silva | 202038281 | **Regras do jogo** (`common/game_logic.py`): ciclo determinístico, colisões (parede, rastro e mesma célula), eliminação por desconexão, vitória e empate |
-| Vitor Ivan | 231036309 | **Servidor de lobby** (`lobby/server.py`, TCP): registro de jogadores, salas, entrega do `MATCH_START`, verificação de vida (`PING`) e tratamento de erros do protocolo |
-
----
-
-*Projeto acadêmico de Redes de Computadores. Entrega final em 23/11/2026; apresentações a partir de 24/11/2026.*
-=======
-| Washington Matheus Almeida Xavier | 252024622 | `peer/host.py` e interfaces |
-| Luiz Eduardo Nandes Duarte | 202009134 | `common/protocol.py` |
-| Pablo Rafael Nunes Oliveira | 221003986 | `peer/client.py` |
-| Sara da Silva Menezes | 202038281 | `common/game_logic.py` |
-| Vitor Ivan Gonçalves de Oliveira | 231036309 | `lobby/server.py` (TCP) |
+| Washington Matheus Almeida Xavier | 252024622 | **Host da partida** (`peer/host.py`): handshake, ciclo fixo, `TICK` com janela de `ack`, detecção de queda de jogadores, fim confiável e saída controlada. **Interfaces de terminal**: tela do jogo (`peer/ui.py`) e telas do lobby (`peer/lobby_ui.py`). Simulador de perda e atraso de rede (`common/simnet.py`) e scripts de teste do host (`testes_manuais/`) |
+| Luiz Eduardo Nandes Duarte | 252009134 | **Protocolo e fluxo do jogador**: codificação e validação das mensagens UDP e TCP (`common/protocol.py`), configuração (`common/config.py`), cliente do lobby (`peer/lobby_client.py`) e ponto de entrada com os menus e o fluxo do jogador (`main.py`). Testes de protocolo e de configuração |
+| Pablo Rafael Nunes Oliveira | 221003986 | **Cliente da partida** (`peer/client.py`): jogador comum com handshake e reenvio do `HELLO`, `INPUT` a cada ciclo, aplicação dos `TICK` em ordem, detecção de queda do host e reação ao `ABORT`, confirmação do fim da partida |
+| Sara da Silva Menezes | 202038281 | **Regras do jogo** (`common/game_logic.py`): ciclo determinístico, colisões (parede, rastro e mesma célula), eliminação por desconexão, vitória e empate |
+| Vitor Ivan Gonçalves de Oliveira | 231036309 | **Servidor de lobby** (`lobby/server.py`, TCP): registro de jogadores, salas, entrega do `MATCH_START`, verificação de vida (`PING`) e tratamento de erros do protocolo |
 
 Universidade de Brasília, disciplina de Redes de Computadores. Professor Roberto Vitor Rodrigues Filho. Grupo B7.
 
 ---
 
-*Projeto acadêmico da disciplina de Redes de Computadores.*
->>>>>>> 4aad2a3 (readme atalizado)
+*Projeto acadêmico de Redes de Computadores. Entrega final em 23/11/2026; apresentações a partir de 24/11/2026.*

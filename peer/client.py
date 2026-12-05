@@ -43,6 +43,7 @@ TIPOS_DO_HOST = ("WELCOME", "TICK", "ABORT")  # unicos tipos que um peer aceita
 PASSO_ESPERA = 0.05                          # s entre leituras de teclado/rede nas esperas
 TOLERANCIA_ATRASO = 5                        # ciclos de atraso a partir dos quais o relogio e reajustado
 FIM_DURACAO_S = 2.0                          # quanto tempo seguir mandando o ack final depois do fim
+MAX_PACOTES_POR_VOLTA = 64                   # limite de datagramas drenados por iteracao (anti-flood)
 
 
 class ErroPreparacao(Exception):
@@ -79,6 +80,13 @@ def ler_match_start(match_start, meu_slot):
         lista = match_start["players"]
     except (KeyError, TypeError):
         raise ErroPreparacao("MATCH_START sem campos obrigatorios")
+
+    if not isinstance(config, dict):
+        raise ErroPreparacao("MATCH_START com config invalido")
+    for campo in ("width", "height", "tick_ms"):
+        valor = config.get(campo)
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor <= 0:
+            raise ErroPreparacao("MATCH_START com config.%s invalido: %r" % (campo, valor))
 
     if not isinstance(lista, list) or not lista:
         raise ErroPreparacao("MATCH_START sem lista de jogadores")
@@ -393,7 +401,8 @@ class Client:
         if self.sock is None:
             return None
         fim = time.monotonic() + timeout
-        while True:
+        lidos = 0
+        while lidos < MAX_PACOTES_POR_VOLTA:
             restante = max(fim - time.monotonic(), 0.0)
             self.sock.settimeout(restante)
             try:
@@ -403,13 +412,20 @@ class Client:
             except ConnectionResetError:
                 # Windows: ICMP "porta inalcancavel" de um envio anterior.
                 # Nao e um datagrama; so ignora e continua esperando.
+                lidos += 1
+                if timeout > 0 and time.monotonic() >= fim:
+                    return None
                 continue
             except OSError as e:
                 log.warning("erro ao receber: %s", e)
                 return None
+            lidos += 1
             msg = self._filtrar(dados, origem)
             if msg is not None:
                 return msg
+            if timeout > 0 and time.monotonic() >= fim:
+                return None
+        return None
 
     def _descartar(self, motivo, detalhe=""):
         self.descartados[motivo] = self.descartados.get(motivo, 0) + 1
@@ -622,6 +638,10 @@ class Client:
                     self.cheat_reason = ares.reason
                     self.cheat_details = ares.to_dict()
                     break
+            w, h = self.view.width, self.view.height
+            if w > 0 and h > 0 and any(not (0 <= x < w and 0 <= y < h) for _, x, y in rec["mv"]):
+                self._descartar("tick_fora_da_arena", "(n=%d)" % n)
+                break
             self.view.apply_record(rec)
             if self.jogo is not None:
                 self.jogo = aplicar_registro_seguro(self.jogo, rec)
@@ -707,7 +727,9 @@ class Client:
             if self._prox_input is not None:
                 espera = max(min(PASSO_ESPERA, self._prox_input - time.monotonic()), 0.0)
             msg = self.receber(espera)
-            while msg is not None:
+            drenados = 0
+            while msg is not None and drenados < MAX_PACOTES_POR_VOLTA:
+                drenados += 1
                 saida = self._processar(msg)
                 if saida is not None:
                     return saida
@@ -1246,7 +1268,10 @@ class Client:
             if self.ler_teclado() == "QUIT":
                 return {"ok": False, "motivo": "QUIT"}
             self.enviar_input_se_for_hora()      # sinal de vida desde o WELCOME (Parte 5)
-            msg = self.receber(PASSO_ESPERA)
+            espera = PASSO_ESPERA
+            if self._prox_input is not None:
+                espera = max(min(PASSO_ESPERA, self._prox_input - time.monotonic()), 0.0)
+            msg = self.receber(espera)
             agora = time.monotonic()
             if msg is not None:
                 if msg["t"] == "ABORT":
@@ -1286,16 +1311,26 @@ class Client:
         duracao = self.fim_duracao_s if duracao_s is None else duracao_s
         limite = time.monotonic() + duracao
         self._prox_input = None                  # o primeiro INPUT sai na hora
-        while time.monotonic() < limite:
-            if self.ui is not None and self.view is not None:
-                self.ui.draw(self.view)
-            self.enviar_input_se_for_hora()
-            espera = PASSO_ESPERA
-            if self._prox_input is not None:
-                espera = max(min(PASSO_ESPERA, self._prox_input - time.monotonic()), 0.0)
-            espera = min(espera, max(limite - time.monotonic(), 0.0))
-            while self.receber(espera) is not None:
-                espera = 0.0                     # esvazia a fila e descarta
+        if self.view is not None:
+            self.view.confirming = True
+        try:
+            while time.monotonic() < limite:
+                if self.ui is not None and self.view is not None:
+                    self.ui.draw(self.view)
+                self.enviar_input_se_for_hora()
+                espera = PASSO_ESPERA
+                if self._prox_input is not None:
+                    espera = max(min(PASSO_ESPERA, self._prox_input - time.monotonic()), 0.0)
+                espera = min(espera, max(limite - time.monotonic(), 0.0))
+                drenados = 0
+                while drenados < MAX_PACOTES_POR_VOLTA and self.receber(espera) is not None:
+                    drenados += 1
+                    espera = 0.0                 # esvazia a fila e descarta
+        finally:
+            if self.view is not None:
+                self.view.confirming = False
+                if self.ui is not None:
+                    self.ui.draw(self.view)
 
     def _resultado(self, r):
         """Converte o retorno de aguardar_inicio/rodar_partida/handshake no

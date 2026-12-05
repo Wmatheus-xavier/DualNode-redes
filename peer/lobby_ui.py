@@ -42,7 +42,7 @@ def box(titulo, linhas, largura=WIDTH):
     interno = largura - 2
     saida = ["+" + "-" * interno + "+"]
     if titulo:
-        saida.append("|" + titulo.center(interno) + "|")
+        saida.append("|" + titulo[:interno].center(interno) + "|")
         saida.append("+" + "-" * interno + "+")
     for linha in linhas:
         saida.append("| " + linha[:interno - 2].ljust(interno - 2) + " |")
@@ -85,9 +85,11 @@ def choose_match(matches):
         input("\nENTER para voltar... ")
         return None
 
-    linhas = [f"{'#':<3}{'Sala':<14}{'Host':<12}{'Jogadores'}"]
+    linhas = [f"{'#':<3}{'Sala':<18}{'Host':<14}{'Jogadores'}"]
     for i, m in enumerate(matches, 1):
-        linhas.append(f"{i:<3}{m['name']:<14}{m['host_name']:<12}"
+        nome_sala = str(m["name"])[:17]
+        nome_host = str(m["host_name"])[:13]
+        linhas.append(f"{i:<3}{nome_sala:<18}{nome_host:<14}"
                       f"{m['players']}/{m['max_players']}")
     print(box("PARTIDAS ABERTAS", linhas))
 
@@ -95,8 +97,12 @@ def choose_match(matches):
         txt = input("\nNumero da partida (ENTER volta): ").strip()
         if txt == "":
             return None
-        if txt.isdigit() and 1 <= int(txt) <= len(matches):
-            return matches[int(txt) - 1]["match_id"]
+        try:
+            n = int(txt) if txt.isascii() else -1
+        except ValueError:
+            n = -1
+        if 1 <= n <= len(matches):
+            return matches[n - 1]["match_id"]
         print("Numero invalido.")
 
 

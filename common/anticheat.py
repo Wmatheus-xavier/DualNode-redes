@@ -19,7 +19,7 @@ Detecta:
 
 from dataclasses import dataclass
 
-from common.game_logic import DELTA, OPOSTO, START
+from common.game_logic import DELTA, OPOSTO, posicoes_iniciais
 
 DELTA_TO_DIR = {delta: d for d, delta in DELTA.items()}
 VALID_REASONS = ("WALL", "TRAIL", "HEAD", "DISC")
@@ -92,6 +92,7 @@ class RuntimeAntiCheat:
         if not isinstance(lista, list):
             return AuditResult(False, "WELCOME_INVALIDO", "Lista de jogadores ausente no WELCOME")
 
+        spawns_esperados = posicoes_iniciais(w, h)
         heads, dirs, alive, cells = {}, {}, {}, {}
         for p in lista:
             if not isinstance(p, dict):
@@ -108,12 +109,12 @@ class RuntimeAntiCheat:
                     f"Posição inicial ({x},{y}) do jogador {pid} fora da arena {w}x{h}",
                     player_id=pid,
                 )
-            if pid in START and (x, y, d) != START[pid]:
+            if pid in spawns_esperados and (x, y, d) != spawns_esperados[pid]:
                 return AuditResult(
                     False,
                     "SPAWN_ADULTERADO",
                     f"Posição/direção inicial do jogador {pid} adulterada: "
-                    f"recebido ({x},{y},{d}), esperado {START[pid]}",
+                    f"recebido ({x},{y},{d}), esperado {spawns_esperados[pid]}",
                     player_id=pid,
                 )
             if (x, y) in cells:

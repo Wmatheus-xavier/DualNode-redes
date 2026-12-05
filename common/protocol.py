@@ -66,7 +66,8 @@ def _validar(msg, tabela):
     """Devolve msg se for válida para a tabela dada, senão None. Nunca lança exceção."""
     if not isinstance(msg, dict):
         return None
-    if msg.get("v") != PROTOCOL_VERSION:
+    versao = msg.get("v")
+    if isinstance(versao, bool) or versao != PROTOCOL_VERSION:
         return None
     tipo = msg.get("t")
     if not isinstance(tipo, str) or tipo not in tabela:
@@ -130,10 +131,12 @@ class LineBuffer:
         while b"\n" in self._buf:
             linha, self._buf = self._buf.split(b"\n", 1)
             if len(linha) > MAX_LINE_SIZE:
+                self._buf = b""
                 raise LineTooLong()
             if linha.strip():
                 resultado.append(decode_line(linha))
         if len(self._buf) > MAX_LINE_SIZE:
+            self._buf = b""
             raise LineTooLong()
         return resultado 
     # ---------- Construtoras UDP (peer <-> host) ----------
@@ -151,8 +154,10 @@ def hello(match_id, pid, nonce=None):
     return msg
 
 
-def welcome(match_id, state, countdown_ms, integrity=None):
+def welcome(match_id, state, countdown_ms, integrity=None, pid=None):
     msg = _base("WELCOME", m=match_id, state=state, countdown_ms=countdown_ms)
+    if pid is not None:
+        msg["pid"] = pid
     if integrity is not None:
         msg["integrity"] = integrity
     return msg
@@ -162,12 +167,18 @@ def input_msg(match_id, pid, iseq, direcao, ack):
     return _base("INPUT", m=match_id, pid=pid, iseq=iseq, dir=direcao, ack=ack)
 
 
-def tick(match_id, recs):
-    return _base("TICK", m=match_id, recs=recs)
+def tick(match_id, recs, pid=None):
+    msg = _base("TICK", m=match_id, recs=recs)
+    if pid is not None:
+        msg["pid"] = pid
+    return msg
 
 
-def abort(match_id, reason):
-    return _base("ABORT", m=match_id, reason=reason)
+def abort(match_id, reason, pid=None):
+    msg = _base("ABORT", m=match_id, reason=reason)
+    if pid is not None:
+        msg["pid"] = pid
+    return msg
 
 
 def election(match_id, pid, epoch, tick_n, alive=True):
@@ -296,7 +307,7 @@ def classify_line(linha):
         msg = json.loads(linha.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None, "BAD_FORMAT"
-    if not isinstance(msg, dict) or msg.get("v") != PROTOCOL_VERSION:
+    if not isinstance(msg, dict) or isinstance(msg.get("v"), bool) or msg.get("v") != PROTOCOL_VERSION:
         return None, "BAD_FORMAT"
     tipo = msg.get("t")
     if not isinstance(tipo, str):

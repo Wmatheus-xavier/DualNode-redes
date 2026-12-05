@@ -3,10 +3,12 @@
 Auditoria linha a linha de todos os arquivos-fonte do projeto (`main.py`, `common/{config,game_logic,protocol,simnet}.py`, `lobby/server.py`, `peer/{host,client,lobby_client,lobby_ui,ui}.py`, `config.json`, `config.example.json`, `README.md` e `tests/`), realizada antes da integração das novas funcionalidades. Todos os 206 testes unitários originais passavam sem detectar os **37 bugs** listados abaixo.
 
 **Resumo por severidade:**
-- **CRÍTICO**: 5 bugs
-- **ALTO**: 10 bugs
-- **MÉDIO**: 15 bugs
-- **BAIXO**: 7 bugs
+- **CRÍTICO**: 5 bugs (**todos corrigidos**)
+- **ALTO**: 10 bugs (**todos corrigidos**)
+- **MÉDIO**: 15 bugs (**todos corrigidos**)
+- **BAIXO**: 7 bugs (**todos corrigidos**)
+
+> **Status geral:** Todos os **37 bugs** listados abaixo foram corrigidos e validados com testes de regressão em `tests/test_bugfixes.py`, mantendo 100% da suíte anterior passando.
 
 ---
 

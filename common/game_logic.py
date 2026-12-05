@@ -19,11 +19,40 @@ DELTA = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
 START = {0: (5, 5, "R"), 1: (34, 14, "L"), 2: (20, 1, "D"), 3: (20, 18, "U")}
 
 
+def posicoes_iniciais(width, height):
+    """Devolve {pid: (x, y, dir)} dentro de [0, width) x [0, height).
+
+    Para arenas >= 35x19 preserva exatamente as coordenadas padrão START.
+    Para arenas menores (mínimo 5x5), escala proporcionalmente com margem
+    segura para que nenhum jogador nasça fora do tabuleiro ou sobreposto.
+    """
+    if width >= 35 and height >= 19:
+        return dict(START)
+    x_esq = max(1, min(width - 2, round(width * 5 / 40)))
+    x_dir = max(1, min(width - 2, round(width * 34 / 40)))
+    if x_dir == x_esq:
+        x_esq, x_dir = 0, width - 1
+    x_meio = width // 2
+    y_cima = max(1, min(height - 2, round(height * 5 / 20)))
+    y_baixo = max(1, min(height - 2, round(height * 14 / 20)))
+    if y_baixo == y_cima:
+        y_cima, y_baixo = 1, max(1, height - 2)
+    y_topo = 0 if height <= 5 else 1
+    y_base = height - 1 if height <= 5 else height - 2
+    return {
+        0: (x_esq, y_cima, "R"),
+        1: (x_dir, y_baixo, "L"),
+        2: (x_meio, y_topo, "D"),
+        3: (x_meio, y_base, "U"),
+    }
+
+
 def novo_estado(width, height, pids):
     """Monta o estado inicial para os jogadores da lista `pids`."""
+    spawns = posicoes_iniciais(width, height)
     heads, dirs, alive, cells = {}, {}, {}, {}
     for p in pids:
-        x, y, d = START[p]
+        x, y, d = spawns[p]
         heads[p] = (x, y)
         dirs[p] = d
         alive[p] = True

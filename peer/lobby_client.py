@@ -62,10 +62,14 @@ class LobbyClient:
         if self.send_integrity:
             hashes = integrity.compute_file_hashes(root_dir=self.integrity_root)
             code_hash = integrity.compute_bundle_hash(hashes)
-        resp = self._pedir(
-            p.register(self.name, self.udp_port, self.udp_host, code_hash=code_hash),
-            "REGISTER_OK",
-        )
+        try:
+            resp = self._pedir(
+                p.register(self.name, self.udp_port, self.udp_host, code_hash=code_hash),
+                "REGISTER_OK",
+            )
+        except Exception:
+            self.close()
+            raise
         self.player_id = resp["player_id"]
         log.info("registrado no lobby como %s (id=%s)", self.name, self.player_id)
 
@@ -83,7 +87,9 @@ class LobbyClient:
     # ---------- chamadas ----------
 
     def create_match(self, name, max_players):
-        resp = self._pedir(p.create_match(name, max_players), "MATCH_CREATED")
+        self.eventos.clear()
+        resp = self._pedir(p.create_match(name, max_players), "MATCH_CREATED",
+                           descartar_eventos_antes=True)
         self.match_id = resp["match_id"]
         self.slot = resp["slot"]
         return self.match_id
@@ -92,7 +98,9 @@ class LobbyClient:
         return self._pedir(p.list_matches(), "MATCH_LIST")["matches"]
 
     def join_match(self, match_id):
-        resp = self._pedir(p.join_match(match_id), "JOIN_OK")
+        self.eventos.clear()
+        resp = self._pedir(p.join_match(match_id), "JOIN_OK",
+                           descartar_eventos_antes=True)
         self.match_id = resp["match_id"]
         self.slot = resp["slot"]
         return resp["players"]
@@ -141,8 +149,12 @@ class LobbyClient:
                 elif msg["t"] == "INTEGRITY_OK":
                     self.integrity_verified = True
                 else:
+                    if msg["t"] == "MATCH_CANCELLED":
+                        self.match_id = None
+                        self.slot = None
                     saida.append(msg)
         elif time.monotonic() - self.ultimo_dado > self.dead_s:
+            self.close()
             raise LobbyDown("lobby sem enviar dados há muito tempo")
         return saida
 
@@ -190,28 +202,32 @@ class LobbyClient:
             self.close()
             raise LobbyDown("o lobby enviou uma linha grande demais")
 
-    def _pedir(self, msg, esperado):
+    def _pedir(self, msg, esperado, descartar_eventos_antes=False):
         """Envia msg e espera a resposta do tipo 'esperado' (ou ERROR).
 
         Mensagens assíncronas que chegarem no meio ficam em self.eventos.
+        Se descartar_eventos_antes=True, eventos obsoletos recebidos antes
+        da resposta esperada (ex.: da sala anterior) são descartados.
         """
         self._enviar(msg)
         limite = time.monotonic() + self.request_timeout
         while True:
             restante = limite - time.monotonic()
             if restante <= 0:
+                self.close()
                 raise LobbyDown(f"o lobby não respondeu a {msg['t']}")
             pronto, _, _ = select.select([self.sock], [], [], restante)
             if not pronto:
                 continue
             achada = None
+            erro = None
             for resp in self._ler():
                 if resp is None:
                     continue
-                if resp["t"] == esperado and achada is None:
+                if resp["t"] == esperado and achada is None and erro is None:
                     achada = resp
-                elif resp["t"] == "ERROR" and achada is None:
-                    raise LobbyError(resp["code"], resp["msg"])
+                elif resp["t"] == "ERROR" and achada is None and erro is None:
+                    erro = resp
                 elif resp["t"] == "PING":
                     self._enviar(p.pong())
                 elif resp["t"] == "INTEGRITY_CHALLENGE":
@@ -219,6 +235,9 @@ class LobbyClient:
                 elif resp["t"] == "INTEGRITY_OK":
                     self.integrity_verified = True
                 elif resp["t"] in self.EVENTOS:
-                    self.eventos.append(resp)
+                    if not (descartar_eventos_antes and achada is None):
+                        self.eventos.append(resp)
+            if erro is not None:
+                raise LobbyError(erro["code"], erro["msg"])
             if achada is not None:
                 return achada

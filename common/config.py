@@ -1,11 +1,13 @@
 # common/config.py
 import argparse
 import copy
+import ipaddress
 import json
 import os
 import re
 
 DEFAULT_PATH = "config.json"
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 DEFAULTS = {
     "lobby": {
@@ -133,21 +135,34 @@ def validar(cfg):
 
     _texto(cfg, "peer.bind_host")
     _texto(cfg, "peer.advertise_host", pode_nulo=True)
+    adv = cfg["peer"]["advertise_host"]
+    if adv is not None:
+        try:
+            ip = ipaddress.IPv4Address(adv)
+        except (ipaddress.AddressValueError, ValueError):
+            raise ConfigError(f"'peer.advertise_host' deve ser um IPv4 numérico (veio {adv!r})")
+        if ip.is_unspecified:
+            raise ConfigError("'peer.advertise_host' deve ser um IPv4 alcançável (não 0.0.0.0)")
     _inteiro(cfg, "peer.udp_port", 1024, 65535)
     nome = cfg["peer"]["name"]
-    if nome is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", str(nome)):
+    if nome is not None and (not isinstance(nome, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", nome)):
         raise ConfigError("'peer.name' deve ter 1 a 16 caracteres [A-Za-z0-9_-]")
 
     for chave in cfg["timeouts"]:
         _inteiro(cfg, "timeouts." + chave, 1)
     if cfg["timeouts"]["lobby_dead_ms"] <= cfg["timeouts"]["lobby_ping_ms"]:
         raise ConfigError("'timeouts.lobby_dead_ms' deve ser maior que 'timeouts.lobby_ping_ms'")
+    if cfg["timeouts"]["hello_deadline_ms"] < cfg["timeouts"]["hello_retry_ms"]:
+        raise ConfigError("'timeouts.hello_deadline_ms' deve ser maior ou igual a 'timeouts.hello_retry_ms'")
 
     perda = cfg["debug"]["sim_loss"]
     if isinstance(perda, bool) or not isinstance(perda, (int, float)) or not 0 <= perda <= 1:
         raise ConfigError("'debug.sim_loss' deve estar entre 0 e 1")
     _inteiro(cfg, "debug.sim_delay_ms", 0)
     _texto(cfg, "debug.log_level")
+    if cfg["debug"]["log_level"].upper() not in LOG_LEVELS:
+        raise ConfigError(f"'debug.log_level' deve ser um de {', '.join(LOG_LEVELS)} "
+                          f"(veio {cfg['debug']['log_level']!r})")
 
     ac = cfg["anticheat"]
     for flag in ("enabled", "verify_code", "verify_runtime", "strict_lobby"):
