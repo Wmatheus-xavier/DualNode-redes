@@ -75,6 +75,15 @@ class GameView:
             self.cells[pos] = p["pid"]
             self.alive[p["pid"]] = True
 
+    def load_state(self, estado, tick=0):
+        """Carrega um snapshot completo de estado (usado em migracao de host)."""
+        self.width = estado["width"]
+        self.height = estado["height"]
+        self.heads = dict(estado["heads"])
+        self.cells = dict(estado["cells"])
+        self.alive = dict(estado["alive"])
+        self.tick = tick
+
     def apply_record(self, rec):
         """rec = um registro de ciclo: {"n", "mv", "el", "end"}.
 

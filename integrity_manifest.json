@@ -1,0 +1,18 @@
+{
+  "algorithm": "sha256",
+  "bundle_hash": "c655ea70f9c7492e929b5e1656d8c01bbe885cee5fea4d54fc32115a97f251a6",
+  "files": {
+    "common/anticheat.py": "f7a26f00d9b51790a21dd96e4ff9e18fe8724243f17b03d2d21e8fe237a0bbc9",
+    "common/config.py": "59c0534eac838a29f704f03bfd42e988a8b54d8f68bf5a273b4122bfda284b84",
+    "common/game_logic.py": "83d654f72512f8a95b8a624801ecff66a08e6a77b269ad050826187a618b8b64",
+    "common/integrity.py": "c6fea60bf0f23118d1df9edf9d7a281e031f36bbca19bf694eac6ad8183bbe62",
+    "common/protocol.py": "b55b6f3b5eb7c09382029d90ec6d63f9e4f841b80ff2ec6875014fd06f8ee9ad",
+    "main.py": "bf8e54b4c9e9550311405ac95e1bfb3e63517f8bda5bc8dd450d9dc87f4ad94e",
+    "peer/client.py": "0524e2887539d3dde6f72cfb532cb75b5bec3150378e5add25425f8125910fb9",
+    "peer/election.py": "6376fcf10f478a30392ee9aa49305bb4ebaac2d9723d19450acdacd1366ca434",
+    "peer/host.py": "76352bf900cceda8f923fea22cd31c97af3a388a578d314600b441f7f3a0019b",
+    "peer/lobby_client.py": "b929b6f8f044df55499a66091478d1c9aa2d1d1090aac80362937545a0a0d011"
+  },
+  "line_ending_normalization": "lf",
+  "version": 1
+}

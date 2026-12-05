@@ -4,6 +4,7 @@ import select
 import socket
 import time
 
+from common import integrity
 from common import protocol as p
 
 log = logging.getLogger("lobby_client")
@@ -27,7 +28,8 @@ class LobbyClient:
     EVENTOS = ("PLAYER_JOINED", "PLAYER_LEFT", "MATCH_START", "MATCH_CANCELLED", "ERROR")
 
     def __init__(self, host, port, name, udp_port, udp_host=None,
-                 request_timeout=5.0, dead_ms=15000):
+                 request_timeout=5.0, dead_ms=15000,
+                 send_integrity=True, integrity_root=None):
         self.host = host
         self.port = port
         self.name = name
@@ -35,6 +37,9 @@ class LobbyClient:
         self.udp_host = udp_host
         self.request_timeout = request_timeout
         self.dead_s = dead_ms / 1000.0
+        self.send_integrity = send_integrity
+        self.integrity_root = integrity_root
+        self.integrity_verified = False
         self.sock = None
         self.buf = p.LineBuffer()
         self.eventos = []          # eventos assíncronos ainda não entregues
@@ -53,7 +58,14 @@ class LobbyClient:
             raise LobbyDown(f"não foi possível conectar ao lobby {self.host}:{self.port}: {e}")
         self.sock.settimeout(None)
         self.ultimo_dado = time.monotonic()
-        resp = self._pedir(p.register(self.name, self.udp_port, self.udp_host), "REGISTER_OK")
+        code_hash = None
+        if self.send_integrity:
+            hashes = integrity.compute_file_hashes(root_dir=self.integrity_root)
+            code_hash = integrity.compute_bundle_hash(hashes)
+        resp = self._pedir(
+            p.register(self.name, self.udp_port, self.udp_host, code_hash=code_hash),
+            "REGISTER_OK",
+        )
         self.player_id = resp["player_id"]
         log.info("registrado no lobby como %s (id=%s)", self.name, self.player_id)
 
@@ -95,6 +107,13 @@ class LobbyClient:
         # a resposta é o MATCH_START (ou ERROR), que chega por poll_events
         self._enviar(p.start_match())
 
+    def host_migrated(self, match_id, host_slot, epoch):
+        """Melhor esforço: informa ao lobby que este peer assumiu como novo host."""
+        try:
+            self._enviar(p.host_migrated(match_id, host_slot, epoch))
+        except LobbyDown:
+            log.warning("lobby indisponível; HOST_MIGRATED não enviado")
+
     def match_end(self, winner):
         """Melhor esforço: se o lobby caiu, só registra em log."""
         try:
@@ -117,6 +136,10 @@ class LobbyClient:
                     continue
                 if msg["t"] == "PING":
                     self._enviar(p.pong())
+                elif msg["t"] == "INTEGRITY_CHALLENGE":
+                    self._responder_desafio_integridade(msg["nonce"])
+                elif msg["t"] == "INTEGRITY_OK":
+                    self.integrity_verified = True
                 else:
                     saida.append(msg)
         elif time.monotonic() - self.ultimo_dado > self.dead_s:
@@ -124,6 +147,22 @@ class LobbyClient:
         return saida
 
     # ---------- internos ----------
+
+    def _responder_desafio_integridade(self, nonce):
+        """Responde ao INTEGRITY_CHALLENGE do lobby com prova HMAC-SHA256."""
+        prova = integrity.build_tcp_attestation(
+            nonce=nonce,
+            player_name=self.name,
+            root_dir=self.integrity_root,
+            check_loaded=(self.integrity_root is None),
+        )
+        self._enviar(p.integrity_proof(
+            prova["nonce"],
+            prova["bundle_hash"],
+            prova["hmac"],
+            prova["files"],
+            runtime_anomalies=prova.get("runtime_anomalies"),
+        ))
 
     def _enviar(self, msg):
         if not self.sock:
@@ -175,6 +214,10 @@ class LobbyClient:
                     raise LobbyError(resp["code"], resp["msg"])
                 elif resp["t"] == "PING":
                     self._enviar(p.pong())
+                elif resp["t"] == "INTEGRITY_CHALLENGE":
+                    self._responder_desafio_integridade(resp["nonce"])
+                elif resp["t"] == "INTEGRITY_OK":
+                    self.integrity_verified = True
                 elif resp["t"] in self.EVENTOS:
                     self.eventos.append(resp)
             if achada is not None:

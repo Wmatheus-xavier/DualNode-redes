@@ -9,6 +9,7 @@ import select
 import sys
 import time
 
+from common import integrity
 from common.config import ConfigError, build_parser, load_config
 from peer.host import Host, configurar_log
 from peer.lobby_client import LobbyClient, LobbyDown, LobbyError
@@ -29,9 +30,12 @@ def parse_args():
 def conectar(cfg, nome):
     host, porta = cfg["lobby"]["host"], cfg["lobby"]["port"]
     screen_connecting(host, porta)
+    ac = cfg.get("anticheat") or {}
+    enviar_integridade = bool(ac.get("enabled", True)) and bool(ac.get("verify_code", True))
     lobby = LobbyClient(host, porta, nome, cfg["peer"]["udp_port"],
                         udp_host=cfg["peer"]["advertise_host"],
-                        dead_ms=cfg["timeouts"]["lobby_dead_ms"])
+                        dead_ms=cfg["timeouts"]["lobby_dead_ms"],
+                        send_integrity=enviar_integridade)
     lobby.connect()
     return lobby
 
@@ -84,13 +88,15 @@ def sala_de_espera(lobby, sala, players, max_players, i_am_host):
 
 
 def jogar(lobby, cfg, match_start):
-    """Host (pid 0) ou Client, com a tela do jogo aberta."""
+    """Host (host_slot) ou Client (que pode assumir como Host se o atual cair)."""
     meu_pid = lobby.slot
+    host_slot = match_start.get("host_slot", 0)
+    sou_host = (meu_pid == host_slot)
     players = match_start["players"]
     screen_starting(players)
     time.sleep(1)
 
-    if meu_pid == 0:
+    if sou_host:
         with TerminalUI() as ui:
             resultado = Host(cfg, match_start, ui=ui).run()
             ui.wait_key()
@@ -100,7 +106,17 @@ def jogar(lobby, cfg, match_start):
         except ImportError as e:
             screen_notice("MODULO AUSENTE", f"client.py ainda nao esta pronto:\n{e}")
             return
-        resultado = Client(cfg, match_start, meu_pid).run()
+        cli = Client(
+            cfg,
+            match_start,
+            meu_pid,
+            on_become_host=lambda pid, epoch: lobby.host_migrated(
+                match_start["match_id"], pid, epoch
+            ),
+        )
+        resultado = cli.run()
+        if cli.virou_host:
+            sou_host = True
     log.info("partida terminou: %s", resultado)
 
     nomes = {p["slot"]: p["name"] for p in players}
@@ -112,11 +128,17 @@ def jogar(lobby, cfg, match_start):
         texto = "Empate."
     elif tipo == "HOST_LOST":
         texto = "O host caiu. Partida encerrada."
+    elif tipo == "HOST_CHEATING":
+        motivo = resultado.get("reason") or "código ou estado adulterado"
+        texto = f"ANTI-CHEAT: trapaça ou código modificado no host!\n{motivo}"
+    elif tipo == "ABORT" and resultado.get("reason"):
+        texto = f"Partida encerrada: {resultado['reason']}"
     else:
         texto = "Partida encerrada."
-    screen_notice("FIM DA PARTIDA", texto)
+    titulo = "ANTI-CHEAT" if tipo == "HOST_CHEATING" else "FIM DA PARTIDA"
+    screen_notice(titulo, texto)
 
-    if meu_pid == 0:
+    if sou_host:
         lobby.match_end(resultado.get("winner"))   # melhor esforco
     lobby.match_id = None
     lobby.slot = None
@@ -136,6 +158,16 @@ def main():
     nome = cfg["peer"]["name"] or "Jogador"
     os.makedirs("logs", exist_ok=True)
     configurar_log("logs/%s.log" % nome)
+
+    ac = cfg.get("anticheat") or {}
+    if ac.get("enabled", True) and ac.get("verify_code", True):
+        try:
+            check = integrity.verify_local_code(manifest_path=ac.get("manifest_path"))
+            if not check.ok:
+                log.warning("Integridade local falhou: %s", check.reason)
+                print(f"[AVISO ANTI-CHEAT] {check.reason}")
+        except (OSError, ValueError) as e:
+            log.warning("Manifesto de integridade indisponível: %s", e)
 
     print(f"DualNode - jogador {nome}")
     lobby = None

@@ -24,10 +24,18 @@ DEFAULTS = {
         "host_timeout_ms": 3000,
         "hello_retry_ms": 500,
         "hello_deadline_ms": 10000,
+        "election_timeout_ms": 1500,
         "lobby_ping_ms": 5000,
         "lobby_dead_ms": 15000,
     },
     "debug": {"sim_loss": 0.0, "sim_delay_ms": 0, "log_level": "INFO"},
+    "anticheat": {
+        "enabled": True,
+        "verify_code": True,
+        "verify_runtime": True,
+        "strict_lobby": False,
+        "manifest_path": None,
+    },
 }
 
 # argumento da linha de comando -> caminho no dicionário
@@ -41,6 +49,8 @@ OVERRIDES = {
     "sim_loss": "debug.sim_loss",
     "sim_delay_ms": "debug.sim_delay_ms",
     "log_level": "debug.log_level",
+    "anticheat_enabled": "anticheat.enabled",
+    "manifest_path": "anticheat.manifest_path",
 }
 
 
@@ -61,6 +71,10 @@ def build_parser():
     ap.add_argument("--sim-loss", dest="sim_loss", type=float)
     ap.add_argument("--sim-delay-ms", dest="sim_delay_ms", type=int)
     ap.add_argument("--log-level", dest="log_level")
+    ap.add_argument("--no-anticheat", dest="anticheat_enabled", action="store_false",
+                    default=None, help="desativa a verificação anti-cheat")
+    ap.add_argument("--manifest", dest="manifest_path", default=None,
+                    help="caminho do arquivo integrity_manifest.json")
     return ap
 
 
@@ -134,6 +148,12 @@ def validar(cfg):
         raise ConfigError("'debug.sim_loss' deve estar entre 0 e 1")
     _inteiro(cfg, "debug.sim_delay_ms", 0)
     _texto(cfg, "debug.log_level")
+
+    ac = cfg["anticheat"]
+    for flag in ("enabled", "verify_code", "verify_runtime", "strict_lobby"):
+        if not isinstance(ac[flag], bool):
+            raise ConfigError(f"'anticheat.{flag}' deve ser booleano (veio {ac[flag]!r})")
+    _texto(cfg, "anticheat.manifest_path", pode_nulo=True)
 
 
 def load_config(argv=None, parser=None):

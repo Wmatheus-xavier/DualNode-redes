@@ -1,6 +1,6 @@
 {
   "lobby": {
-    "host": "127.0.0.1",
+    "host": "10.43.41.55",
     "port": 5000,
     "game": { "width": 40, "height": 20, "tick_ms": 100 }
   },

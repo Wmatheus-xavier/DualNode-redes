@@ -27,6 +27,7 @@ import socket
 import sys
 import time
 
+from common import integrity
 from common import protocol as p
 from common.config import ConfigError, build_parser, load_config
 
@@ -47,9 +48,9 @@ IN_GAME = "IN_GAME"
 # (PING é respondido em qualquer estado, fora desta tabela.)
 ACEITAS = {
     CONNECTED: {"REGISTER", "PONG"},
-    REGISTERED: {"LIST_MATCHES", "CREATE_MATCH", "JOIN_MATCH", "PONG"},
-    IN_ROOM: {"LEAVE_MATCH", "START_MATCH", "LIST_MATCHES", "PONG"},
-    IN_GAME: {"MATCH_END"},
+    REGISTERED: {"LIST_MATCHES", "CREATE_MATCH", "JOIN_MATCH", "INTEGRITY_PROOF", "PONG"},
+    IN_ROOM: {"LEAVE_MATCH", "START_MATCH", "LIST_MATCHES", "INTEGRITY_PROOF", "PONG"},
+    IN_GAME: {"MATCH_END", "HOST_MIGRATED"},
 }
 
 # Só o host manda MATCH_END. Os outros jogadores simplesmente voltam ao menu.
@@ -75,6 +76,11 @@ class Jogador:
         self.slot = None
         self.formato_ruim = 0            # BAD_FORMAT seguidos
         self.visto = time.monotonic()    # último instante em que chegou qualquer dado
+        self.supports_integrity = False
+        self.integrity_nonce = None
+        self.integrity_verified = False
+        self.integrity_failed = False
+        self.pending_start = False
 
     def __str__(self):
         return self.nome or "%s:%d" % self.addr
@@ -122,11 +128,26 @@ def descobrir_ip_lan():
 
 
 class LobbyServer:
-    def __init__(self, cfg, bind_host="0.0.0.0", port=None):
+    def __init__(self, cfg, bind_host="0.0.0.0", port=None,
+                 require_attestation=None, expected_manifest=None):
         self.game = dict(cfg["lobby"]["game"])          # arena e velocidade vão no MATCH_START
         self.ping_s = cfg["timeouts"]["lobby_ping_ms"] / 1000.0
         self.dead_s = cfg["timeouts"]["lobby_dead_ms"] / 1000.0
         porta = cfg["lobby"]["port"] if port is None else port
+        ac = cfg.get("anticheat") or {}
+        self.anticheat_enabled = bool(ac.get("enabled", True)) and bool(ac.get("verify_code", True))
+        if require_attestation is None:
+            self.require_attestation = self.anticheat_enabled and bool(ac.get("strict_lobby", False))
+        else:
+            self.require_attestation = bool(require_attestation)
+        if expected_manifest is not None:
+            self.expected_manifest = expected_manifest
+        elif self.anticheat_enabled:
+            self.expected_manifest = integrity.get_expected_manifest(
+                manifest_path=ac.get("manifest_path")
+            )
+        else:
+            self.expected_manifest = None
 
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -140,6 +161,7 @@ class LobbyServer:
         self.jogadores = {}          # socket -> Jogador
         self.salas = {}              # match_id -> Sala (só salas que ainda não começaram)
         self.iniciadas = set()       # match_id já iniciados (para responder MATCH_STARTED)
+        self.hosts_ativos = {}       # match_id -> {"host_slot": int, "epoch": int}
         self.para_remover = []       # quem falhou no envio; removido no fim da volta do laço
         self.prox_id = 1
         self.prox_sala = 1
@@ -340,12 +362,28 @@ class LobbyServer:
         if any(o.nome == nome for o in self.jogadores.values() if o is not j):
             return self._erro(j, "NAME_TAKEN", "o nome %s já está em uso" % nome)
 
+        code_hash = msg.get("code_hash")
+        if self.anticheat_enabled:
+            if code_hash is not None:
+                res = integrity.verify_bundle_hash(code_hash, self.expected_manifest)
+                if not res.ok:
+                    log.warning("REGISTER recusado para %s: [%s] %s", nome, res.code, res.reason)
+                    return self._erro(j, res.code, res.reason)
+                j.supports_integrity = True
+            elif self.require_attestation:
+                log.warning("REGISTER recusado para %s: sem hash de integridade", nome)
+                return self._erro(j, "INTEGRITY_REQUIRED",
+                                  "verificação de integridade de código é obrigatória")
+
         j.nome, j.udp_host, j.udp_port = nome, str(host), porta
         j.player_id = self.prox_id
         self.prox_id += 1
         j.estado = REGISTERED
         log.info("REGISTER %s (id %d) UDP %s:%d", nome, j.player_id, j.udp_host, porta)
         self._enviar(j, p.register_ok(j.player_id))
+        if self.anticheat_enabled and (self.require_attestation or j.supports_integrity):
+            j.integrity_nonce = integrity.generate_nonce()
+            self._enviar(j, p.integrity_challenge(j.integrity_nonce))
 
     def _on_list_matches(self, j, msg):
         self._enviar(j, p.match_list([s.resumo() for s in self.salas.values()]))
@@ -399,19 +437,102 @@ class LobbyServer:
         if len(sala.slots) < 3:
             return self._erro(j, "NOT_ENOUGH_PLAYERS", "são necessários pelo menos 3 jogadores")
 
+        if self.anticheat_enabled and (self.require_attestation or j.supports_integrity):
+            if j.integrity_failed:
+                motivo = "host falhou na verificação de integridade do código (CODE_MODIFIED)"
+                self._erro(j, "CODE_MODIFIED", motivo)
+                self._cancelar_sala(sala.match_id, motivo)
+                return
+            # Emite um desafio novo no momento do START_MATCH para detectar
+            # adulteração feita após o REGISTER.
+            j.pending_start = True
+            j.integrity_nonce = integrity.generate_nonce()
+            self._enviar(j, p.integrity_challenge(j.integrity_nonce))
+            return
+
+        self._iniciar_sala(sala)
+
+    def _on_integrity_proof(self, j, msg):
+        if not self.anticheat_enabled:
+            j.integrity_verified = True
+            self._enviar(j, p.integrity_ok())
+            return
+        if not j.integrity_nonce:
+            return self._erro(j, "BAD_STATE", "nenhum desafio de integridade pendente")
+        nonce = j.integrity_nonce
+        j.integrity_nonce = None
+        res = integrity.verify_attestation(
+            msg,
+            expected_nonce=nonce,
+            expected_manifest=self.expected_manifest,
+            context=integrity.tcp_context(j.nome),
+        )
+        if not res.ok:
+            j.integrity_verified = False
+            j.integrity_failed = True
+            estava_iniciando = j.pending_start
+            j.pending_start = False
+            log.warning("INTEGRITY_PROOF falhou para %s: [%s] %s", j, res.code, res.reason)
+            self._erro(j, res.code, res.reason)
+            if estava_iniciando and j.estado == IN_ROOM and j.sala in self.salas:
+                self._cancelar_sala(
+                    j.sala,
+                    "Host falhou na verificação de integridade (%s): %s" % (res.code, res.reason),
+                )
+            return
+
+        j.integrity_verified = True
+        j.integrity_failed = False
+        log.info("INTEGRITY_PROOF verificado para %s", j)
+        self._enviar(j, p.integrity_ok())
+        if j.pending_start:
+            j.pending_start = False
+            sala = self.salas.get(j.sala)
+            if sala is not None and j is sala.criador and len(sala.slots) >= 3:
+                self._iniciar_sala(sala)
+
+    def _iniciar_sala(self, sala):
         players = [{"slot": s, "name": o.nome, "host": o.udp_host, "port": o.udp_port}
                    for s, o in sorted(sala.slots.items())]
         inicio = p.match_start(sala.match_id, 0, dict(self.game), players)
         del self.salas[sala.match_id]
         self.iniciadas.add(sala.match_id)
+        self.hosts_ativos[sala.match_id] = {"host_slot": 0, "epoch": 0}
         for o in sala.slots.values():
+            o.pending_start = False
             o.estado = IN_GAME
             self._enviar(o, inicio)
         log.info("MATCH_START %s: %s", sala.match_id,
                  ", ".join("%d=%s@%s:%d" % (q["slot"], q["name"], q["host"], q["port"]) for q in players))
 
+    def _cancelar_sala(self, match_id, motivo):
+        sala = self.salas.pop(match_id, None)
+        if sala is None:
+            return
+        log.warning("sala %s cancelada: %s", match_id, motivo)
+        for o in list(sala.slots.values()):
+            o.pending_start = False
+            self._voltar_ao_menu(o)
+            self._enviar(o, p.match_cancelled(motivo))
+
+    def _on_host_migrated(self, j, msg):
+        mid = msg["match_id"]
+        slot = msg["host_slot"]
+        epoch = msg["epoch"]
+        if mid != j.sala or slot != j.slot or epoch < 1:
+            log.debug("HOST_MIGRATED ignorado de %s (sala=%s, slot=%s): %s",
+                      j, j.sala, j.slot, msg)
+            return
+        atual = self.hosts_ativos.get(mid)
+        if atual is None or epoch > atual["epoch"]:
+            self.hosts_ativos[mid] = {"host_slot": slot, "epoch": epoch}
+            log.info("HOST_MIGRATED %s: novo host %s (slot %d, epoch %d)",
+                     mid, j, slot, epoch)
+
     def _on_match_end(self, j, msg):
-        log.info("MATCH_END %s informado por %s: vencedor %s", j.sala, j, msg["winner"])
+        log.info("MATCH_END %s informado por %s (slot %s): vencedor %s",
+                 j.sala, j, j.slot, msg["winner"])
+        self.hosts_ativos.pop(j.sala, None)
         self._voltar_ao_menu(j)
 
     # ---------- salas ----------
@@ -428,7 +549,7 @@ class LobbyServer:
         """Tira j da sala. Se j é o criador, a sala é cancelada para todos."""
         sala = self.salas.get(j.sala)
         slot = j.slot
-        j.sala, j.slot = None, None
+        j.sala, j.slot, j.pending_start = None, None, False
         if sala is None:
             return
         sala.slots.pop(slot, None)
@@ -463,8 +584,9 @@ def main():
     configurar_log(cfg["debug"]["log_level"])
     # --host define onde o lobby escuta; sem ele, todas as interfaces.
     bind = args.lobby_host or "0.0.0.0"
+    exigir_integridade = cfg["anticheat"]["enabled"] and cfg["anticheat"]["verify_code"]
     try:
-        servidor = LobbyServer(cfg, bind_host=bind)
+        servidor = LobbyServer(cfg, bind_host=bind, require_attestation=exigir_integridade)
     except OSError as e:
         log.error("não foi possível abrir %s:%d: %s", bind, cfg["lobby"]["port"], e)
         sys.exit(1)
