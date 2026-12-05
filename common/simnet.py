@@ -62,7 +62,10 @@ class SimSocket:
         agora = time.monotonic()
         while self._saida and self._saida[0][0] <= agora:
             _, _, dados, addr = heapq.heappop(self._saida)
-            self.sock.sendto(dados, addr)
+            try:
+                self.sock.sendto(dados, addr)
+            except OSError:
+                pass
 
     # -- a interface do socket --
 
@@ -85,8 +88,10 @@ class SimSocket:
 
     def close(self):
         """Datagramas já 'na rede' (atrasados) ainda chegam: espera despachar a fila de saída."""
-        limite = time.monotonic() + self.delay + self.jitter + 0.2
-        while self._saida and time.monotonic() < limite:
-            self._despachar_saida()
-            time.sleep(0.002)
-        self.sock.close()
+        try:
+            limite = time.monotonic() + self.delay + self.jitter + 0.2
+            while self._saida and time.monotonic() < limite:
+                self._despachar_saida()
+                time.sleep(0.002)
+        finally:
+            self.sock.close()

@@ -18,6 +18,7 @@ Testar sem cliente pronto:
     nc 127.0.0.1 5000
     {"v":1,"t":"REGISTER","name":"Ana","udp_port":6001}
 """
+import collections
 import ipaddress
 import logging
 import os
@@ -27,6 +28,7 @@ import socket
 import sys
 import time
 
+from common import integrity
 from common import protocol as p
 from common.config import ConfigError, build_parser, load_config
 
@@ -35,7 +37,8 @@ log = logging.getLogger("lobby")
 NOME_OK = re.compile(r"[A-Za-z0-9_-]{1,16}")
 MAX_NOME_SALA = 24
 MAX_FORMATO_SEGUIDOS = 3     # BAD_FORMAT seguidos antes de fechar a conexão
-SEND_TIMEOUT_S = 2.0         # um cliente que não lê não pode travar o lobby inteiro
+MAX_OUTBUF_BYTES = 65536     # limite de fila de saída por cliente (anti-DoS)
+MAX_INICIADAS = 1000         # limite do histórico de partidas iniciadas
 
 # Estados de cada conexão (README, seção 11)
 CONNECTED = "CONNECTED"
@@ -47,9 +50,9 @@ IN_GAME = "IN_GAME"
 # (PING é respondido em qualquer estado, fora desta tabela.)
 ACEITAS = {
     CONNECTED: {"REGISTER", "PONG"},
-    REGISTERED: {"LIST_MATCHES", "CREATE_MATCH", "JOIN_MATCH", "PONG"},
-    IN_ROOM: {"LEAVE_MATCH", "START_MATCH", "LIST_MATCHES", "PONG"},
-    IN_GAME: {"MATCH_END"},
+    REGISTERED: {"LIST_MATCHES", "CREATE_MATCH", "JOIN_MATCH", "INTEGRITY_PROOF", "PONG"},
+    IN_ROOM: {"LEAVE_MATCH", "START_MATCH", "LIST_MATCHES", "INTEGRITY_PROOF", "PONG"},
+    IN_GAME: {"MATCH_END", "HOST_MIGRATED"},
 }
 
 # Só o host manda MATCH_END. Os outros jogadores simplesmente voltam ao menu.
@@ -65,6 +68,7 @@ class Jogador:
         self.sock = sock
         self.addr = addr                 # (ip, porta) de origem do TCP
         self.buf = b""                   # bytes recebidos que ainda não formam linha
+        self.outbuf = bytearray()        # fila não-bloqueante de saída TCP
         self.estado = CONNECTED
         self.ativo = True
         self.player_id = None
@@ -75,6 +79,11 @@ class Jogador:
         self.slot = None
         self.formato_ruim = 0            # BAD_FORMAT seguidos
         self.visto = time.monotonic()    # último instante em que chegou qualquer dado
+        self.supports_integrity = False
+        self.integrity_nonce = None
+        self.integrity_verified = False
+        self.integrity_failed = False
+        self.pending_start = False
 
     def __str__(self):
         return self.nome or "%s:%d" % self.addr
@@ -122,11 +131,26 @@ def descobrir_ip_lan():
 
 
 class LobbyServer:
-    def __init__(self, cfg, bind_host="0.0.0.0", port=None):
+    def __init__(self, cfg, bind_host="0.0.0.0", port=None,
+                 require_attestation=None, expected_manifest=None):
         self.game = dict(cfg["lobby"]["game"])          # arena e velocidade vão no MATCH_START
         self.ping_s = cfg["timeouts"]["lobby_ping_ms"] / 1000.0
         self.dead_s = cfg["timeouts"]["lobby_dead_ms"] / 1000.0
         porta = cfg["lobby"]["port"] if port is None else port
+        ac = cfg.get("anticheat") or {}
+        self.anticheat_enabled = bool(ac.get("enabled", True)) and bool(ac.get("verify_code", True))
+        if require_attestation is None:
+            self.require_attestation = self.anticheat_enabled and bool(ac.get("strict_lobby", False))
+        else:
+            self.require_attestation = bool(require_attestation)
+        if expected_manifest is not None:
+            self.expected_manifest = expected_manifest
+        elif self.anticheat_enabled:
+            self.expected_manifest = integrity.get_expected_manifest(
+                manifest_path=ac.get("manifest_path")
+            )
+        else:
+            self.expected_manifest = None
 
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -140,6 +164,8 @@ class LobbyServer:
         self.jogadores = {}          # socket -> Jogador
         self.salas = {}              # match_id -> Sala (só salas que ainda não começaram)
         self.iniciadas = set()       # match_id já iniciados (para responder MATCH_STARTED)
+        self._iniciadas_ordem = collections.deque()
+        self.hosts_ativos = {}       # match_id -> {"host_slot": int, "epoch": int}
         self.para_remover = []       # quem falhou no envio; removido no fim da volta do laço
         self.prox_id = 1
         self.prox_sala = 1
@@ -159,11 +185,16 @@ class LobbyServer:
                  *self.srv.getsockname(), self.ip_lan or "desconhecido")
         try:
             while self.rodando:
-                for chave, _ in self.sel.select(timeout=0.2):
+                for chave, mascara in self.sel.select(timeout=0.2):
                     if chave.data is None:
                         self._aceitar()
                     else:
-                        self._ler(chave.data)
+                        j = chave.data
+                        if (mascara & selectors.EVENT_READ) and j.ativo:
+                            self._ler(j)
+                        if (mascara & selectors.EVENT_WRITE) and j.ativo:
+                            self._flush(j)
+                        self._limpar()
                 self._verificar_vida()
                 self._limpar()
         finally:
@@ -189,7 +220,7 @@ class LobbyServer:
             sock, addr = self.srv.accept()
         except OSError:
             return
-        sock.settimeout(SEND_TIMEOUT_S)
+        sock.setblocking(False)
         j = Jogador(sock, addr)
         self.jogadores[sock] = j
         self.sel.register(sock, selectors.EVENT_READ, j)
@@ -198,13 +229,14 @@ class LobbyServer:
     def _ler(self, j):
         try:
             dados = j.sock.recv(4096)
+        except BlockingIOError:
+            return
         except OSError as e:
             self._remover(j, "erro de leitura: %s" % e)
             return
         if not dados:                       # b"" = o outro lado fechou (FIN)
             self._remover(j, "fechou a conexão")
             return
-        j.visto = time.monotonic()
 
         # Enquadramento: junta com o que sobrou e corta em cada "\n".
         j.buf += dados
@@ -214,17 +246,53 @@ class LobbyServer:
                 self._remover(j, "linha maior que %d bytes" % p.MAX_LINE_SIZE)
                 return
             if linha.strip():
+                j.visto = time.monotonic()
                 self._processar_linha(j, linha)
                 if not j.ativo:
                     return
         if len(j.buf) > p.MAX_LINE_SIZE:    # muitos bytes e nenhum "\n"
             self._remover(j, "linha maior que %d bytes" % p.MAX_LINE_SIZE)
 
+    def _atualizar_interesse(self, j):
+        if not j.ativo:
+            return
+        eventos = selectors.EVENT_READ | (selectors.EVENT_WRITE if j.outbuf else 0)
+        try:
+            self.sel.modify(j.sock, eventos, j)
+        except (KeyError, ValueError):
+            pass
+
+    def _flush(self, j):
+        """Envia o máximo possível da fila de saída sem bloquear o laço."""
+        if not j.ativo or not j.outbuf:
+            return
+        try:
+            while j.outbuf:
+                enviados = j.sock.send(j.outbuf)
+                if enviados <= 0:
+                    raise OSError("conexão encerrada durante envio")
+                del j.outbuf[:enviados]
+        except BlockingIOError:
+            pass
+        except OSError as e:
+            log.warning("falha ao enviar para %s: %s", j, e)
+            if j not in self.para_remover:
+                self.para_remover.append(j)
+            return
+        self._atualizar_interesse(j)
+
     def _remover(self, j, motivo):
         if not j.ativo:
             return
         j.ativo = False
         log.info("removendo %s: %s", j, motivo)
+        if j.outbuf:
+            # Melhor esforço não-bloqueante para entregar última resposta (ex.: ERROR)
+            try:
+                j.sock.send(j.outbuf)
+            except OSError:
+                pass
+            j.outbuf.clear()
         if j.estado == IN_ROOM:
             self._sair_da_sala(j)
         try:
@@ -239,15 +307,15 @@ class LobbyServer:
             self._remover(self.para_remover.pop(), "falha ao enviar")
 
     def _enviar(self, j, msg):
-        if not j.ativo:
+        if not j.ativo or j in self.para_remover:
             return
-        try:
-            j.sock.sendall(p.encode_line(msg))
-        except OSError as e:
-            # Não remove aqui para não mexer nas salas no meio de um laço.
-            log.warning("falha ao enviar %s para %s: %s", msg["t"], j, e)
-            if j not in self.para_remover:
-                self.para_remover.append(j)
+        dados = p.encode_line(msg)
+        if len(j.outbuf) + len(dados) > MAX_OUTBUF_BYTES:
+            log.warning("buffer de saída cheio para %s ao enviar %s; removendo", j, msg["t"])
+            self.para_remover.append(j)
+            return
+        j.outbuf.extend(dados)
+        self._flush(j)
 
     def _erro(self, j, code, texto):
         log.info("ERROR %s para %s: %s", code, j, texto)
@@ -323,6 +391,9 @@ class LobbyServer:
             return self._erro(j, "INVALID_PARAM", "udp_port deve estar entre 1024 e 65535")
 
         host = msg.get("udp_host")
+        explicito = host is not None
+        if explicito and not isinstance(host, str):
+            return self._erro(j, "INVALID_PARAM", "udp_host deve ser um texto IPv4 numérico")
         if host is None:
             host = j.addr[0]                # IP de origem da conexão TCP
         try:
@@ -331,29 +402,57 @@ class LobbyServer:
             return self._erro(j, "INVALID_PARAM", "udp_host deve ser um IPv4 numérico")
         if ip.version != 4 or ip.is_unspecified:
             return self._erro(j, "INVALID_PARAM", "udp_host deve ser um IPv4 alcançável")
-        if ip.is_loopback and self.ip_lan:
-            # 127.0.0.1 só funciona na mesma máquina; para os outros jogadores
-            # o endereço certo é o IP desta máquina na rede.
-            log.info("%s veio de %s; anunciando %s no lugar", nome, host, self.ip_lan)
-            host = self.ip_lan
+        try:
+            origem_loopback = ipaddress.ip_address(j.addr[0]).is_loopback
+        except ValueError:
+            origem_loopback = False
+        if ip.is_loopback:
+            if explicito and not origem_loopback:
+                return self._erro(j, "INVALID_PARAM", "cliente remoto não pode anunciar loopback")
+            if not explicito and origem_loopback and self.ip_lan:
+                # 127.0.0.1 só funciona na mesma máquina; para os outros jogadores
+                # o endereço certo é o IP desta máquina na rede.
+                log.info("%s veio de %s; anunciando %s no lugar", nome, ip, self.ip_lan)
+                host_final = self.ip_lan
+            else:
+                host_final = str(ip)
+        else:
+            host_final = str(ip)
 
         if any(o.nome == nome for o in self.jogadores.values() if o is not j):
             return self._erro(j, "NAME_TAKEN", "o nome %s já está em uso" % nome)
 
-        j.nome, j.udp_host, j.udp_port = nome, str(host), porta
+        code_hash = msg.get("code_hash")
+        if self.anticheat_enabled:
+            if code_hash is not None:
+                res = integrity.verify_bundle_hash(code_hash, self.expected_manifest)
+                if not res.ok:
+                    log.warning("REGISTER recusado para %s: [%s] %s", nome, res.code, res.reason)
+                    return self._erro(j, res.code, res.reason)
+                j.supports_integrity = True
+            elif self.require_attestation:
+                log.warning("REGISTER recusado para %s: sem hash de integridade", nome)
+                return self._erro(j, "INTEGRITY_REQUIRED",
+                                  "verificação de integridade de código é obrigatória")
+
+        j.nome, j.udp_host, j.udp_port = nome, host_final, porta
         j.player_id = self.prox_id
         self.prox_id += 1
         j.estado = REGISTERED
         log.info("REGISTER %s (id %d) UDP %s:%d", nome, j.player_id, j.udp_host, porta)
         self._enviar(j, p.register_ok(j.player_id))
+        if self.anticheat_enabled and (self.require_attestation or j.supports_integrity):
+            j.integrity_nonce = integrity.generate_nonce()
+            self._enviar(j, p.integrity_challenge(j.integrity_nonce))
 
     def _on_list_matches(self, j, msg):
         self._enviar(j, p.match_list([s.resumo() for s in self.salas.values()]))
 
     def _on_create_match(self, j, msg):
         nome, maximo = msg["name"].strip(), msg["max_players"]
-        if not 1 <= len(nome) <= MAX_NOME_SALA:
-            return self._erro(j, "INVALID_PARAM", "nome da sala deve ter 1 a %d caracteres" % MAX_NOME_SALA)
+        if not 1 <= len(nome) <= MAX_NOME_SALA or not nome.isprintable():
+            return self._erro(j, "INVALID_PARAM",
+                              "nome da sala deve ter 1 a %d caracteres imprimíveis" % MAX_NOME_SALA)
         if maximo not in (3, 4):
             return self._erro(j, "INVALID_PARAM", "max_players deve ser 3 ou 4")
 
@@ -399,19 +498,117 @@ class LobbyServer:
         if len(sala.slots) < 3:
             return self._erro(j, "NOT_ENOUGH_PLAYERS", "são necessários pelo menos 3 jogadores")
 
+        if self.anticheat_enabled and (self.require_attestation or j.supports_integrity):
+            if j.integrity_failed:
+                motivo = "host falhou na verificação de integridade do código (CODE_MODIFIED)"
+                self._erro(j, "CODE_MODIFIED", motivo)
+                self._cancelar_sala(sala.match_id, motivo)
+                return
+            # Emite um desafio novo no momento do START_MATCH para detectar
+            # adulteração feita após o REGISTER.
+            j.pending_start = True
+            j.integrity_nonce = integrity.generate_nonce()
+            self._enviar(j, p.integrity_challenge(j.integrity_nonce))
+            return
+
+        self._iniciar_sala(sala)
+
+    def _on_integrity_proof(self, j, msg):
+        if not self.anticheat_enabled:
+            j.integrity_verified = True
+            self._enviar(j, p.integrity_ok())
+            return
+        if not j.integrity_nonce:
+            return self._erro(j, "BAD_STATE", "nenhum desafio de integridade pendente")
+        nonce = j.integrity_nonce
+        j.integrity_nonce = None
+        res = integrity.verify_attestation(
+            msg,
+            expected_nonce=nonce,
+            expected_manifest=self.expected_manifest,
+            context=integrity.tcp_context(j.nome),
+        )
+        if not res.ok:
+            j.integrity_verified = False
+            j.integrity_failed = True
+            estava_iniciando = j.pending_start
+            j.pending_start = False
+            log.warning("INTEGRITY_PROOF falhou para %s: [%s] %s", j, res.code, res.reason)
+            self._erro(j, res.code, res.reason)
+            if estava_iniciando and j.estado == IN_ROOM and j.sala in self.salas:
+                self._cancelar_sala(
+                    j.sala,
+                    "Host falhou na verificação de integridade (%s): %s" % (res.code, res.reason),
+                )
+            return
+
+        j.integrity_verified = True
+        j.integrity_failed = False
+        log.info("INTEGRITY_PROOF verificado para %s", j)
+        self._enviar(j, p.integrity_ok())
+        if j.pending_start:
+            j.pending_start = False
+            sala = self.salas.get(j.sala)
+            if sala is not None and j is sala.criador and len(sala.slots) >= 3:
+                self._iniciar_sala(sala)
+
+    def _registrar_iniciada(self, match_id):
+        if match_id in self.iniciadas:
+            return
+        self.iniciadas.add(match_id)
+        self._iniciadas_ordem.append(match_id)
+        while len(self._iniciadas_ordem) > MAX_INICIADAS:
+            antigo = self._iniciadas_ordem.popleft()
+            self.iniciadas.discard(antigo)
+            self.hosts_ativos.pop(antigo, None)
+
+    def _iniciar_sala(self, sala):
+        ativos = [(s, o) for s, o in sorted(sala.slots.items())
+                  if o.ativo and o not in self.para_remover]
+        if len(ativos) < 3:
+            return self._erro(sala.criador, "NOT_ENOUGH_PLAYERS",
+                              "são necessários pelo menos 3 jogadores ativos")
         players = [{"slot": s, "name": o.nome, "host": o.udp_host, "port": o.udp_port}
-                   for s, o in sorted(sala.slots.items())]
+                   for s, o in ativos]
         inicio = p.match_start(sala.match_id, 0, dict(self.game), players)
         del self.salas[sala.match_id]
-        self.iniciadas.add(sala.match_id)
-        for o in sala.slots.values():
+        self._registrar_iniciada(sala.match_id)
+        self.hosts_ativos[sala.match_id] = {"host_slot": 0, "epoch": 0}
+        for _, o in ativos:
+            o.pending_start = False
             o.estado = IN_GAME
             self._enviar(o, inicio)
         log.info("MATCH_START %s: %s", sala.match_id,
                  ", ".join("%d=%s@%s:%d" % (q["slot"], q["name"], q["host"], q["port"]) for q in players))
 
+    def _cancelar_sala(self, match_id, motivo):
+        sala = self.salas.pop(match_id, None)
+        if sala is None:
+            return
+        log.warning("sala %s cancelada: %s", match_id, motivo)
+        for o in list(sala.slots.values()):
+            o.pending_start = False
+            self._voltar_ao_menu(o)
+            self._enviar(o, p.match_cancelled(motivo))
+
+    def _on_host_migrated(self, j, msg):
+        mid = msg["match_id"]
+        slot = msg["host_slot"]
+        epoch = msg["epoch"]
+        if mid != j.sala or slot != j.slot or epoch < 1:
+            log.debug("HOST_MIGRATED ignorado de %s (sala=%s, slot=%s): %s",
+                      j, j.sala, j.slot, msg)
+            return
+        atual = self.hosts_ativos.get(mid)
+        if atual is None or epoch > atual["epoch"]:
+            self.hosts_ativos[mid] = {"host_slot": slot, "epoch": epoch}
+            log.info("HOST_MIGRATED %s: novo host %s (slot %d, epoch %d)",
+                     mid, j, slot, epoch)
+
     def _on_match_end(self, j, msg):
-        log.info("MATCH_END %s informado por %s: vencedor %s", j.sala, j, msg["winner"])
+        log.info("MATCH_END %s informado por %s (slot %s): vencedor %s",
+                 j.sala, j, j.slot, msg["winner"])
+        self.hosts_ativos.pop(j.sala, None)
         self._voltar_ao_menu(j)
 
     # ---------- salas ----------
@@ -428,7 +625,7 @@ class LobbyServer:
         """Tira j da sala. Se j é o criador, a sala é cancelada para todos."""
         sala = self.salas.get(j.sala)
         slot = j.slot
-        j.sala, j.slot = None, None
+        j.sala, j.slot, j.pending_start = None, None, False
         if sala is None:
             return
         sala.slots.pop(slot, None)
@@ -449,9 +646,11 @@ def configurar_log(nivel="INFO"):
     raiz = logging.getLogger()
     valor = getattr(logging, str(nivel).upper(), None)
     raiz.setLevel(valor if isinstance(valor, int) else logging.INFO)
-    for h in (logging.FileHandler("logs/lobby.log", encoding="utf-8"), logging.StreamHandler()):
-        h.setFormatter(formato)
-        raiz.addHandler(h)
+    if not getattr(raiz, "_dualnode_lobby_log", False):
+        for h in (logging.FileHandler("logs/lobby.log", encoding="utf-8"), logging.StreamHandler()):
+            h.setFormatter(formato)
+            raiz.addHandler(h)
+        raiz._dualnode_lobby_log = True
 
 
 def main():
@@ -463,8 +662,9 @@ def main():
     configurar_log(cfg["debug"]["log_level"])
     # --host define onde o lobby escuta; sem ele, todas as interfaces.
     bind = args.lobby_host or "0.0.0.0"
+    exigir_integridade = cfg["anticheat"]["enabled"] and cfg["anticheat"]["verify_code"]
     try:
-        servidor = LobbyServer(cfg, bind_host=bind)
+        servidor = LobbyServer(cfg, bind_host=bind, require_attestation=exigir_integridade)
     except OSError as e:
         log.error("não foi possível abrir %s:%d: %s", bind, cfg["lobby"]["port"], e)
         sys.exit(1)

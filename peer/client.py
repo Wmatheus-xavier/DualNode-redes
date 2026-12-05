@@ -24,7 +24,15 @@ import logging
 import socket
 import time
 
+from common import integrity
 from common import protocol as proto
+from common.anticheat import RuntimeAntiCheat
+from peer.election import (
+    aplicar_registro_seguro,
+    escolher_vencedor,
+    estado_do_welcome,
+    validar_msg_eleicao,
+)
 
 log = logging.getLogger("client")
 
@@ -35,6 +43,7 @@ TIPOS_DO_HOST = ("WELCOME", "TICK", "ABORT")  # unicos tipos que um peer aceita
 PASSO_ESPERA = 0.05                          # s entre leituras de teclado/rede nas esperas
 TOLERANCIA_ATRASO = 5                        # ciclos de atraso a partir dos quais o relogio e reajustado
 FIM_DURACAO_S = 2.0                          # quanto tempo seguir mandando o ack final depois do fim
+MAX_PACOTES_POR_VOLTA = 64                   # limite de datagramas drenados por iteracao (anti-flood)
 
 
 class ErroPreparacao(Exception):
@@ -71,6 +80,13 @@ def ler_match_start(match_start, meu_slot):
         lista = match_start["players"]
     except (KeyError, TypeError):
         raise ErroPreparacao("MATCH_START sem campos obrigatorios")
+
+    if not isinstance(config, dict):
+        raise ErroPreparacao("MATCH_START com config invalido")
+    for campo in ("width", "height", "tick_ms"):
+        valor = config.get(campo)
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor <= 0:
+            raise ErroPreparacao("MATCH_START com config.%s invalido: %r" % (campo, valor))
 
     if not isinstance(lista, list) or not lista:
         raise ErroPreparacao("MATCH_START sem lista de jogadores")
@@ -271,9 +287,11 @@ class Client:
     o main e quem faz o wait_key.
     """
 
-    def __init__(self, cfg, match_start, meu_pid, ui=None):
+    def __init__(self, cfg, match_start, meu_pid, ui=None, on_become_host=None):
         self.cfg = cfg
+        self.match_start = match_start
         self.ui = ui
+        self.on_become_host = on_become_host
         # Levanta ErroPreparacao se o MATCH_START nao servir para este peer.
         info = ler_match_start(match_start, meu_pid)
         self.match_id = info["match_id"]
@@ -282,6 +300,7 @@ class Client:
         self.host_addr = info["host_addr"]
         self.meu_addr = info["meu_addr"]
         self.players = info["players"]
+        self.addr_para_pid = {j["addr"]: pid for pid, j in self.players.items()}
         self.config = info["config"]
         self.sock = None
         self.descartados = {}   # motivo -> quantidade (so para diagnostico/testes)
@@ -304,6 +323,31 @@ class Client:
         self._ultimo_tick = None       # time.monotonic() do ultimo TICK valido (qualquer um)
         # Parte 7
         self.fim_duracao_s = FIM_DURACAO_S
+        # Eleicao / migracao de host
+        self.jogo = None               # copia do GameState (common/game_logic.py) para migracao
+        self.historico = []            # registros de ciclo aplicados em ordem (1..ack)
+        self.host_epoch = 0            # epoca/termo do host atual
+        self.hosts_mortos = set()      # slots de hosts anteriores que cairam
+        self._fila_eleicao = []        # mensagens de eleicao recebidas durante o jogo
+        self.virou_host = False        # True se este peer foi eleito novo host
+        self._host_migrado = None      # instancia Host criada apos migracao (se houver)
+        # Anti-cheat (Camada 1: integridade de codigo; Camada 2: auditoria de regras)
+        ac = cfg.get("anticheat") if isinstance(cfg, dict) else None
+        if isinstance(ac, dict):
+            ativo = bool(ac.get("enabled", True))
+            self.verify_code = ativo and bool(ac.get("verify_code", True))
+            self.verify_runtime = ativo and bool(ac.get("verify_runtime", True))
+            self._manifest_path = ac.get("manifest_path")
+            self._expected_manifest = ac.get("expected_manifest")
+        else:
+            self.verify_code = False
+            self.verify_runtime = False
+            self._manifest_path = None
+            self._expected_manifest = None
+        self._hello_nonce = None
+        self.auditor = None
+        self.cheat_reason = None
+        self.cheat_details = None
 
     # ---------- Parte 1: socket ----------
 
@@ -320,13 +364,8 @@ class Client:
 
     # ---------- Parte 2: enviar e receber ----------
 
-    def enviar(self, msg):
-        """Codifica e envia msg ao host, pelo socket unico.
-
-        Devolve True se enviou. Nunca levanta excecao de rede: um envio que
-        falha e so registrado em log e o jogo continua (o proximo INPUT
-        compensa, ja que o INPUT e estado).
-        """
+    def enviar_para(self, addr, msg):
+        """Codifica e envia msg para um endereco UDP especifico pelo socket unico."""
         if self.sock is None:
             log.warning("enviar() sem socket aberto")
             return False
@@ -336,11 +375,20 @@ class Client:
                         msg.get("t"), proto.MAX_UDP_SIZE)
             return False
         try:
-            self.sock.sendto(dados, self.host_addr)
+            self.sock.sendto(dados, addr)
         except OSError as e:
             log.warning("falha ao enviar %s: %s", msg.get("t"), e)
             return False
         return True
+
+    def enviar(self, msg):
+        """Codifica e envia msg ao host, pelo socket unico.
+
+        Devolve True se enviou. Nunca levanta excecao de rede: um envio que
+        falha e so registrado em log e o jogo continua (o proximo INPUT
+        compensa, ja que o INPUT e estado).
+        """
+        return self.enviar_para(self.host_addr, msg)
 
     def receber(self, timeout):
         """Espera ate 'timeout' segundos por UMA mensagem valida do host.
@@ -353,7 +401,8 @@ class Client:
         if self.sock is None:
             return None
         fim = time.monotonic() + timeout
-        while True:
+        lidos = 0
+        while lidos < MAX_PACOTES_POR_VOLTA:
             restante = max(fim - time.monotonic(), 0.0)
             self.sock.settimeout(restante)
             try:
@@ -363,13 +412,20 @@ class Client:
             except ConnectionResetError:
                 # Windows: ICMP "porta inalcancavel" de um envio anterior.
                 # Nao e um datagrama; so ignora e continua esperando.
+                lidos += 1
+                if timeout > 0 and time.monotonic() >= fim:
+                    return None
                 continue
             except OSError as e:
                 log.warning("erro ao receber: %s", e)
                 return None
+            lidos += 1
             msg = self._filtrar(dados, origem)
             if msg is not None:
                 return msg
+            if timeout > 0 and time.monotonic() >= fim:
+                return None
+        return None
 
     def _descartar(self, motivo, detalhe=""):
         self.descartados[motivo] = self.descartados.get(motivo, 0) + 1
@@ -378,8 +434,16 @@ class Client:
     def _filtrar(self, dados, origem):
         """Aplica as checagens do README (secao 12) do lado do peer.
         Devolve a mensagem valida ou None (descartada)."""
-        # 1) origem: so o host pode mandar WELCOME/TICK/ABORT
+        # 1) origem: so o host pode mandar WELCOME/TICK/ABORT.
+        # Mensagens de eleicao validas vindas de outros peers conhecidos da
+        # mesma partida sao enfileiradas para tratamento pelo laco principal.
         if origem != self.host_addr:
+            dono = self.addr_para_pid.get(origem)
+            if dono is not None and dono != self.meu_pid:
+                msg_el = proto.decode(dados)
+                if msg_el is not None and validar_msg_eleicao(msg_el, self.match_id, dono):
+                    self._fila_eleicao.append((dono, msg_el))
+                    return None
             self._descartar("origem", "de %s:%s" % origem)
             return None
         # 2) tamanho e decodificacao (protocol.decode nunca levanta excecao)
@@ -440,6 +504,7 @@ class Client:
         fim = inicio + deadline
         proximo_envio = inicio
         self.tentativas_hello = 0
+        self._hello_nonce = integrity.generate_nonce()
         while True:
             agora = time.monotonic()
             if agora >= fim:
@@ -447,7 +512,7 @@ class Client:
                             self.tentativas_hello, deadline)
                 return {"ok": False, "motivo": "DEADLINE"}
             if agora >= proximo_envio:
-                self.enviar(proto.hello(self.match_id, self.meu_pid))
+                self.enviar(proto.hello(self.match_id, self.meu_pid, nonce=self._hello_nonce))
                 self.tentativas_hello += 1
                 proximo_envio = agora + retry
             espera = max(min(proximo_envio, fim) - time.monotonic(), 0.0)
@@ -455,6 +520,9 @@ class Client:
             if msg is None:
                 continue
             if msg["t"] == "WELCOME":
+                falha = self._verificar_welcome_anticheat(msg)
+                if falha is not None:
+                    return falha
                 self._guardar_welcome(msg)
                 log.info("WELCOME recebido apos %d HELLO", self.tentativas_hello)
                 return {"ok": True, "welcome": msg}
@@ -463,9 +531,68 @@ class Client:
                 return {"ok": False, "motivo": "ABORT", "reason": msg["reason"]}
             # TICK antes do WELCOME: ignorar (nao ha estado para aplicar)
 
+    def _obter_manifesto_esperado(self):
+        if self._expected_manifest is None:
+            self._expected_manifest = integrity.get_expected_manifest(
+                manifest_path=self._manifest_path
+            )
+        return self._expected_manifest
+
+    def _verificar_welcome_anticheat(self, msg):
+        """Executa Camada 1 (prova de integridade) e Camada 2 (estado inicial) no WELCOME."""
+        prova = msg.get("integrity")
+        if prova is not None:
+            manifest = self._obter_manifesto_esperado()
+            res = integrity.verify_attestation(
+                prova,
+                expected_nonce=self._hello_nonce or "",
+                expected_manifest=manifest,
+                context=integrity.udp_context(self.match_id, self.host_pid),
+            )
+            if not res.ok:
+                log.error("ANTI-CHEAT (integridade do host): [%s] %s (modificados=%s, ausentes=%s)",
+                          res.code, res.reason, res.modified_files, res.missing_files)
+                self.cheat_reason = res.reason
+                self.cheat_details = res.to_dict()
+                return {
+                    "ok": False,
+                    "motivo": "HOST_CHEATING",
+                    "reason": res.reason,
+                    "details": res.to_dict(),
+                }
+        elif self.verify_code:
+            motivo = "Host nao enviou prova de integridade do codigo no WELCOME"
+            log.error("ANTI-CHEAT (integridade do host): %s", motivo)
+            self.cheat_reason = motivo
+            self.cheat_details = {"ok": False, "code": "INTEGRITY_MISSING", "reason": motivo}
+            return {
+                "ok": False,
+                "motivo": "HOST_CHEATING",
+                "reason": motivo,
+                "details": self.cheat_details,
+            }
+
+        if self.verify_runtime:
+            auditor = RuntimeAntiCheat(self.config, sorted(self.players))
+            ares = auditor.verify_welcome(msg["state"])
+            if not ares.ok:
+                log.error("ANTI-CHEAT (WELCOME): [%s] %s", ares.code, ares.reason)
+                self.cheat_reason = ares.reason
+                self.cheat_details = ares.to_dict()
+                return {
+                    "ok": False,
+                    "motivo": "HOST_CHEATING",
+                    "reason": ares.reason,
+                    "details": ares.to_dict(),
+                }
+            self.auditor = auditor
+        return None
+
     def _guardar_welcome(self, msg):
         self.welcome = msg
         self.state = msg["state"]
+        self.jogo = estado_do_welcome(self.state)
+        self.historico = []
         self.countdown_ms = msg["countdown_ms"]
         self.t_welcome = time.monotonic()
         tick = self.state.get("tick_ms")
@@ -474,6 +601,10 @@ class Client:
         for jogador in self.state["players"]:
             if jogador["pid"] == self.meu_pid:
                 self.dir_desejada = jogador["dir"]
+        if self.verify_runtime and self.auditor is None:
+            auditor = RuntimeAntiCheat(self.config, sorted(self.players))
+            if auditor.verify_welcome(self.state).ok:
+                self.auditor = auditor
 
     # ---------- Parte 6: aplicar o TICK em ordem ----------
 
@@ -500,12 +631,26 @@ class Client:
                 continue
             if n != self.ack + 1:
                 break
+            if self.verify_runtime and self.auditor is not None:
+                ares = self.auditor.verify_record(rec)
+                if not ares.ok:
+                    log.error("ANTI-CHEAT (TICK %d): [%s] %s", n, ares.code, ares.reason)
+                    self.cheat_reason = ares.reason
+                    self.cheat_details = ares.to_dict()
+                    break
+            w, h = self.view.width, self.view.height
+            if w > 0 and h > 0 and any(not (0 <= x < w and 0 <= y < h) for _, x, y in rec["mv"]):
+                self._descartar("tick_fora_da_arena", "(n=%d)" % n)
+                break
             self.view.apply_record(rec)
+            if self.jogo is not None:
+                self.jogo = aplicar_registro_seguro(self.jogo, rec)
+            self.historico.append(rec)
             self.ack = n
             aplicados += 1
             if self.view.result is not None:
                 break
-        if recs and aplicados == 0:
+        if recs and aplicados == 0 and self.cheat_reason is None:
             if recs[-1]["n"] <= self.ack:
                 self._descartar("tick_repetido")
             else:
@@ -515,13 +660,20 @@ class Client:
 
     def _processar(self, msg):
         """Trata UMA mensagem valida do host durante a partida.
-        Devolve um dict de saida (ABORT) ou None para continuar."""
+        Devolve um dict de saida (ABORT / HOST_CHEATING) ou None para continuar."""
         if msg["t"] == "ABORT":
             log.warning("ABORT do host: %s", msg["reason"])
             return {"ok": False, "motivo": "ABORT", "reason": msg["reason"]}
         if msg["t"] == "TICK":
             self._ultimo_tick = time.monotonic()     # qualquer TICK e sinal de vida
             self.aplicar_tick(msg)
+            if self.cheat_reason is not None:
+                return {
+                    "ok": False,
+                    "motivo": "HOST_CHEATING",
+                    "reason": self.cheat_reason,
+                    "details": self.cheat_details,
+                }
         # WELCOME repetido (resposta a um HELLO reenviado): ignorar
         return None
 
@@ -556,6 +708,13 @@ class Client:
         self._ultimo_tick = time.monotonic()
         if tick_inicial is not None:
             self.aplicar_tick(tick_inicial)
+            if self.cheat_reason is not None:
+                return {
+                    "ok": False,
+                    "motivo": "HOST_CHEATING",
+                    "reason": self.cheat_reason,
+                    "details": self.cheat_details,
+                }
         while True:
             self._atualizar_status()
             self.ui.draw(view)
@@ -568,14 +727,25 @@ class Client:
             if self._prox_input is not None:
                 espera = max(min(PASSO_ESPERA, self._prox_input - time.monotonic()), 0.0)
             msg = self.receber(espera)
-            while msg is not None:
+            drenados = 0
+            while msg is not None and drenados < MAX_PACOTES_POR_VOLTA:
+                drenados += 1
                 saida = self._processar(msg)
                 if saida is not None:
                     return saida
                 msg = self.receber(0)
+            eleicao_evento = self._verificar_fila_eleicao(self._ultimo_tick)
+            if eleicao_evento is not None:
+                saida = self._aplicar_resultado_eleicao(eleicao_evento)
+                if saida is not None:
+                    return saida
+                continue
             if time.monotonic() - self._ultimo_tick > limite:
                 log.warning("sem TICK do host por %.1f s durante a partida", limite)
-                return {"ok": False, "motivo": "HOST_LOST"}
+                eleicao_res = self.eleger_host()
+                saida = self._aplicar_resultado_eleicao(eleicao_res)
+                if saida is not None:
+                    return saida
 
     # ---------- Parte 5: INPUT a cada ciclo ----------
 
@@ -632,6 +802,414 @@ class Client:
         padrao 3000 ms)."""
         t = self.cfg.get("timeouts") or {}
         return max(t.get("host_timeout_ms", 3000) / 1000.0, 0.001)
+
+    def election_timeout_s(self):
+        """Prazo de cada rodada de eleicao em segundos (timeouts.election_timeout_ms)."""
+        t = self.cfg.get("timeouts") or {}
+        if "election_timeout_ms" in t:
+            return max(t["election_timeout_ms"] / 1000.0, 0.05)
+        return min(1.5, max(0.15, self.host_timeout_s() * 0.6))
+
+    def _estou_vivo(self):
+        if self.jogo is not None:
+            return bool(self.jogo["alive"].get(self.meu_pid, True))
+        if self.view is not None:
+            return bool(self.view.alive.get(self.meu_pid, True))
+        return True
+
+    def _receber_bruto(self, timeout):
+        """Espera ate 'timeout' segundos por um datagrama bruto (dados, origem)."""
+        if self.sock is None:
+            return None
+        self.sock.settimeout(max(timeout, 0.0))
+        try:
+            return self.sock.recvfrom(4096)
+        except (socket.timeout, BlockingIOError):
+            return None
+        except ConnectionResetError:
+            return None
+        except OSError as e:
+            log.warning("erro ao receber durante eleicao: %s", e)
+            return None
+
+    def _adotar_novo_host(self, novo_host_pid, novo_epoch):
+        """Atualiza o host alvo apos eleicao/migracao bem-sucedida."""
+        if self.host_pid != novo_host_pid:
+            self.hosts_mortos.add(self.host_pid)
+        self.host_pid = novo_host_pid
+        self.host_addr = self.players[novo_host_pid]["addr"]
+        self.host_epoch = novo_epoch
+        self._ultimo_tick = time.monotonic()
+        self._prox_input = None
+        self._fila_eleicao.clear()
+        log.info("peer %s migrou para novo host pid=%s (epoch=%d, addr=%s)",
+                 self.meu_pid, novo_host_pid, novo_epoch, self.host_addr)
+
+    def _verificar_fila_eleicao(self, ultimo_tick):
+        """Processa mensagens de eleicao recebidas enquanto aguardava o host."""
+        if not self._fila_eleicao:
+            return None
+        itens = list(self._fila_eleicao)
+        self._fila_eleicao.clear()
+        validos = [(dono, m) for dono, m in itens if m["epoch"] > self.host_epoch]
+        if not validos:
+            return None
+        silencio = time.monotonic() - ultimo_tick
+        if silencio < self.host_timeout_s() * 0.4:
+            # Host atual acabou de mandar TICK; ignora alarme falso de outro peer
+            return None
+        # Se ja existe um NEW_HOST atualizado e com epoca maior, adota diretamente
+        novos = [
+            (dono, m) for dono, m in validos
+            if m["t"] == "NEW_HOST" and m["tick"] >= self.ack
+        ]
+        if novos:
+            dono, escolhido = max(novos, key=lambda item: (item[1]["epoch"], item[1]["tick"]))
+            return {
+                "ok": True,
+                "acao": "NOVO_HOST",
+                "host_pid": dono,
+                "epoch": escolhido["epoch"],
+                "tick": escolhido["tick"],
+            }
+        max_epoch = max(m["epoch"] for _, m in validos)
+        # Se alguem anunciou NEW_HOST com estado atrasado (< self.ack), sobrescreve com epoch+1
+        if any(m["t"] == "NEW_HOST" and m["tick"] < self.ack for _, m in validos):
+            max_epoch += 1
+            validos = []
+        return self.eleger_host(epoch_inicial=max_epoch, mensagens_iniciais=validos)
+
+    def _aplicar_resultado_eleicao(self, res, aguardando_inicio=False):
+        """Aplica o resultado de eleger_host() no laco atual.
+
+        Devolve None se o laco deve continuar (novo host adotado ou host antigo
+        respondeu), ou o dict de retorno do laco (ASSUMIR_HOST, ABORT, QUIT,
+        HOST_LOST ou {"ok": True, "tick": ...} durante aguardar_inicio).
+        """
+        if not res.get("ok"):
+            return res
+        acao = res.get("acao")
+        if acao == "CONTINUAR_HOST":
+            self._ultimo_tick = time.monotonic()
+            tick_msg = res.get("tick")
+            if tick_msg is not None:
+                if aguardando_inicio:
+                    if tick_msg["recs"]:
+                        return {"ok": True, "tick": tick_msg}
+                else:
+                    self.aplicar_tick(tick_msg)
+                    if self.cheat_reason is not None:
+                        return {
+                            "ok": False,
+                            "motivo": "HOST_CHEATING",
+                            "reason": self.cheat_reason,
+                            "details": self.cheat_details,
+                        }
+            return None
+        if acao == "NOVO_HOST":
+            self._adotar_novo_host(res["host_pid"], res["epoch"])
+            self.enviar_input_se_for_hora()
+            tick_msg = res.get("tick_msg")
+            if tick_msg is not None:
+                if aguardando_inicio:
+                    if tick_msg["recs"]:
+                        return {"ok": True, "tick": tick_msg}
+                else:
+                    self.aplicar_tick(tick_msg)
+                    if self.cheat_reason is not None:
+                        return {
+                            "ok": False,
+                            "motivo": "HOST_CHEATING",
+                            "reason": self.cheat_reason,
+                            "details": self.cheat_details,
+                        }
+            return None
+        if acao == "ASSUMIR_HOST":
+            return {"ok": False, "motivo": "ASSUMIR_HOST", "eleicao": res}
+        return {"ok": False, "motivo": "HOST_LOST"}
+
+    def eleger_host(self, epoch_inicial=None, mensagens_iniciais=None):
+        """Executa eleicao P2P deterministica de novo host sobre UDP.
+
+        Protocolo por epoca (Bully/descoberta entre pares sobreviventes):
+          1. Difunde ELECTION(pid, epoch, tick, alive) para todos os outros
+             peers nao marcados como mortos e responde ELECTION_OK a quem pedir.
+          2. Exige ao menos 1 outro peer responsivo (quorum minimo = 2) para
+             evitar split-brain caso este peer tenha se desconectado da rede.
+          3. Escolhe o vencedor deterministico por chave_prioridade(tick, alive, pid):
+             maior tick > vivo > menor slot.
+          4. Se este peer vencer, difunde NEW_HOST e devolve acao='ASSUMIR_HOST'.
+             Caso contrario, aguarda NEW_HOST (ou TICK) do vencedor; se o vencedor
+             tambem cair, faz failover em cascata na proxima epoca.
+        """
+        excluidos = set(self.hosts_mortos) | {self.host_pid}
+        epoch = max(self.host_epoch + 1, epoch_inicial or (self.host_epoch + 1))
+        timeout_s = self.election_timeout_s()
+        retry_s = min(0.15, max(0.03, timeout_s / 4.0))
+        settle_s = min(0.08, retry_s)
+        pendentes = list(mensagens_iniciais or ())
+
+        if self.view is not None and self.ui is not None:
+            self.view.status = "Host caiu! Elegendo novo host..."
+            self.ui.draw(self.view)
+
+        for _ in range(max(len(self.players), 1)):
+            outros_peers = sorted(
+                pid for pid in self.players
+                if pid != self.meu_pid and pid not in excluidos
+            )
+            if not outros_peers:
+                log.warning("eleicao sem outros peers disponiveis -> HOST_LOST")
+                return {"ok": False, "motivo": "HOST_LOST"}
+
+            meu_vivo = self._estou_vivo()
+            candidatos = {self.meu_pid: {"tick": self.ack, "alive": meu_vivo}}
+            agora = time.monotonic()
+            fim_descoberta = agora + timeout_s
+            prox_envio = agora
+            todos_vistos_em = None
+            nova_rodada_epoch = None
+
+            log.info("iniciando eleicao (pid=%s, epoch=%d, tick=%d, vivo=%s, alvos=%s)",
+                     self.meu_pid, epoch, self.ack, meu_vivo, outros_peers)
+
+            def tratar_msg_eleicao(dono, msg):
+                nonlocal epoch, candidatos, todos_vistos_em, prox_envio, nova_rodada_epoch
+                tipo = msg["t"]
+                if tipo == "NEW_HOST":
+                    if msg["pid"] == self.meu_pid:
+                        return None
+                    if msg["epoch"] >= epoch:
+                        if msg["tick"] >= self.ack:
+                            return {
+                                "ok": True,
+                                "acao": "NOVO_HOST",
+                                "host_pid": dono,
+                                "epoch": msg["epoch"],
+                                "tick": msg["tick"],
+                            }
+                        # Novo host com estado atrasado: sobrescreve com epoch+1
+                        log.warning("rejeitando NEW_HOST atrasado de pid=%s (tick=%d < meu ack=%d)",
+                                    dono, msg["tick"], self.ack)
+                        nova_rodada_epoch = msg["epoch"] + 1
+                    return None
+
+                if tipo in ("ELECTION", "ELECTION_OK"):
+                    if msg["epoch"] > epoch:
+                        epoch = msg["epoch"]
+                        candidatos = {self.meu_pid: {"tick": self.ack, "alive": meu_vivo}}
+                        todos_vistos_em = None
+                        prox_envio = 0.0
+                    if msg["epoch"] == epoch:
+                        candidatos[dono] = {"tick": msg["tick"], "alive": msg["alive"]}
+                        if tipo == "ELECTION":
+                            self.enviar_para(
+                                self.players[dono]["addr"],
+                                proto.election_ok(self.match_id, self.meu_pid, epoch, self.ack, meu_vivo),
+                            )
+                        if todos_vistos_em is None and all(p in candidatos for p in outros_peers):
+                            todos_vistos_em = time.monotonic() + settle_s
+                return None
+
+            # Processa mensagens que ja chegaram antes de entrarmos na eleicao
+            iniciais, pendentes = pendentes, []
+            for dono, msg in iniciais:
+                if dono in excluidos or dono == self.meu_pid:
+                    continue
+                res = tratar_msg_eleicao(dono, msg)
+                if res is not None:
+                    return res
+
+            # Fase 1: descoberta de candidatos vivos
+            while True:
+                if nova_rodada_epoch is not None:
+                    break
+                if self.ui is not None and self.ler_teclado() == "QUIT":
+                    return {"ok": False, "motivo": "QUIT"}
+                agora = time.monotonic()
+                limite_atual = min(fim_descoberta, todos_vistos_em) if todos_vistos_em is not None else fim_descoberta
+                if agora >= limite_atual:
+                    break
+                if agora >= prox_envio:
+                    aviso = proto.election(self.match_id, self.meu_pid, epoch, self.ack, meu_vivo)
+                    for p in outros_peers:
+                        self.enviar_para(self.players[p]["addr"], aviso)
+                    prox_envio = agora + retry_s
+                espera = max(min(prox_envio, limite_atual, agora + PASSO_ESPERA) - time.monotonic(), 0.0)
+                pacote = self._receber_bruto(espera)
+                while pacote is not None:
+                    dados, origem = pacote
+                    msg = proto.decode(dados)
+                    if msg is not None and msg.get("m") == self.match_id:
+                        if origem == self.host_addr:
+                            if msg["t"] == "TICK" and validar_recs(msg["recs"]):
+                                return {"ok": True, "acao": "CONTINUAR_HOST", "tick": msg}
+                            if msg["t"] == "ABORT":
+                                return {"ok": False, "motivo": "ABORT", "reason": msg["reason"]}
+                        else:
+                            dono = self.addr_para_pid.get(origem)
+                            if dono is not None and dono != self.meu_pid and validar_msg_eleicao(msg, self.match_id, dono):
+                                res = tratar_msg_eleicao(dono, msg)
+                                if res is not None:
+                                    return res
+                    if nova_rodada_epoch is not None:
+                        break
+                    pacote = self._receber_bruto(0)
+
+            if nova_rodada_epoch is not None:
+                epoch = nova_rodada_epoch
+                continue
+
+            # Quorum minimo: precisa de ao menos 1 outro peer responsivo
+            if len(candidatos) < 2:
+                log.warning("eleicao (epoch=%d) sem resposta de outros peers -> HOST_LOST", epoch)
+                return {"ok": False, "motivo": "HOST_LOST"}
+
+            vencedor = escolher_vencedor(candidatos)
+            log.info("eleicao (epoch=%d) candidatos=%s -> vencedor=%s", epoch, candidatos, vencedor)
+
+            if vencedor == self.meu_pid:
+                anuncio = proto.new_host(self.match_id, self.meu_pid, epoch, self.ack)
+                for p in outros_peers:
+                    self.enviar_para(self.players[p]["addr"], anuncio)
+                peers_ack = {
+                    p: info["tick"] for p, info in candidatos.items() if p != self.meu_pid
+                }
+                return {
+                    "ok": True,
+                    "acao": "ASSUMIR_HOST",
+                    "host_pid": self.meu_pid,
+                    "epoch": epoch,
+                    "dead_hosts": set(excluidos),
+                    "peers_ack": peers_ack,
+                }
+
+            # Fase 2: outro peer venceu; aguarda NEW_HOST (ou TICK direto do vencedor)
+            vencedor_addr = self.players[vencedor]["addr"]
+            fim_espera = time.monotonic() + timeout_s
+            prox_lembrete = time.monotonic() + retry_s
+            reiniciar_epoch = None
+            while time.monotonic() < fim_espera:
+                if self.ui is not None and self.ler_teclado() == "QUIT":
+                    return {"ok": False, "motivo": "QUIT"}
+                agora = time.monotonic()
+                if agora >= prox_lembrete:
+                    self.enviar_para(
+                        vencedor_addr,
+                        proto.election_ok(self.match_id, self.meu_pid, epoch, self.ack, meu_vivo),
+                    )
+                    prox_lembrete = agora + retry_s
+                espera = max(min(fim_espera, prox_lembrete, agora + PASSO_ESPERA) - time.monotonic(), 0.0)
+                pacote = self._receber_bruto(espera)
+                while pacote is not None:
+                    dados, origem = pacote
+                    msg = proto.decode(dados)
+                    if msg is not None and msg.get("m") == self.match_id:
+                        if origem == self.host_addr:
+                            if msg["t"] == "TICK" and validar_recs(msg["recs"]):
+                                return {"ok": True, "acao": "CONTINUAR_HOST", "tick": msg}
+                            if msg["t"] == "ABORT":
+                                return {"ok": False, "motivo": "ABORT", "reason": msg["reason"]}
+                        else:
+                            dono = self.addr_para_pid.get(origem)
+                            if dono is not None and dono != self.meu_pid:
+                                if validar_msg_eleicao(msg, self.match_id, dono):
+                                    if msg["t"] == "NEW_HOST" and msg["epoch"] >= epoch:
+                                        if msg["tick"] >= self.ack:
+                                            return {
+                                                "ok": True,
+                                                "acao": "NOVO_HOST",
+                                                "host_pid": dono,
+                                                "epoch": msg["epoch"],
+                                                "tick": msg["tick"],
+                                            }
+                                        reiniciar_epoch = msg["epoch"] + 1
+                                        break
+                                    if msg["t"] == "ELECTION":
+                                        if msg["epoch"] > epoch:
+                                            pendentes.append((dono, msg))
+                                            reiniciar_epoch = msg["epoch"]
+                                            break
+                                        if msg["epoch"] == epoch:
+                                            self.enviar_para(
+                                                self.players[dono]["addr"],
+                                                proto.election_ok(self.match_id, self.meu_pid, epoch, self.ack, meu_vivo),
+                                            )
+                                elif (origem == vencedor_addr and msg["t"] == "TICK"
+                                      and validar_recs(msg["recs"])):
+                                    # NEW_HOST pode ter se perdido; TICK do vencedor confirma posse
+                                    return {
+                                        "ok": True,
+                                        "acao": "NOVO_HOST",
+                                        "host_pid": vencedor,
+                                        "epoch": epoch,
+                                        "tick": self.ack,
+                                        "tick_msg": msg,
+                                    }
+                    pacote = self._receber_bruto(0)
+                if reiniciar_epoch is not None:
+                    break
+
+            if reiniciar_epoch is not None:
+                epoch = reiniciar_epoch
+                continue
+
+            # Vencedor tambem nao respondeu: failover em cascata excluindo-o
+            log.warning("vencedor pid=%s nao anunciou NEW_HOST (epoch=%d); tentando proximo candidato",
+                        vencedor, epoch)
+            excluidos.add(vencedor)
+            epoch += 1
+
+        return {"ok": False, "motivo": "HOST_LOST"}
+
+    def _assumir_como_host(self, eleicao):
+        """Transiciona este Client para Host reaproveitando socket, tela e estado."""
+        from peer.host import Host
+
+        novo_epoch = eleicao["epoch"]
+        self.host_pid = self.meu_pid
+        self.host_addr = self.meu_addr
+        self.host_epoch = novo_epoch
+        self.hosts_mortos.update(eleicao.get("dead_hosts") or ())
+        self.virou_host = True
+
+        if self.on_become_host is not None:
+            try:
+                self.on_become_host(self.meu_pid, novo_epoch)
+            except Exception as e:
+                log.warning("callback on_become_host falhou: %s", e)
+
+        if self.jogo is None and self.state is not None:
+            self.jogo = estado_do_welcome(self.state)
+            for rec in self.historico:
+                self.jogo = aplicar_registro_seguro(self.jogo, rec)
+
+        # Entrega a posse do socket UDP ao novo Host (sem fechar/reabrir a porta)
+        sock = self.sock
+        self.sock = None
+
+        novo_host = Host.from_migration(
+            self.cfg,
+            self.match_start,
+            host_slot=self.meu_pid,
+            host_epoch=novo_epoch,
+            initial_state=self.jogo,
+            initial_historico=self.historico,
+            dead_hosts=self.hosts_mortos,
+            peers_ack=eleicao.get("peers_ack"),
+            sock=sock,
+            ui=self.ui,
+            view=self.view,
+            dir_inicial=self.dir_desejada,
+        )
+        self._host_migrado = novo_host
+        log.info("peer %s assumindo como Host (epoch=%d, tick=%d)",
+                 self.meu_pid, novo_epoch, len(self.historico))
+        resultado = novo_host.run()
+        self.ack = len(novo_host.historico)
+        self.historico = list(novo_host.historico)
+        self.jogo = novo_host.jogo
+        return resultado
 
     def montar_view(self):
         """Cria o GameView a partir do WELCOME (exige o handshake feito)."""
@@ -690,7 +1268,10 @@ class Client:
             if self.ler_teclado() == "QUIT":
                 return {"ok": False, "motivo": "QUIT"}
             self.enviar_input_se_for_hora()      # sinal de vida desde o WELCOME (Parte 5)
-            msg = self.receber(PASSO_ESPERA)
+            espera = PASSO_ESPERA
+            if self._prox_input is not None:
+                espera = max(min(PASSO_ESPERA, self._prox_input - time.monotonic()), 0.0)
+            msg = self.receber(espera)
             agora = time.monotonic()
             if msg is not None:
                 if msg["t"] == "ABORT":
@@ -700,9 +1281,20 @@ class Client:
                     if msg["recs"]:
                         return {"ok": True, "tick": msg}
                 # WELCOME repetido (resposta a um HELLO reenviado): ignorar
+            eleicao_evento = self._verificar_fila_eleicao(ultimo_tick)
+            if eleicao_evento is not None:
+                saida = self._aplicar_resultado_eleicao(eleicao_evento, aguardando_inicio=True)
+                if saida is not None:
+                    return saida
+                ultimo_tick = self._ultimo_tick or time.monotonic()
+                continue
             if agora - ultimo_tick > limite:
                 log.warning("sem TICK do host por %.1f s antes do inicio", limite)
-                return {"ok": False, "motivo": "HOST_LOST"}
+                eleicao_res = self.eleger_host()
+                saida = self._aplicar_resultado_eleicao(eleicao_res, aguardando_inicio=True)
+                if saida is not None:
+                    return saida
+                ultimo_tick = self._ultimo_tick or time.monotonic()
 
     # ---------- Parte 7: fim confiavel e run() ----------
 
@@ -719,16 +1311,26 @@ class Client:
         duracao = self.fim_duracao_s if duracao_s is None else duracao_s
         limite = time.monotonic() + duracao
         self._prox_input = None                  # o primeiro INPUT sai na hora
-        while time.monotonic() < limite:
-            if self.ui is not None and self.view is not None:
-                self.ui.draw(self.view)
-            self.enviar_input_se_for_hora()
-            espera = PASSO_ESPERA
-            if self._prox_input is not None:
-                espera = max(min(PASSO_ESPERA, self._prox_input - time.monotonic()), 0.0)
-            espera = min(espera, max(limite - time.monotonic(), 0.0))
-            while self.receber(espera) is not None:
-                espera = 0.0                     # esvazia a fila e descarta
+        if self.view is not None:
+            self.view.confirming = True
+        try:
+            while time.monotonic() < limite:
+                if self.ui is not None and self.view is not None:
+                    self.ui.draw(self.view)
+                self.enviar_input_se_for_hora()
+                espera = PASSO_ESPERA
+                if self._prox_input is not None:
+                    espera = max(min(PASSO_ESPERA, self._prox_input - time.monotonic()), 0.0)
+                espera = min(espera, max(limite - time.monotonic(), 0.0))
+                drenados = 0
+                while drenados < MAX_PACOTES_POR_VOLTA and self.receber(espera) is not None:
+                    drenados += 1
+                    espera = 0.0                 # esvazia a fila e descarta
+        finally:
+            if self.view is not None:
+                self.view.confirming = False
+                if self.ui is not None:
+                    self.ui.draw(self.view)
 
     def _resultado(self, r):
         """Converte o retorno de aguardar_inicio/rodar_partida/handshake no
@@ -741,6 +1343,12 @@ class Client:
             return {"result": "HOST_LOST", "winner": None}
         if motivo == "QUIT":
             return {"result": "QUIT", "winner": None}
+        if motivo == "HOST_CHEATING":
+            return {
+                "result": "HOST_CHEATING",
+                "winner": None,
+                "reason": r.get("reason") or "trapaca ou adulteracao detectada no host",
+            }
         if motivo == "DEADLINE":
             razao = "o host nao respondeu ao HELLO"
         else:
@@ -754,6 +1362,8 @@ class Client:
         motivo = r.get("motivo")
         if motivo == "HOST_LOST":
             self.view.status = "O host parou de responder. Partida encerrada.  (pressione qualquer tecla)"
+        elif motivo == "HOST_CHEATING":
+            self.view.status = "ANTI-CHEAT: host adulterado (%s).  (pressione qualquer tecla)" % r.get("reason")
         elif motivo == "ABORT":
             self.view.status = "Partida encerrada pelo host (%s).  (pressione qualquer tecla)" % r.get("reason")
         else:
@@ -783,6 +1393,13 @@ class Client:
             r = self.aguardar_inicio()
             if r["ok"]:
                 r = self.rodar_partida(tick_inicial=r["tick"])
+            if r.get("motivo") == "ASSUMIR_HOST":
+                resultado = self._assumir_como_host(r["eleicao"])
+                if self._tela_propria is not None:
+                    self.ui.wait_key()
+                log.info("partida terminou para o peer %s (como host migrado): %s",
+                         self.meu_pid, resultado)
+                return resultado
             if r["ok"]:
                 self.confirmar_fim()
             self._mostrar_final(r)

@@ -16,6 +16,11 @@ REQUIRED_UDP = {
     "WELCOME": {"m": str, "state": dict, "countdown_ms": int},
     "TICK": {"m": str, "recs": list},
     "ABORT": {"m": str, "reason": str},
+
+    # eleição e migração de host (peer <-> peer)
+    "ELECTION": {"m": str, "pid": int, "epoch": int, "tick": int, "alive": bool},
+    "ELECTION_OK": {"m": str, "pid": int, "epoch": int, "tick": int, "alive": bool},
+    "NEW_HOST": {"m": str, "pid": int, "epoch": int, "tick": int},
 }
 
 REQUIRED_TCP = {
@@ -26,12 +31,17 @@ REQUIRED_TCP = {
     "JOIN_MATCH": {"match_id": str},
     "LEAVE_MATCH": {},
     "START_MATCH": {},
+    "HOST_MIGRATED": {"match_id": str, "host_slot": int, "epoch": int},
     "MATCH_END": {"winner": (int, type(None))},        # pid ou None (empate)
+    "INTEGRITY_PROOF": {"nonce": str, "bundle_hash": str,
+                        "hmac": str, "files": dict},
     "PING": {},
     "PONG": {},
 
     # lobby -> jogador
     "REGISTER_OK": {"player_id": (int, str)},          # README não fixa o tipo
+    "INTEGRITY_CHALLENGE": {"nonce": str},
+    "INTEGRITY_OK": {},
     "MATCH_CREATED": {"match_id": str, "slot": int},
     "MATCH_LIST": {"matches": list},
     "JOIN_OK": {"match_id": str, "slot": int, "players": list},
@@ -56,7 +66,8 @@ def _validar(msg, tabela):
     """Devolve msg se for válida para a tabela dada, senão None. Nunca lança exceção."""
     if not isinstance(msg, dict):
         return None
-    if msg.get("v") != PROTOCOL_VERSION:
+    versao = msg.get("v")
+    if isinstance(versao, bool) or versao != PROTOCOL_VERSION:
         return None
     tipo = msg.get("t")
     if not isinstance(tipo, str) or tipo not in tabela:
@@ -120,10 +131,12 @@ class LineBuffer:
         while b"\n" in self._buf:
             linha, self._buf = self._buf.split(b"\n", 1)
             if len(linha) > MAX_LINE_SIZE:
+                self._buf = b""
                 raise LineTooLong()
             if linha.strip():
                 resultado.append(decode_line(linha))
         if len(self._buf) > MAX_LINE_SIZE:
+            self._buf = b""
             raise LineTooLong()
         return resultado 
     # ---------- Construtoras UDP (peer <-> host) ----------
@@ -134,32 +147,60 @@ def _base(tipo, **campos):
     return msg
 
 
-def hello(match_id, pid):
-    return _base("HELLO", m=match_id, pid=pid)
+def hello(match_id, pid, nonce=None):
+    msg = _base("HELLO", m=match_id, pid=pid)
+    if nonce is not None:
+        msg["nonce"] = nonce
+    return msg
 
 
-def welcome(match_id, state, countdown_ms):
-    return _base("WELCOME", m=match_id, state=state, countdown_ms=countdown_ms)
+def welcome(match_id, state, countdown_ms, integrity=None, pid=None):
+    msg = _base("WELCOME", m=match_id, state=state, countdown_ms=countdown_ms)
+    if pid is not None:
+        msg["pid"] = pid
+    if integrity is not None:
+        msg["integrity"] = integrity
+    return msg
 
 
 def input_msg(match_id, pid, iseq, direcao, ack):
     return _base("INPUT", m=match_id, pid=pid, iseq=iseq, dir=direcao, ack=ack)
 
 
-def tick(match_id, recs):
-    return _base("TICK", m=match_id, recs=recs)
+def tick(match_id, recs, pid=None):
+    msg = _base("TICK", m=match_id, recs=recs)
+    if pid is not None:
+        msg["pid"] = pid
+    return msg
 
 
-def abort(match_id, reason):
-    return _base("ABORT", m=match_id, reason=reason)
+def abort(match_id, reason, pid=None):
+    msg = _base("ABORT", m=match_id, reason=reason)
+    if pid is not None:
+        msg["pid"] = pid
+    return msg
+
+
+def election(match_id, pid, epoch, tick_n, alive=True):
+    return _base("ELECTION", m=match_id, pid=pid, epoch=epoch, tick=tick_n, alive=bool(alive))
+
+
+def election_ok(match_id, pid, epoch, tick_n, alive=True):
+    return _base("ELECTION_OK", m=match_id, pid=pid, epoch=epoch, tick=tick_n, alive=bool(alive))
+
+
+def new_host(match_id, pid, epoch, tick_n):
+    return _base("NEW_HOST", m=match_id, pid=pid, epoch=epoch, tick=tick_n)
 
 
 # ---------- Construtoras TCP: jogador -> lobby ----------
 
-def register(name, udp_port, udp_host=None):
+def register(name, udp_port, udp_host=None, code_hash=None):
     msg = _base("REGISTER", name=name, udp_port=udp_port)
     if udp_host is not None:
         msg["udp_host"] = udp_host
+    if code_hash is not None:
+        msg["code_hash"] = code_hash
     return msg
 
 
@@ -181,6 +222,10 @@ def leave_match():
 
 def start_match():
     return _base("START_MATCH")
+
+
+def host_migrated(match_id, host_slot, epoch):
+    return _base("HOST_MIGRATED", match_id=match_id, host_slot=host_slot, epoch=epoch)
 
 
 def match_end(winner):
@@ -232,6 +277,22 @@ def match_start(match_id, host_slot, config, players):
 
 def error(code, msg):
     return _base("ERROR", code=code, msg=msg)
+
+
+def integrity_challenge(nonce):
+    return _base("INTEGRITY_CHALLENGE", nonce=nonce)
+
+
+def integrity_proof(nonce, bundle_hash, proof_hmac, files, runtime_anomalies=None):
+    msg = _base("INTEGRITY_PROOF", nonce=nonce, bundle_hash=bundle_hash,
+                hmac=proof_hmac, files=files)
+    if runtime_anomalies:
+        msg["runtime_anomalies"] = list(runtime_anomalies)
+    return msg
+
+
+def integrity_ok():
+    return _base("INTEGRITY_OK")
 # ---------- Diagnóstico de linha TCP (para o lobby escolher o ERROR certo) ----------
 
 def classify_line(linha):
@@ -246,7 +307,7 @@ def classify_line(linha):
         msg = json.loads(linha.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None, "BAD_FORMAT"
-    if not isinstance(msg, dict) or msg.get("v") != PROTOCOL_VERSION:
+    if not isinstance(msg, dict) or isinstance(msg.get("v"), bool) or msg.get("v") != PROTOCOL_VERSION:
         return None, "BAD_FORMAT"
     tipo = msg.get("t")
     if not isinstance(tipo, str):

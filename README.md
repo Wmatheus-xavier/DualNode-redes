@@ -9,8 +9,6 @@ Trabalho prático de Redes de Computadores: projeto e implementação de um prot
 - **Transporte:** TCP (jogador ↔ lobby) e UDP (jogador ↔ jogador)
 - **Jogadores por partida:** 3 a 4, cada um em um processo separado
 
-> As partes marcadas com `[AJUSTAR]` ou `[CONFERIR]` dependem de detalhes do código final (nomes de arquivos, comandos) ou de decisões ainda não confirmadas entre os integrantes. O resto descreve o protocolo e o comportamento do host, que foram implementados e testados.
-
 ---
 
 ## Sumário
@@ -89,11 +87,11 @@ sequenceDiagram
     Note over L: lobby pode cair aqui sem afetar a partida
 ```
 
-Depois do `MATCH_START`, **nenhuma mensagem de jogo passa pelo lobby**. Como o processo do jogador cuida da partida em um único laço e não atende o TCP durante ela, o lobby **não envia `PING` a quem está em partida** (estado `IN_GAME`). A conexão continua aberta: no fim, o host avisa com `MATCH_END` e os demais voltam ao menu com o primeiro pedido (seção 11). Se o lobby cair antes ou durante a partida, a partida em andamento não é afetada.
+Depois do `MATCH_START`, **nenhuma mensagem de jogo passa pelo lobby**. Como o processo do jogador cuida da partida em um único laço e não atende o TCP durante ela, o lobby **não envia `PING` a quem está em partida** (estado `IN_GAME`). A conexão continua aberta: no fim, o host tenta enviar `MATCH_END` ao lobby (melhor esforço) e os demais voltam ao menu com o primeiro pedido (seção 11). Se o lobby cair antes ou durante a partida, a partida em andamento não é afetada.
 
 ## 3. Estrutura do projeto
 
-`[AJUSTAR]` Estrutura do projeto:
+Estrutura do projeto:
 
 ```
 DualNode/
@@ -134,7 +132,7 @@ DualNode/
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt    # [AJUSTAR] (pode conter apenas windows-curses)
+pip install -r requirements.txt    # contém apenas windows-curses (só é instalado no Windows)
 ```
 
 ## 5. Configuração
@@ -442,7 +440,7 @@ stateDiagram-v2
 | `CONNECTED` | `REGISTER`, `PONG` | `ERROR BAD_STATE` |
 | `REGISTERED` | `LIST_MATCHES`, `CREATE_MATCH`, `JOIN_MATCH`, `PONG` | `ERROR BAD_STATE` |
 | `IN_ROOM` | `LEAVE_MATCH`, `START_MATCH` (criador), `LIST_MATCHES`, `PONG` | `ERROR BAD_STATE` |
-| `IN_GAME` | `MATCH_END` (host, opcional) | ignorada. O lobby **não** envia `PING` a quem está em partida; um pedido de menu (`LIST_MATCHES`, `CREATE_MATCH` ou `JOIN_MATCH`) devolve o jogador ao menu |
+| `IN_GAME` | `MATCH_END` (host, opcional), `HOST_MIGRATED` | ignorada. O lobby **não** envia `PING` a quem está em partida; um pedido de menu (`LIST_MATCHES`, `CREATE_MATCH` ou `JOIN_MATCH`) devolve o jogador ao menu |
 
 ### Jogador comum (peer ≠ host) durante a partida
 
@@ -563,7 +561,7 @@ O ponto único de falha é aceito pelo enunciado, desde que a falha do host ence
 
 | Falha | Detecção | Comportamento |
 |-------|----------|---------------|
-| **Lobby cai antes do início** | Jogador: erro de TCP ou sem `PING` por `lobby_dead_ms` | Jogador informa que o lobby está indisponível; partidas ainda não iniciadas não prosseguem. |
+| **Lobby cai antes do início** | Jogador: erro de TCP ou sem `PING` por `lobby_dead_ms` | Jogador informa que o lobby está indisponível; partidas ainda não iniciadas não prosseguem. Com o lobby de volta, a primeira ação no menu pode avisar "LOBBY INDISPONIVEL" (a conexão antiga estava morta); ela é fechada e a ação seguinte reconecta e registra o jogador de novo. |
 | **Lobby cai durante a partida** | Não afeta a partida | O jogo não usa o TCP do lobby depois do `MATCH_START`. |
 | **Peer cai durante a partida** (processo morto, rede) | Host: sem `INPUT` válido por `peer_timeout_ms` (3 s) | Host elimina a moto com `DISC` no próximo ciclo, **uma vez só**; o rastro permanece e a partida continua. Depois disso, deixa de enviar `TICK` a ele e ignora seus datagramas. Se sobrar só o host, ele vence. |
 | **Peer não se apresenta** | Host: sem `HELLO` por `hello_deadline_ms` | `DISC` no ciclo 1. Se **nenhum** peer se apresentar, `ABORT` com o motivo `jogadores insuficientes`. |
@@ -598,7 +596,7 @@ Registrar logs/capturas de cada cenário no relatório técnico. O critério de 
 | 12 | **Máquinas diferentes** | Lobby e jogadores em máquinas distintas da mesma rede | Mesmo comportamento do cenário 1 |
 | 13 | **Cancelamento na sala** | Criador sai antes de iniciar | `MATCH_CANCELLED` para os demais |
 
-### Testes do módulo do host (sem o lobby) `[CONFERIR: testes_manuais/ está no repositório]`
+### Testes do módulo do host (sem o lobby)
 
 A pasta `testes_manuais/` traz scripts que exercitam o host e o cliente sem depender do lobby, com um arquivo `match_start.json` no mesmo formato da mensagem `MATCH_START`. Rodar sempre a partir da raiz, com `python3 -m`, **sem** a extensão `.py`:
 
@@ -647,17 +645,18 @@ Quando um peer não conecta, o que olhar:
 **Principais dificuldades encontradas**
 
 - *Host:* a deriva do relógio ao dormir um intervalo fixo por ciclo; o último datagrama perdido, que deixava um peer sem o resultado; um peer lento que desistia durante a espera dos demais (só apareceu ao testar com IPs diferentes); a validação de origem, que exige que cada peer envie do mesmo socket em que escuta; e o conflito entre `print` e a tela do terminal, resolvido com log em arquivo.
-- 
 
 ## 18. Equipe
 
 | Nome | Matrícula | Responsabilidades |
 |------|-----------|-------------------|
-| Washington Xavier | 252024622 | **Host da partida** (`peer/host.py`): handshake, ciclo fixo, `TICK` com janela de `ack`, detecção de queda de jogadores, fim confiável e saída controlada. **Interfaces de terminal**: tela do jogo (`peer/ui.py`) e telas do lobby (`peer/lobby_ui.py`). Simulador de perda e atraso de rede (`common/simnet.py`) e scripts de teste do host (`testes_manuais/`) |
-| Luiz Eduardo | 252009134 | **Protocolo e fluxo do jogador**: codificação e validação das mensagens UDP e TCP (`common/protocol.py`), configuração (`common/config.py`), cliente do lobby (`peer/lobby_client.py`) e ponto de entrada com os menus e o fluxo do jogador (`main.py`). Testes de protocolo e de configuração |
-| Pablo Rafael | 221003986 | **Cliente da partida** (`peer/client.py`): jogador comum com handshake e reenvio do `HELLO`, `INPUT` a cada ciclo, aplicação dos `TICK` em ordem, detecção de queda do host e reação ao `ABORT`, confirmação do fim da partida |
-| Sara da Silva | 202038281 | **Regras do jogo** (`common/game_logic.py`): ciclo determinístico, colisões (parede, rastro e mesma célula), eliminação por desconexão, vitória e empate |
-| Vitor Ivan | 231036309 | **Servidor de lobby** (`lobby/server.py`, TCP): registro de jogadores, salas, entrega do `MATCH_START`, verificação de vida (`PING`) e tratamento de erros do protocolo |
+| Washington Matheus Almeida Xavier | 252024622 | **Host da partida** (`peer/host.py`): handshake, ciclo fixo, `TICK` com janela de `ack`, detecção de queda de jogadores, fim confiável e saída controlada. **Interfaces de terminal**: tela do jogo (`peer/ui.py`) e telas do lobby (`peer/lobby_ui.py`). Simulador de perda e atraso de rede (`common/simnet.py`) e scripts de teste do host (`testes_manuais/`) |
+| Luiz Eduardo Nandes Duarte | 252009134 | **Protocolo e fluxo do jogador**: codificação e validação das mensagens UDP e TCP (`common/protocol.py`), configuração (`common/config.py`), cliente do lobby (`peer/lobby_client.py`) e ponto de entrada com os menus e o fluxo do jogador (`main.py`). Testes de protocolo e de configuração |
+| Pablo Rafael Nunes Oliveira | 221003986 | **Cliente da partida** (`peer/client.py`): jogador comum com handshake e reenvio do `HELLO`, `INPUT` a cada ciclo, aplicação dos `TICK` em ordem, detecção de queda do host e reação ao `ABORT`, confirmação do fim da partida |
+| Sara da Silva Menezes | 202038281 | **Regras do jogo** (`common/game_logic.py`): ciclo determinístico, colisões (parede, rastro e mesma célula), eliminação por desconexão, vitória e empate |
+| Vitor Ivan Gonçalves de Oliveira | 231036309 | **Servidor de lobby** (`lobby/server.py`, TCP): registro de jogadores, salas, entrega do `MATCH_START`, verificação de vida (`PING`) e tratamento de erros do protocolo |
+
+Universidade de Brasília, disciplina de Redes de Computadores. Professor Roberto Vitor Rodrigues Filho. Grupo B7.
 
 ---
 

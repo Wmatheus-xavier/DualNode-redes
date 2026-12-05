@@ -1,117 +1,18 @@
 """Host (árbitro) da partida DualNode. Roteiro: docs/roteiro-host.md"""
-import json
 import logging
+import math
 import os
 import socket
 import time
-import math
 
-log = logging.getLogger("host")
+from common import integrity
+from common import protocol as proto
+from common.game_logic import aplicar_registro, novo_estado, step, welcome_state
+from common.protocol import decode, encode
+from peer.election import clonar_estado, validar_msg_eleicao
 from peer.ui import GameView
 
-# Os blocos try/except abaixo funcionam assim: tenta importar a versão "oficial"
-# feita por outra pessoa do grupo. Se o arquivo ainda não existir, usa uma versão
-# reserva definida aqui mesmo, só pra o host conseguir rodar e ser testado sozinho.
-
-# step(): avança o jogo em um ciclo (um "tick") e devolve o registro do que aconteceu.
-try:
-    from common.game_logic import step, aplicar_registro
-except ImportError:
-    # Direção contrária de cada uma (ninguém pode dar meia-volta de uma vez)
-    _OPOSTO = {"U": "D", "D": "U", "L": "R", "R": "L"}
-    # Quanto cada direção mexe em (x, y). O y cresce pra baixo, por isso "U" é -1
-    _DELTA = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
-
-    def step(estado, desejadas, desconectados, n):
-        # el = lista de eliminados neste ciclo, no formato [pid, motivo]
-        el = []
-
-        # 1) Quem caiu da rede é eliminado com o motivo "DISC"
-        for p in sorted(estado["alive"]):
-            if estado["alive"][p] and p in desconectados:
-                estado["alive"][p] = False
-                el.append([p, "DISC"])
-
-        # 2) Calcula pra onde cada jogador vivo quer ir
-        alvos = {}
-        for p in sorted(estado["alive"]):
-            if not estado["alive"][p]:
-                continue
-            d = desejadas.get(p)
-            # Só troca de direção se não for a oposta à atual
-            if d and d != _OPOSTO[estado["dirs"][p]]:
-                estado["dirs"][p] = d
-            dx, dy = _DELTA[estado["dirs"][p]]
-            x, y = estado["heads"][p]
-            alvos[p] = (x + dx, y + dy)
-
-        # 3) Aplica os movimentos. Quem sair do tabuleiro morre ("WALL")
-        # mv = lista de movimentos válidos, no formato [pid, x, y]
-        mv = []
-        for p, (x, y) in alvos.items():
-            if not (0 <= x < estado["width"] and 0 <= y < estado["height"]):
-                estado["alive"][p] = False
-                el.append([p, "WALL"])
-            else:
-                estado["heads"][p] = (x, y)
-                estado["cells"][(x, y)] = p
-                mv.append([p, x, y])
-
-        # 4) Vê se a partida acabou: ninguém vivo = empate, um só vivo = vitória
-        vivos = [p for p in sorted(estado["alive"]) if estado["alive"][p]]
-        fim = None
-        if not vivos:
-            fim = {"result": "DRAW"}
-        elif len(vivos) == 1:
-            fim = {"result": "WIN", "winner": vivos[0]}
-        return {"n": n, "mv": mv, "el": sorted(el), "end": fim}
-
-    def aplicar_registro(estado, registro):
-        # A step reserva já altera o estado por dentro, então não há o que fazer aqui
-        return estado
-
-# encode/decode: transformam mensagem (dict) em bytes pra mandar pela rede e vice-versa
-try:
-    from common.protocol import decode, encode            # pessoa E
-except ImportError:
-    def decode(data):
-        # Se não for JSON válido, devolve None em vez de quebrar o host
-        try:
-            msg = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            return None
-        # Toda mensagem válida é um dict, tem versão 1 ("v") e um tipo ("t")
-        if not isinstance(msg, dict) or msg.get("v") != 1 or "t" not in msg:
-            return None
-        return msg
-
-    def encode(msg):
-        # separators sem espaço deixa o JSON menor, e o datagrama tem limite de tamanho
-        return json.dumps(msg, separators=(",", ":")).encode("utf-8")
-
-# novo_estado(): monta o tabuleiro inicial. welcome_state(): resume esse estado
-# no formato que vai dentro da mensagem WELCOME.
-try:
-    from common.game_logic import novo_estado, welcome_state   # pessoa C
-except ImportError:
-    # Posição e direção inicial de cada slot: pid -> (x, y, direção)
-    _START = {0: (5, 5, "R"), 1: (34, 14, "L"), 2: (20, 1, "D"), 3: (20, 18, "U")}
-
-    def novo_estado(width, height, pids):
-        # heads = onde está a cabeça de cada um, dirs = pra onde olha,
-        # alive = se está vivo, cells = quem já passou por cada casa
-        heads, dirs, alive, cells = {}, {}, {}, {}
-        for p in pids:
-            x, y, d = _START[p]
-            heads[p], dirs[p], alive[p], cells[(x, y)] = (x, y), d, True, p
-        return {"width": width, "height": height, "heads": heads,
-                "dirs": dirs, "alive": alive, "cells": cells}
-
-    def welcome_state(estado, tick_ms):
-        return {"width": estado["width"], "height": estado["height"], "tick_ms": tick_ms,
-                "players": [{"pid": p, "x": estado["heads"][p][0], "y": estado["heads"][p][1],
-                             "dir": estado["dirs"][p]} for p in sorted(estado["heads"])]}
-# -----------------------------------------------------------------------------
+log = logging.getLogger("host")
 
 # Tamanho máximo de um datagrama UDP, tanto pra enviar quanto pra aceitar
 MAX_DATAGRAMA = 1200
@@ -128,19 +29,25 @@ JANELA = 8
 ACEITOS = {
     "COLLECTING": {"HELLO", "INPUT"},
     "COUNTDOWN": {"HELLO", "INPUT"},
-    "RUNNING": {"INPUT"},
-    "ENDING": {"INPUT"},
+    "RUNNING": {"INPUT", "ELECTION", "NEW_HOST"},
+    "ENDING": {"INPUT", "ELECTION", "NEW_HOST"},
 }
 
-def configurar_log(caminho="logs/host.log"):
-    # Cria a pasta do log se ainda não existir
-    os.makedirs(os.path.dirname(caminho), exist_ok=True)
+def configurar_log(caminho="logs/host.log", nivel="DEBUG"):
+    # Cria a pasta do log se houver diretório e ainda não existir
+    pasta = os.path.dirname(caminho)
+    if pasta:
+        os.makedirs(pasta, exist_ok=True)
+    valor_nivel = getattr(logging, str(nivel).upper(), None)
+    if not isinstance(valor_nivel, int):
+        valor_nivel = logging.DEBUG
     # filemode="w" apaga o log da partida anterior a cada execução
     logging.basicConfig(
         filename=caminho,
         filemode="w",
-        level=logging.DEBUG,
+        level=valor_nivel,
         format="%(asctime)s %(levelname)s %(message)s",
+        force=True,
     )
 def _proximo_instante(proximo, agora, tick_s):
     # Calcula quando deve acontecer o próximo ciclo.
@@ -164,13 +71,21 @@ class Host:
     # Estados possíveis: COLLECTING -> COUNTDOWN -> RUNNING -> ENDING -> FINISHED
     # (ou ABORTED se algo der errado)
 
-    def __init__(self, config, match_start, ui=None):
+    def __init__(self, config, match_start, ui=None, *,
+                 host_slot=None, host_epoch=0,
+                 initial_state=None, initial_historico=None,
+                 dead_hosts=None, peers_ack=None,
+                 sock=None, view=None, dir_inicial=None):
         self.config = config
         # match_start = dados da partida (id, jogadores, tamanho do mapa...)
         self.match_start = match_start
         # ui pode ser None, aí o host roda sem desenhar nada na tela
         self.ui = ui
-        self.sock = None
+        self.sock = sock
+        self._host_slot_explicito = host_slot
+        self.host_epoch = int(host_epoch)
+        self.migrado = initial_state is not None
+        self.dead_hosts = set(dead_hosts or ())
         self.meu_pid = None
         # pid -> nome de todo mundo, inclusive do próprio host
         self.nomes = {}
@@ -179,7 +94,7 @@ class Host:
         # Endereço (ip, porta) -> pid. Serve pra saber de quem veio um datagrama
         self.addr_para_pid = {}
         self._montar_jogadores()
-        self.estado = "COLLECTING"
+        self.estado = "RUNNING" if self.migrado else "COLLECTING"
         cfg = match_start["config"]
         self.width, self.height, self.tick_ms = cfg["width"], cfg["height"], cfg["tick_ms"]
         # Tempos limite vêm da config, com valor padrão se não estiverem lá
@@ -189,25 +104,80 @@ class Host:
         # Quanto tempo de silêncio até considerar um peer desconectado
         self.peer_timeout_s = t.get("peer_timeout_ms", 3000) / 1000
 
-
         # Estado real do jogo (posições, quem está vivo...)
-        self.jogo = novo_estado(self.width, self.height, sorted(self.nomes))
-        # Peers que nunca apareceram na fase inicial
+        if self.migrado:
+            self.jogo = clonar_estado(initial_state)
+            self.historico = list(initial_historico or [])
+        else:
+            self.jogo = novo_estado(self.width, self.height, sorted(self.nomes))
+            self.historico = []
+        # Peers que nunca apareceram na fase inicial (ou host anterior que caiu na migração)
         self.desconectados_iniciais = set()
-        # Lista de todos os ciclos já executados. É daqui que saem os TICKs
-        # enviados e também o que os peers pedem de volta se perderem algo.
-        self.historico = []
         # Peers que serão eliminados por desconexão no próximo ciclo
         self.a_eliminar = set()
         self.resultado = None
         self.motivo_abort = None
+        # Se outro host mais novo/atualizado assumir (anti split-brain)
+        self.rebaixado = False
+        self.novo_host_externo = None
+        # Quantos ciclos ainda reanunciar NEW_HOST para peers sem INPUT após migração
+        self._anuncios_restantes = 5 if self.migrado else 0
         # Última direção apertada pelo teclado do host
-        self.dir_host = None
+        self.dir_host = dir_inicial
         self.quer_sair = False
+
+        if self.migrado:
+            agora = time.monotonic()
+            acks = peers_ack or {}
+            for pid, j in self.jog.items():
+                if pid in self.dead_hosts:
+                    j["conectado"] = False
+                    j["presente"] = False
+                    if self.jogo["alive"].get(pid, False):
+                        self.desconectados_iniciais.add(pid)
+                else:
+                    j["presente"] = True
+                    j["conectado"] = True
+                    j["ack"] = max(0, min(int(acks.get(pid, 0)), len(self.historico)))
+                    j["visto"] = agora
+
         # GameView é o que a interface desenha. O host também mantém a sua.
-        self.view = GameView(self.meu_pid, self.nomes)
-        self.view.load_welcome(welcome_state(self.jogo, self.tick_ms))
-        log.info("Host criado (partida %s)", match_start.get("match_id"))
+        if view is not None:
+            self.view = view
+            self.view.my_pid = self.meu_pid
+        else:
+            self.view = GameView(self.meu_pid, self.nomes)
+            if self.migrado:
+                self.view.load_state(self.jogo, tick=len(self.historico))
+            else:
+                self.view.load_welcome(welcome_state(self.jogo, self.tick_ms))
+        ac = config.get("anticheat") or {}
+        self._integrity_root = ac.get("root_dir")
+        self._check_loaded_modules = bool(ac.get("check_loaded", True)) and self._integrity_root is None
+        log.info("Host criado (partida %s, slot=%s, epoch=%d, migrado=%s, tick=%d)",
+                 match_start.get("match_id"), self.meu_pid, self.host_epoch,
+                 self.migrado, len(self.historico))
+
+    @classmethod
+    def from_migration(cls, config, match_start, host_slot, host_epoch,
+                       initial_state, initial_historico=None, *,
+                       dead_hosts=None, peers_ack=None,
+                       sock=None, ui=None, view=None, dir_inicial=None):
+        """Cria um Host assumindo uma partida em andamento após eleição."""
+        return cls(
+            config,
+            match_start,
+            ui=ui,
+            host_slot=host_slot,
+            host_epoch=host_epoch,
+            initial_state=initial_state,
+            initial_historico=initial_historico,
+            dead_hosts=dead_hosts,
+            peers_ack=peers_ack,
+            sock=sock,
+            view=view,
+            dir_inicial=dir_inicial,
+        )
 
     def _enviar_tick_vazio(self, so_presentes=False):
         # TICK sem registros: serve só pra avisar "estou vivo" e manter a
@@ -215,8 +185,7 @@ class Host:
         # apenas pra quem já mandou HELLO.
         for pid, j in self.jog.items():
             if j["conectado"] and (j["presente"] or not so_presentes):
-                self._enviar(pid, {"v": 1, "t": "TICK", "m": self.match_start["match_id"],
-                                   "pid": self.meu_pid, "recs": []})
+                self._enviar(pid, proto.tick(self.match_start["match_id"], [], pid=self.meu_pid))
 
     def _fase_countdown(self):
         # Contagem regressiva: manda TICKs vazios no ritmo normal do jogo.
@@ -262,6 +231,7 @@ class Host:
                      sum(intervalos) / len(intervalos), min(intervalos), max(intervalos))
 
         self.estado = "RUNNING"
+        self.view.status = ""
         # Zera o "visto por último" de todo mundo, senão o tempo que passou na
         # contagem poderia contar como silêncio e gerar timeout injusto
         agora = time.monotonic()
@@ -293,7 +263,7 @@ class Host:
             return self._descartar(addr, "partida diferente")
 
         pid = msg.get("pid")
-        if not isinstance(pid, int):
+        if isinstance(pid, bool) or not isinstance(pid, int):
             return self._descartar(addr, "pid ausente ou inválido")
 
         # O endereço de origem precisa ser de um jogador conhecido, e o pid que
@@ -321,6 +291,52 @@ class Host:
             self._tratar_hello(pid, msg, addr)
         elif msg["t"] == "INPUT":
             self._tratar_input(pid, msg)
+        elif msg["t"] == "ELECTION":
+            self._tratar_eleicao(pid, msg)
+        elif msg["t"] == "NEW_HOST":
+            self._tratar_new_host(pid, msg)
+
+    def _enviar_new_host(self, pid=None):
+        """Anuncia autoridade deste host (após migração ou em resposta a ELECTION)."""
+        msg = proto.new_host(
+            self.match_start["match_id"], self.meu_pid, self.host_epoch, len(self.historico)
+        )
+        if pid is not None:
+            if pid in self.jog:
+                self._enviar(pid, msg)
+            return
+        for p, j in self.jog.items():
+            if j["conectado"]:
+                self._enviar(p, msg)
+
+    def _tratar_eleicao(self, pid, msg):
+        """Responde a um ELECTION recebido enquanto este host está ativo."""
+        if not validar_msg_eleicao(msg, self.match_start.get("match_id"), pid):
+            return
+        j = self.jog[pid]
+        if msg["epoch"] > self.host_epoch and msg["tick"] > len(self.historico):
+            log.warning("ELECTION de pid %s com epoch %d e tick %d > nosso tick %d; cedendo host",
+                        pid, msg["epoch"], msg["tick"], len(self.historico))
+            self.rebaixado = True
+            return
+        if msg["epoch"] > self.host_epoch:
+            self.host_epoch = msg["epoch"]
+        if j["conectado"]:
+            j["visto"] = time.monotonic()
+            j["ack"] = max(j["ack"], min(msg["tick"], len(self.historico)))
+        log.info("ELECTION de pid %s (epoch=%d, tick=%d): reafirmando NEW_HOST (epoch=%d, tick=%d)",
+                 pid, msg["epoch"], msg["tick"], self.host_epoch, len(self.historico))
+        self._enviar_new_host(pid)
+
+    def _tratar_new_host(self, pid, msg):
+        """Trata NEW_HOST vindo de outro peer (proteção contra split-brain)."""
+        if not validar_msg_eleicao(msg, self.match_start.get("match_id"), pid):
+            return
+        if msg["epoch"] > self.host_epoch and msg["tick"] >= len(self.historico):
+            log.warning("NEW_HOST externo de pid %s (epoch=%d, tick=%d); cedendo host",
+                        pid, msg["epoch"], msg["tick"])
+            self.novo_host_externo = msg
+            self.rebaixado = True
 
     def _enviar(self, pid, msg):
         dados = encode(msg)
@@ -343,18 +359,28 @@ class Host:
             return
         j["presente"] = True
         j["visto"] = time.monotonic()
+        nonce = msg.get("nonce") if isinstance(msg.get("nonce"), str) else ""
         log.info("HELLO de pid %s: respondendo WELCOME", pid)
-        self._enviar_welcome(pid)
+        self._enviar_welcome(pid, nonce=nonce)
 
-    def _enviar_welcome(self, pid):
-        # WELCOME leva o estado inicial do jogo e o tempo da contagem, pra o peer
-        # montar a tela dele igual à do host.
+    def _enviar_welcome(self, pid, nonce=""):
+        # WELCOME leva o estado inicial do jogo, o tempo da contagem e a prova
+        # criptográfica de integridade do código do host (desafio-resposta via nonce).
         # Se o peer mandar HELLO de novo (porque o WELCOME se perdeu), é só reenviar.
-        self._enviar(pid, {
-            "v": 1, "t": "WELCOME", "m": self.match_start["match_id"], "pid": self.meu_pid,
-            "state": welcome_state(self.jogo, self.tick_ms),
-            "countdown_ms": COUNTDOWN_MS,
-        })
+        prova = integrity.build_udp_attestation(
+            nonce=nonce,
+            match_id=self.match_start["match_id"],
+            host_pid=self.meu_pid,
+            root_dir=self._integrity_root,
+            check_loaded=self._check_loaded_modules,
+        )
+        self._enviar(pid, proto.welcome(
+            self.match_start["match_id"],
+            welcome_state(self.jogo, self.tick_ms),
+            COUNTDOWN_MS,
+            integrity=prova,
+            pid=self.meu_pid,
+        ))
 
     def _abortar(self, motivo, tentativas=3, intervalo_s=0.05):
         # Encerra a partida avisando todo mundo com ABORT.
@@ -367,8 +393,9 @@ class Host:
         for i in range(tentativas):
             for pid, j in self.jog.items():
                 if j["conectado"]:
-                    self._enviar(pid, {"v": 1, "t": "ABORT", "m": self.match_start["match_id"],
-                                       "pid": self.meu_pid, "reason": motivo})
+                    self._enviar(pid, proto.abort(
+                        self.match_start["match_id"], motivo, pid=self.meu_pid
+                    ))
             # Não precisa esperar depois da última tentativa
             if i < tentativas - 1:
                 time.sleep(intervalo_s)
@@ -460,8 +487,7 @@ class Host:
                     continue
             # No máximo JANELA registros por mensagem
             recs = self.historico[j["ack"]: j["ack"] + JANELA]
-            msg = {"v": 1, "t": "TICK", "m": self.match_start["match_id"],
-                   "pid": self.meu_pid, "recs": recs}
+            msg = proto.tick(self.match_start["match_id"], recs, pid=self.meu_pid)
             # Se mesmo assim passar do tamanho máximo, vai tirando registros do
             # fim até caber (sempre deixa pelo menos um)
             while len(recs) > 1 and len(encode(msg)) > MAX_DATAGRAMA:
@@ -505,7 +531,7 @@ class Host:
             # A cada tick, reenvia só pra quem ainda não confirmou
             if agora >= proximo:
                 self._enviar_ticks(so_pendentes=True)
-                proximo += tick_s
+                proximo = _proximo_instante(proximo, agora, tick_s)
             else:
                 time.sleep(min(proximo - agora, 0.005))
         self.estado = "FINISHED"
@@ -523,9 +549,13 @@ class Host:
             silencio = agora - j["visto"]
             if silencio > self.peer_timeout_s:
                 j["conectado"] = False
-                self.a_eliminar.add(pid)
-                log.warning("pid %s (%s) sem INPUT há %.1f s: DISC no ciclo %d",
-                            pid, self.nomes.get(pid, pid), silencio, len(self.historico) + 1)
+                if self.jogo["alive"].get(pid, False):
+                    self.a_eliminar.add(pid)
+                    log.warning("pid %s (%s) sem INPUT há %.1f s: DISC no ciclo %d",
+                                pid, self.nomes.get(pid, pid), silencio, len(self.historico) + 1)
+                else:
+                    log.info("pid %s (%s) sem INPUT há %.1f s (já eliminado)",
+                             pid, self.nomes.get(pid, pid), silencio)
 
     def _desenhar(self, status=None):
         # Redesenha a tela. Se não tem interface (modo sem tela), não faz nada.
@@ -564,10 +594,19 @@ class Host:
         # Os desconectados já foram tratados neste ciclo, então limpa a lista
         self.a_eliminar = set()
         self.historico.append(registro)
+        if self._anuncios_restantes > 0:
+            for pid, j in self.jog.items():
+                if j["conectado"] and j["iseq"] == 0:
+                    self._enviar_new_host(pid)
+            self._anuncios_restantes -= 1
         self._enviar_ticks()
         # O host também aplica o registro na própria tela, igual aos peers
         self.view.apply_record(registro)
-        self._desenhar()
+        if self.view.alive.get(self.meu_pid, True):
+            status_atual = ""
+        else:
+            status_atual = "Voce foi eliminado. Assistindo ate o fim...  (Q: sair)"
+        self._desenhar(status_atual)
         for pid, motivo in registro["el"]:
             log.info("ciclo %d: %s eliminado (%s)", n, self.nomes.get(pid, pid), motivo)
         if registro["end"] is not None:
@@ -583,6 +622,8 @@ class Host:
         while True:
             for dados, addr in self._receber_tudo():
                 self._tratar_datagrama(dados, addr)
+            if self.rebaixado:
+                return None
             self._ler_teclado()
             if self.quer_sair:
                     return None
@@ -599,7 +640,10 @@ class Host:
     def _montar_jogadores(self):
         # Lê a lista de jogadores da partida e prepara o que o host precisa
         # saber de cada um. O host em si fica de fora de self.jog.
-        self.meu_pid = self.match_start.get("host_slot", 0)
+        if self._host_slot_explicito is not None:
+            self.meu_pid = self._host_slot_explicito
+        else:
+            self.meu_pid = self.match_start.get("host_slot", 0)
         for p in self.match_start["players"]:
             pid = p["slot"]
             self.nomes[pid] = p["name"]
@@ -629,10 +673,17 @@ class Host:
         # Descobre de qual jogador é esse endereço. None se não conhecemos.
 
         return self.addr_para_pid.get(addr)
-
+    
     def _abrir_socket(self):
-        # Abre o socket UDP do host na porta dele (o host é sempre o slot 0)
-        eu = next(p for p in self.match_start["players"] if p["slot"] == 0)
+        if self.sock is not None:
+            # Socket reaproveitado da migração Client -> Host
+            if hasattr(self.sock, "setblocking"):
+                self.sock.setblocking(False)
+            elif hasattr(self.sock, "sock") and hasattr(self.sock.sock, "setblocking"):
+                self.sock.sock.setblocking(False)
+            return
+        # Abre o socket UDP do host na porta registrada para o slot deste host
+        eu = next(p for p in self.match_start["players"] if p["slot"] == self.meu_pid)
         bind_host = self.config.get("peer", {}).get("bind_host", "0.0.0.0")
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -645,15 +696,20 @@ class Host:
             raise
         # Não bloqueante: recvfrom volta na hora em vez de ficar esperando chegar algo
         self.sock.setblocking(False)
-        # Se a config pedir, troca o socket por um que simula perda e atraso de
-        # rede. Útil pra testar o jogo em condições ruins.
+        # Se a config pedir (seja em "sim" nos testes manuais ou em "debug" no
+        # config.json / CLI --sim-loss / --sim-delay-ms), embrulha o socket.
         sim = self.config.get("sim") or {}
-        if sim.get("loss") or sim.get("delay_ms") or sim.get("jitter_ms"):
+        debug = self.config.get("debug") or {}
+        loss = sim.get("loss", debug.get("sim_loss", 0.0))
+        delay_ms = sim.get("delay_ms", debug.get("sim_delay_ms", 0.0))
+        jitter_ms = sim.get("jitter_ms", 0.0)
+        seed = sim.get("seed")
+        if loss or delay_ms or jitter_ms:
             from common.simnet import SimSocket  # só embrulha se houver perda/atraso de verdade
-            self.sock = SimSocket(self.sock, loss=sim.get("loss", 0.0),
-                                  delay_ms=sim.get("delay_ms", 0.0),
-                                  jitter_ms=sim.get("jitter_ms", 0.0), seed=sim.get("seed"))
-            log.warning("REDE SIMULADA ativa: %s", sim)
+            self.sock = SimSocket(self.sock, loss=loss, delay_ms=delay_ms,
+                                  jitter_ms=jitter_ms, seed=seed)
+            log.warning("REDE SIMULADA ativa: loss=%s delay_ms=%s jitter_ms=%s",
+                        loss, delay_ms, jitter_ms)
 
     def _receber_tudo(self):
         # Esvazia a fila do socket: lê tudo que chegou até agora e devolve a lista
@@ -681,18 +737,49 @@ class Host:
             self._abortar("host saiu")
         return {"result": "ABORT", "winner": None}
 
+    def _fase_migracao(self):
+        """Anuncia NEW_HOST brevemente aos peers ativos antes de retomar os ciclos."""
+        self.estado = "RUNNING"
+        self._desenhar("Assumindo como novo host (ciclo %d)..." % len(self.historico))
+        log.info("MIGRACAO: assumindo host (slot=%s, epoch=%d, tick=%d, eliminando=%s)",
+                 self.meu_pid, self.host_epoch, len(self.historico),
+                 sorted(self.desconectados_iniciais))
+        for i in range(3):
+            self._enviar_new_host()
+            for dados, addr in self._receber_tudo():
+                self._tratar_datagrama(dados, addr)
+            if self.rebaixado:
+                return None
+            if i < 2:
+                time.sleep(0.015)
+        agora = time.monotonic()
+        for j in self.jog.values():
+            if j["conectado"]:
+                j["visto"] = agora
+        return agora
+
     def _rodar_partida(self):
         # Roteiro da partida inteira, fase por fase. Qualquer fase pode
         # interromper e cair no _abortado().
-        if not self._fase_collecting():
-            return self._abortado()
-        proximo = self._fase_countdown()
-        if proximo is None:
-            return self._abortado()
-        # Quem não apareceu no começo já entra na lista pra ser eliminado no primeiro ciclo
+        if self.migrado:
+            proximo = self._fase_migracao()
+            if proximo is None:
+                return {"result": "STEPPED_DOWN", "winner": None,
+                        "new_host": self.novo_host_externo}
+        else:
+            if not self._fase_collecting():
+                return self._abortado()
+            proximo = self._fase_countdown()
+            if proximo is None:
+                return self._abortado()
+        # Quem não apareceu no começo (ou o host anterior que caiu) entra na lista
+        # para ser eliminado com DISC logo no próximo ciclo.
         self.a_eliminar = set(self.desconectados_iniciais)
         fim = self._fase_rodando(proximo)
         if fim is None:
+            if self.rebaixado:
+                return {"result": "STEPPED_DOWN", "winner": None,
+                        "new_host": self.novo_host_externo}
             return self._abortado()
         self.resultado = {"result": fim["result"], "winner": fim.get("winner")}
         self._fase_ending()
@@ -725,4 +812,5 @@ class Host:
         finally:
             # Roda sempre, com erro ou sem: registra o resumo e fecha o socket
             self._resumo()
-            self.sock.close()
+            if self.sock is not None:
+                self.sock.close()

@@ -62,6 +62,7 @@ class GameView:
         self.alive = {}            # pid -> bool
         self.tick = 0
         self.result = None         # None | {"result":"WIN","winner":pid} | {"result":"DRAW"}
+        self.confirming = False    # True enquanto confirma o ack final antes de pedir tecla
         self.events = []           # textos dos ultimos acontecimentos
         self.status = ""           # mensagem livre mostrada na ultima linha
 
@@ -69,11 +70,27 @@ class GameView:
         """state = campo 'state' da mensagem WELCOME."""
         self.width = state["width"]
         self.height = state["height"]
+        self.cells = {}
+        self.heads = {}
+        self.alive = {}
+        self.tick = 0
+        self.result = None
+        self.confirming = False
+        self.events = []
         for p in state["players"]:
             pos = (p["x"], p["y"])
             self.heads[p["pid"]] = pos
             self.cells[pos] = p["pid"]
             self.alive[p["pid"]] = True
+
+    def load_state(self, estado, tick=0):
+        """Carrega um snapshot completo de estado (usado em migracao de host)."""
+        self.width = estado["width"]
+        self.height = estado["height"]
+        self.heads = dict(estado["heads"])
+        self.cells = dict(estado["cells"])
+        self.alive = dict(estado["alive"])
+        self.tick = tick
 
     def apply_record(self, rec):
         """rec = um registro de ciclo: {"n", "mv", "el", "end"}.
@@ -98,12 +115,13 @@ class GameView:
     def result_text(self):
         if not self.result:
             return ""
+        sufixo = "  (confirmando resultado...)" if self.confirming else "  (pressione qualquer tecla)"
         if self.result.get("result") == "DRAW":
-            return "FIM: EMPATE!  (pressione qualquer tecla)"
+            return f"FIM: EMPATE!{sufixo}"
         winner = self.result.get("winner")
         if winner == self.my_pid:
-            return "FIM: VOCE VENCEU!  (pressione qualquer tecla)"
-        return f"FIM: {self.name(winner)} venceu.  (pressione qualquer tecla)"
+            return f"FIM: VOCE VENCEU!{sufixo}"
+        return f"FIM: {self.name(winner)} venceu.{sufixo}"
 
 
 # ----------------------------------------------------------- tela do jogo
@@ -113,29 +131,53 @@ class TerminalUI:
 
     def __enter__(self):
         self.scr = curses.initscr()
-        curses.noecho()
-        curses.cbreak()
-        self.scr.keypad(True)
-        self.scr.nodelay(True)
         try:
-            curses.curs_set(0)
-        except curses.error:
-            pass
-        self.colors = curses.has_colors()
-        if self.colors:
-            curses.start_color()
-            curses.use_default_colors()
-            cores = [curses.COLOR_CYAN, curses.COLOR_YELLOW,
-                     curses.COLOR_GREEN, curses.COLOR_MAGENTA]
-            for i, cor in enumerate(cores):
-                curses.init_pair(i + 1, cor, -1)
+            curses.noecho()
+            curses.cbreak()
+            self.scr.keypad(True)
+            self.scr.nodelay(True)
+            try:
+                curses.curs_set(0)
+            except curses.error:
+                pass
+            self.colors = curses.has_colors()
+            if self.colors:
+                try:
+                    curses.start_color()
+                    curses.use_default_colors()
+                    cores = [curses.COLOR_CYAN, curses.COLOR_YELLOW,
+                             curses.COLOR_GREEN, curses.COLOR_MAGENTA]
+                    for i, cor in enumerate(cores):
+                        curses.init_pair(i + 1, cor, -1)
+                except curses.error:
+                    self.colors = False
+        except Exception:
+            try:
+                curses.endwin()
+            except curses.error:
+                pass
+            raise
         return self
 
     def __exit__(self, *exc):
-        self.scr.keypad(False)
-        curses.nocbreak()
-        curses.echo()
-        curses.endwin()
+        try:
+            try:
+                self.scr.keypad(False)
+            except curses.error:
+                pass
+            try:
+                curses.nocbreak()
+            except curses.error:
+                pass
+            try:
+                curses.echo()
+            except curses.error:
+                pass
+        finally:
+            try:
+                curses.endwin()
+            except curses.error:
+                pass
         return False
 
     # -- entrada --
@@ -161,8 +203,13 @@ class TerminalUI:
         """Espera o jogador apertar qualquer tecla (usado na tela final)."""
         curses.flushinp()  # descarta teclas acumuladas (ex.: setas apertadas durante o jogo)
         self.scr.nodelay(False)
-        self.scr.getch()
-        self.scr.nodelay(True)
+        try:
+            while True:
+                k = self.scr.getch()
+                if k not in (-1, getattr(curses, "KEY_RESIZE", -2)):
+                    break
+        finally:
+            self.scr.nodelay(True)
 
     # -- saida --
 
@@ -181,11 +228,12 @@ class TerminalUI:
         """Desenha o estado atual (arena + placar). Chame a cada ciclo."""
         self.scr.erase()
         h, w = view.height, view.width
-        need_rows, need_cols = h + 3, w + 2 + 2 + PANEL_WIDTH
+        need_rows, need_cols = max(h + 3, 16), w + 2 + 2 + PANEL_WIDTH
         rows, cols = self.scr.getmaxyx()
         if rows < need_rows or cols < need_cols:
-            self._put(0, 0, f"Terminal pequeno: precisa de {need_cols}x{need_rows},"
-                            f" tem {cols}x{rows}.")
+            aviso = (f"Terminal pequeno: precisa de {need_cols}x{need_rows},"
+                     f" tem {cols}x{rows}.")
+            self._put(0, 0, aviso[:max(cols - 1, 0)])
             self.scr.refresh()
             return
 
@@ -216,19 +264,20 @@ class TerminalUI:
         for pid in sorted(view.alive):
             voce = " (voce)" if pid == view.my_pid else ""
             estado = "vivo" if view.alive[pid] else "eliminado"
-            self._put(linha, px, f"{pid} {view.name(pid)}{voce}: {estado}",
-                      self._attr(pid))
+            texto_jog = f"{pid} {view.name(pid)}{voce}: {estado}"
+            self._put(linha, px, texto_jog[:PANEL_WIDTH], self._attr(pid))
             linha += 1
         linha += 1
-        self._put(linha, px, "W/A/S/D ou setas: virar")
-        self._put(linha + 1, px, "Q: sair")
+        self._put(linha, px, "W/A/S/D ou setas: virar"[:PANEL_WIDTH])
+        self._put(linha + 1, px, "Q: sair"[:PANEL_WIDTH])
         linha += 3
         for ev in view.events:
             self._put(linha, px, ev[:PANEL_WIDTH])
             linha += 1
 
         # ultima linha: resultado ou mensagem
-        self._put(h + 2, 0, view.result_text() or view.status)
+        rodape = view.result_text() or view.status
+        self._put(h + 2, 0, rodape[:max(cols - 1, 0)])
         self.scr.refresh()
 
 
@@ -241,8 +290,12 @@ def ask_choice(titulo, opcoes):
         print(f"  {i}) {op}")
     while True:
         txt = input("> ").strip()
-        if txt.isdigit() and 1 <= int(txt) <= len(opcoes):
-            return int(txt) - 1
+        try:
+            n = int(txt) if txt.isascii() else -1
+        except ValueError:
+            n = -1
+        if 1 <= n <= len(opcoes):
+            return n - 1
         print("Opcao invalida.")
 
 
@@ -255,8 +308,12 @@ def ask_text(pergunta, padrao=None):
 def ask_int(pergunta, minimo, maximo):
     while True:
         txt = input(f"{pergunta} ({minimo}-{maximo}): ").strip()
-        if txt.isdigit() and minimo <= int(txt) <= maximo:
-            return int(txt)
+        try:
+            n = int(txt) if txt.isascii() else None
+        except ValueError:
+            n = None
+        if n is not None and minimo <= n <= maximo:
+            return n
         print("Valor invalido.")
 
 
@@ -290,14 +347,12 @@ def demo():
     from collections import Counter
 
     W, H = 40, 20
-    inicio = {0: (5, 5, "R")}
-    """, 1: (34, 14, "L"), 2: (20, 1, "D") os testes"""
+    inicio = {0: (5, 5, "R"), 1: (34, 14, "L"), 2: (20, 1, "D")}
 
     delta = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
     oposto = {"U": "D", "D": "U", "L": "R", "R": "L"}
 
-    view = GameView(0, {0: "Voce"})
-    """, 1: "Bot1", 2: "Bot2" os teste"""
+    view = GameView(0, {0: "Voce", 1: "Bot1", 2: "Bot2"})
 
     view.load_welcome({"width": W, "height": H, "players": [
         {"pid": p, "x": x, "y": y, "dir": d} for p, (x, y, d) in inicio.items()]})
@@ -317,11 +372,11 @@ def demo():
                 return
             if tecla and tecla != oposto[direcao[0]]:
                 direcao[0] = tecla
-            """ for bot in (1, 2):
+            for bot in (1, 2):
                 if view.alive[bot] and (not livre(bot, direcao[bot]) or random.random() < 0.08):
                     opcoes = [d for d in "UDLR" if d != oposto[direcao[bot]] and livre(bot, d)]
                     if opcoes:
-                        direcao[bot] = random.choice(opcoes)  teste"""
+                        direcao[bot] = random.choice(opcoes)
             n += 1
             alvos = {}
             for p in view.alive:
@@ -343,9 +398,10 @@ def demo():
             fim = None
             if vivas == 0:
                 fim = {"result": "DRAW"}
-            """ elif vivas == 1:
-                vencedor = [p for p in alvos if p not in [e[0] for e in el]][0]
-                fim = {"result": "WIN", "winner": vencedor} teste"""
+            elif vivas == 1:
+                eliminados_ids = {e[0] for e in el}
+                vencedor = [p for p in alvos if p not in eliminados_ids][0]
+                fim = {"result": "WIN", "winner": vencedor}
             view.apply_record({"n": n, "mv": mv, "el": el, "end": fim})
             ui.draw(view)
             time.sleep(0.1)

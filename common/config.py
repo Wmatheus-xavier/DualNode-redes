@@ -1,11 +1,13 @@
 # common/config.py
 import argparse
 import copy
+import ipaddress
 import json
 import os
 import re
 
 DEFAULT_PATH = "config.json"
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 DEFAULTS = {
     "lobby": {
@@ -24,10 +26,18 @@ DEFAULTS = {
         "host_timeout_ms": 3000,
         "hello_retry_ms": 500,
         "hello_deadline_ms": 10000,
+        "election_timeout_ms": 1500,
         "lobby_ping_ms": 5000,
         "lobby_dead_ms": 15000,
     },
     "debug": {"sim_loss": 0.0, "sim_delay_ms": 0, "log_level": "INFO"},
+    "anticheat": {
+        "enabled": True,
+        "verify_code": True,
+        "verify_runtime": True,
+        "strict_lobby": False,
+        "manifest_path": None,
+    },
 }
 
 # argumento da linha de comando -> caminho no dicionário
@@ -41,6 +51,8 @@ OVERRIDES = {
     "sim_loss": "debug.sim_loss",
     "sim_delay_ms": "debug.sim_delay_ms",
     "log_level": "debug.log_level",
+    "anticheat_enabled": "anticheat.enabled",
+    "manifest_path": "anticheat.manifest_path",
 }
 
 
@@ -61,6 +73,10 @@ def build_parser():
     ap.add_argument("--sim-loss", dest="sim_loss", type=float)
     ap.add_argument("--sim-delay-ms", dest="sim_delay_ms", type=int)
     ap.add_argument("--log-level", dest="log_level")
+    ap.add_argument("--no-anticheat", dest="anticheat_enabled", action="store_false",
+                    default=None, help="desativa a verificação anti-cheat")
+    ap.add_argument("--manifest", dest="manifest_path", default=None,
+                    help="caminho do arquivo integrity_manifest.json")
     return ap
 
 
@@ -119,21 +135,40 @@ def validar(cfg):
 
     _texto(cfg, "peer.bind_host")
     _texto(cfg, "peer.advertise_host", pode_nulo=True)
+    adv = cfg["peer"]["advertise_host"]
+    if adv is not None:
+        try:
+            ip = ipaddress.IPv4Address(adv)
+        except (ipaddress.AddressValueError, ValueError):
+            raise ConfigError(f"'peer.advertise_host' deve ser um IPv4 numérico (veio {adv!r})")
+        if ip.is_unspecified:
+            raise ConfigError("'peer.advertise_host' deve ser um IPv4 alcançável (não 0.0.0.0)")
     _inteiro(cfg, "peer.udp_port", 1024, 65535)
     nome = cfg["peer"]["name"]
-    if nome is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", str(nome)):
+    if nome is not None and (not isinstance(nome, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", nome)):
         raise ConfigError("'peer.name' deve ter 1 a 16 caracteres [A-Za-z0-9_-]")
 
     for chave in cfg["timeouts"]:
         _inteiro(cfg, "timeouts." + chave, 1)
     if cfg["timeouts"]["lobby_dead_ms"] <= cfg["timeouts"]["lobby_ping_ms"]:
         raise ConfigError("'timeouts.lobby_dead_ms' deve ser maior que 'timeouts.lobby_ping_ms'")
+    if cfg["timeouts"]["hello_deadline_ms"] < cfg["timeouts"]["hello_retry_ms"]:
+        raise ConfigError("'timeouts.hello_deadline_ms' deve ser maior ou igual a 'timeouts.hello_retry_ms'")
 
     perda = cfg["debug"]["sim_loss"]
     if isinstance(perda, bool) or not isinstance(perda, (int, float)) or not 0 <= perda <= 1:
         raise ConfigError("'debug.sim_loss' deve estar entre 0 e 1")
     _inteiro(cfg, "debug.sim_delay_ms", 0)
     _texto(cfg, "debug.log_level")
+    if cfg["debug"]["log_level"].upper() not in LOG_LEVELS:
+        raise ConfigError(f"'debug.log_level' deve ser um de {', '.join(LOG_LEVELS)} "
+                          f"(veio {cfg['debug']['log_level']!r})")
+
+    ac = cfg["anticheat"]
+    for flag in ("enabled", "verify_code", "verify_runtime", "strict_lobby"):
+        if not isinstance(ac[flag], bool):
+            raise ConfigError(f"'anticheat.{flag}' deve ser booleano (veio {ac[flag]!r})")
+    _texto(cfg, "anticheat.manifest_path", pode_nulo=True)
 
 
 def load_config(argv=None, parser=None):
