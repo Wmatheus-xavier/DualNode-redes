@@ -1,0 +1,76 @@
+"""Estruturas de estado imutáveis/leves usadas entre Timeline, MotionModel e UI 3D.
+
+Este módulo é puro (não importa Panda3D) e define os contratos de dados entre
+todos os módulos de `peer/gfx/`.
+"""
+
+from dataclasses import dataclass, field
+
+PHASE_WAITING = "WAITING"
+PHASE_COUNTDOWN = "COUNTDOWN"
+PHASE_PLAYING = "PLAYING"
+PHASE_ENDED = "ENDED"
+VALID_PHASES = (PHASE_WAITING, PHASE_COUNTDOWN, PHASE_PLAYING, PHASE_ENDED)
+
+EVENT_RESET = "RESET"
+EVENT_MOVE = "MOVE"
+EVENT_ELIMINATED = "ELIMINATED"
+EVENT_END = "END"
+EVENT_KINDS = (EVENT_RESET, EVENT_MOVE, EVENT_ELIMINATED, EVENT_END)
+
+
+@dataclass
+class BikeState:
+    """Estado de uma moto dentro do ciclo atual da timeline."""
+
+    pid: int
+    prev_cell: tuple[int, int]
+    cell: tuple[int, int]
+    dir: str
+    alive: bool
+    reason: str | None = None
+
+
+@dataclass
+class GfxEvent:
+    """Evento discreto entregue uma única vez pelo `Timeline.sample()`."""
+
+    kind: str
+    tick: int
+    pid: int | None = None
+    cell: tuple[int, int] | None = None
+    reason: str | None = None
+    result: dict | None = None
+
+
+@dataclass
+class Pose:
+    """Posição e orientação contínuas (fonte única para moto, rastro, câmera e FX)."""
+
+    x: float
+    y: float
+    heading_deg: float
+    roll_deg: float
+    speed: float
+    alive: bool
+
+
+@dataclass
+class FrameState:
+    """Fotografia do estado interpolável de um frame da interface 3D."""
+
+    width: int
+    height: int
+    tick_ms: int
+    tick: int
+    alpha: float
+    phase: str
+    countdown_s: float
+    bikes: dict[int, BikeState]
+    events: list[GfxEvent]
+    my_pid: int | None
+    names: dict[int, str]
+    status: str
+    result: dict | None
+    confirming: bool
+    cells: dict[tuple[int, int], int] = field(default_factory=dict)

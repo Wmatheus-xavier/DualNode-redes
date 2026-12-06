@@ -11,11 +11,12 @@ import time
 
 from common import integrity
 from common.config import ConfigError, build_parser, load_config
+from peer.gfx import configurar_ui, criar_ui
 from peer.host import Host, configurar_log
 from peer.lobby_client import LobbyClient, LobbyDown, LobbyError
 from peer.lobby_ui import (choose_match, create_match_form, screen_connecting,
                            screen_notice, screen_room, screen_starting)
-from peer.ui import TerminalUI, ask_choice, demo
+from peer.ui import ask_choice, demo
 
 log = logging.getLogger("main")
 
@@ -24,6 +25,10 @@ def parse_args():
     ap = build_parser()
     ap.add_argument("--demo", action="store_true",
                     help="abre a demo da interface, sem rede")
+    ap.add_argument("--ui", choices=("3d", "terminal"), default=None,
+                    help="interface da partida: 3d (padrao se disponivel) ou terminal")
+    ap.add_argument("--quality", choices=("low", "medium", "high"), default=None,
+                    help="qualidade grafica da interface 3D (low, medium, high)")
     return load_config(parser=ap)
 
 
@@ -154,7 +159,7 @@ def jogar(lobby, cfg, match_start):
     try:
         if sou_host:
             try:
-                with TerminalUI() as ui:
+                with criar_ui() as ui:
                     host = Host(cfg, match_start, ui=ui)
                     resultado = host.run()
                     if not host.quer_sair and resultado.get("reason") != "interrompido (Ctrl+C)":
@@ -221,8 +226,10 @@ def main():
         print(f"Erro de configuracao: {e}")
         sys.exit(2)
 
+    configurar_ui(ui_mode=args.ui, quality=args.quality)
+
     if args.demo:
-        demo()
+        demo(ui=criar_ui())
         return
 
     nome = cfg["peer"]["name"] or "Jogador"
@@ -250,7 +257,7 @@ def main():
                 "Sair",
             ])
             if op == 2:
-                demo()
+                demo(ui=criar_ui())
                 continue
             if op == 3:
                 break

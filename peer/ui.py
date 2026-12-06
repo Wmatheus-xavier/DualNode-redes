@@ -65,49 +65,115 @@ class GameView:
         self.confirming = False    # True enquanto confirma o ack final antes de pedir tecla
         self.events = []           # textos dos ultimos acontecimentos
         self.status = ""           # mensagem livre mostrada na ultima linha
+        self.observers = []        # callbacks (kind, payload) para UI externa
+        self.tick_ms = 100
+        self.countdown_ms = None
+        self.t_welcome = None
+        self.initial_dirs = {}     # pid -> direcao inicial ("U"|"D"|"L"|"R")
+        self.dirs = {}             # pid -> direcao atual conhecida
+        self.reasons = {}          # pid -> motivo da eliminacao
+
+    def _notify(self, kind, payload):
+        for obs in list(self.observers):
+            try:
+                obs(kind, payload)
+            except Exception:
+                pass
+
+    def snapshot(self):
+        """Retorna um dicionario serializavel com o estado atual para RESET."""
+        players = []
+        for pid in sorted(self.heads):
+            x, y = self.heads[pid]
+            d = self.dirs.get(pid) or self.initial_dirs.get(pid) or "R"
+            players.append({"pid": pid, "x": x, "y": y, "dir": d})
+        return {
+            "width": self.width,
+            "height": self.height,
+            "tick_ms": self.tick_ms,
+            "tick": self.tick,
+            "players": players,
+            "cells": dict(self.cells),
+            "alive": dict(self.alive),
+            "reasons": dict(self.reasons),
+            "countdown_ms": self.countdown_ms,
+            "t_welcome": self.t_welcome,
+            "result": self.result,
+        }
 
     def load_welcome(self, state):
         """state = campo 'state' da mensagem WELCOME."""
         self.width = state["width"]
         self.height = state["height"]
+        tick_ms = state.get("tick_ms")
+        if isinstance(tick_ms, int) and not isinstance(tick_ms, bool) and tick_ms > 0:
+            self.tick_ms = tick_ms
         self.cells = {}
         self.heads = {}
         self.alive = {}
+        self.initial_dirs = {}
+        self.dirs = {}
+        self.reasons = {}
         self.tick = 0
         self.result = None
         self.confirming = False
         self.events = []
         for p in state["players"]:
+            pid = p["pid"]
             pos = (p["x"], p["y"])
-            self.heads[p["pid"]] = pos
-            self.cells[pos] = p["pid"]
-            self.alive[p["pid"]] = True
+            d = p.get("dir", "R")
+            self.heads[pid] = pos
+            self.cells[pos] = pid
+            self.alive[pid] = True
+            self.initial_dirs[pid] = d
+            self.dirs[pid] = d
+        self._notify("RESET", self.snapshot())
 
     def load_state(self, estado, tick=0):
         """Carrega um snapshot completo de estado (usado em migracao de host)."""
         self.width = estado["width"]
         self.height = estado["height"]
+        tick_ms = estado.get("tick_ms")
+        if isinstance(tick_ms, int) and not isinstance(tick_ms, bool) and tick_ms > 0:
+            self.tick_ms = tick_ms
         self.heads = dict(estado["heads"])
         self.cells = dict(estado["cells"])
         self.alive = dict(estado["alive"])
+        if "dirs" in estado:
+            self.dirs = dict(estado["dirs"])
+        else:
+            for pid in self.heads:
+                self.dirs.setdefault(pid, self.initial_dirs.get(pid, "R"))
         self.tick = tick
+        if tick > 0:
+            self.countdown_ms = None
+            self.t_welcome = None
+        self._notify("RESET", self.snapshot())
 
     def apply_record(self, rec):
         """rec = um registro de ciclo: {"n", "mv", "el", "end"}.
 
         Deve ser chamado uma vez por ciclo, em ordem (a camada de rede garante).
         """
+        delta_dir = {(0, -1): "U", (0, 1): "D", (-1, 0): "L", (1, 0): "R"}
         self.tick = rec["n"]
         for pid, x, y in rec["mv"]:
+            antigo = self.heads.get(pid)
+            if antigo is not None:
+                d = delta_dir.get((x - antigo[0], y - antigo[1]))
+                if d is not None:
+                    self.dirs[pid] = d
             self.heads[pid] = (x, y)
             self.cells[(x, y)] = pid
         for pid, reason in rec["el"]:
             self.alive[pid] = False
+            self.reasons[pid] = reason
             texto = f"ciclo {rec['n']}: {self.name(pid)} {REASON_TEXT.get(reason, reason)}"
             self.events.append(texto)
         self.events = self.events[-4:]
         if rec["end"]:
             self.result = rec["end"]
+        self._notify("RECORD", rec)
 
     def name(self, pid):
         return self.names.get(pid, f"J{pid}")
@@ -337,7 +403,7 @@ def print_room(players):
 
 # ------------------------------------------------------------------- demo
 
-def demo():
+def demo(ui=None):
     """Demonstracao LOCAL, sem rede, so para testar a tela.
 
     A 'simulacao' abaixo e apenas um enfeite para gerar registros de ciclo;
@@ -354,7 +420,7 @@ def demo():
 
     view = GameView(0, {0: "Voce", 1: "Bot1", 2: "Bot2"})
 
-    view.load_welcome({"width": W, "height": H, "players": [
+    view.load_welcome({"width": W, "height": H, "tick_ms": 100, "players": [
         {"pid": p, "x": x, "y": y, "dir": d} for p, (x, y, d) in inicio.items()]})
     direcao = {p: d for p, (_, _, d) in inicio.items()}
 
@@ -363,11 +429,11 @@ def demo():
         nx, ny = x + delta[d][0], y + delta[d][1]
         return 0 <= nx < W and 0 <= ny < H and (nx, ny) not in view.cells
 
-    with TerminalUI() as ui:
+    with (ui if ui is not None else TerminalUI()) as ui_ctx:
         n = 0
-        ui.draw(view)
+        ui_ctx.draw(view)
         while view.result is None:
-            tecla = ui.poll_input()
+            tecla = ui_ctx.poll_input()
             if tecla == "QUIT":
                 return
             if tecla and tecla != oposto[direcao[0]]:
@@ -403,9 +469,9 @@ def demo():
                 vencedor = [p for p in alvos if p not in eliminados_ids][0]
                 fim = {"result": "WIN", "winner": vencedor}
             view.apply_record({"n": n, "mv": mv, "el": el, "end": fim})
-            ui.draw(view)
+            ui_ctx.draw(view)
             time.sleep(0.1)
-        ui.wait_key()
+        ui_ctx.wait_key()
 
 
 if __name__ == "__main__":

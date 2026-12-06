@@ -1,0 +1,629 @@
+"""Modelo de movimento contínuo das motos em coordenadas de grade (Agente 3).
+
+Este módulo é puro (não importa Panda3D) e é a fonte única de `Pose` para
+moto, rastro, câmera e efeitos.
+
+Convenções:
+- Coordenadas de grade em float: o centro da célula `(x, y)` fica em `(x, y)`,
+  com `x` crescendo para a direita e `y` crescendo para baixo.
+- Heading em graus (eixo H do Panda3D, anti-horário visto de cima):
+  `U: 0`, `L: 90`, `D: 180`, `R: 270`.
+- Roll em graus: positivo inclina o topo da moto para a direita (curva à direita),
+  negativo inclina para a esquerda (curva à esquerda).
+- Curvas de 90°: o emissor traseiro do rastro (a `TAIL_OFFSET = 0.35` célula atrás
+  do centro da moto) descreve um arco circular de raio `R = TAIL_OFFSET <= 0.5`
+  que começa antes do canto e termina depois dele, garantindo continuidade C1 do
+  rastro e chegada exata do centro da moto ao centro da célula no fim do ciclo.
+"""
+
+from dataclasses import dataclass
+import logging
+import math
+
+from peer.gfx.palette import (
+    DEFAULT_TICK_MS,
+    DELTA_TO_DIR,
+    DIR_DELTA,
+    DIR_HEADING,
+    OPPOSITE_DIR,
+    TAIL_OFFSET,
+)
+from peer.gfx.state import (
+    EVENT_ELIMINATED,
+    EVENT_MOVE,
+    EVENT_RESET,
+    PHASE_COUNTDOWN,
+    PHASE_ENDED,
+    PHASE_WAITING,
+    BikeState,
+    FrameState,
+    Pose,
+)
+
+__all__ = ["Pose", "MotionModel"]
+
+_log = logging.getLogger("dualnode.gfx.motion")
+
+# Parâmetros cinemáticos das curvas e amortecimento
+_TURN_RADIUS = float(TAIL_OFFSET)  # 0.35 célula (<= 0.5 célula)
+_BIKE_ARC_LEN = 0.5 * math.pi * _TURN_RADIUS * math.sqrt(2.0)
+_STRAIGHT_TAIL_LEN = max(0.0, 1.0 - 2.0 * _TURN_RADIUS)
+_TURN_TOTAL_LEN = _BIKE_ARC_LEN + _STRAIGHT_TAIL_LEN
+_TURN_ARC_FRAC = _BIKE_ARC_LEN / _TURN_TOTAL_LEN if _TURN_TOTAL_LEN > 0.0 else 1.0
+
+_MAX_ROLL_DEG = 26.0
+_ROLL_TAU_S = 0.045
+_CATCHUP_SPEED_MULT = 8.5
+_IMPACT_ALPHA = 0.5
+_COLLISION_REASONS = ("WALL", "TRAIL", "HEAD")
+
+
+def _wrap_angle_deg(angle: float) -> float:
+    """Normaliza ângulo em graus para `[0.0, 360.0)` sem `-0.0`."""
+    res = angle % 360.0
+    if abs(res - 360.0) < 1e-9 or abs(res) < 1e-9:
+        return 0.0
+    return res
+
+
+def _shortest_angle_diff(target_deg: float, source_deg: float) -> float:
+    """Menor diferença angular assinada `target - source` em `(-180, 180]`."""
+    diff = (target_deg - source_deg + 180.0) % 360.0 - 180.0
+    if diff <= -180.0:
+        diff += 360.0
+    return diff
+
+
+def _dir_heading(direction: str) -> float:
+    return float(DIR_HEADING.get(direction, 270.0))
+
+
+def _dir_delta(direction: str) -> tuple[int, int]:
+    return DIR_DELTA.get(direction, (1, 0))
+
+
+@dataclass
+class _BikeTrack:
+    """Estado cinemático interno por moto entre frames consecutivos."""
+
+    pid: int
+    last_tick: int
+    max_alpha: float
+    cycle_start: tuple[int, int]
+    cycle_end: tuple[int, int]
+    entry_dir: str
+    exit_dir: str
+    x: float
+    y: float
+    heading_deg: float
+    roll_deg: float
+    speed: float
+    alive: bool
+    eliminated: bool = False
+    death_tick: int = 0
+    death_reason: str | None = None
+    death_cell: tuple[int, int] = (0, 0)
+    death_dir: str = "R"
+    impact_xy: tuple[float, float] | None = None
+    impact_emitted: bool = False
+    max_death_alpha: float = 0.0
+
+
+class MotionModel:
+    """Interpola posições, curvas suaves (heading) e inclinação (roll) por moto."""
+
+    def __init__(self, tick_ms: int = DEFAULT_TICK_MS) -> None:
+        self.tick_ms = max(int(tick_ms or DEFAULT_TICK_MS), 1)
+        self._tracks: dict[int, _BikeTrack] = {}
+        self._poses: dict[int, Pose] = {}
+        self._pending_impacts: list[tuple[int, tuple[float, float], str]] = []
+        self._last_frame_tick: int = -1
+
+    def reset(self, frame: FrameState) -> None:
+        """Reinicia o estado cinemático a partir de um `FrameState` inicial ou migrado."""
+        self.tick_ms = max(int(frame.tick_ms or DEFAULT_TICK_MS), 1)
+        self._tracks.clear()
+        self._poses.clear()
+        self._pending_impacts.clear()
+        self._last_frame_tick = int(frame.tick)
+
+        for pid, bike in frame.bikes.items():
+            track = self._criar_track_inicial(bike, frame.tick, frame.alpha)
+            self._tracks[pid] = track
+            self._poses[pid] = Pose(
+                x=track.x,
+                y=track.y,
+                heading_deg=track.heading_deg,
+                roll_deg=track.roll_deg,
+                speed=track.speed,
+                alive=track.alive,
+            )
+
+    def _criar_track_inicial(
+        self, bike: BikeState, tick: int, alpha: float
+    ) -> _BikeTrack:
+        cx, cy = float(bike.cell[0]), float(bike.cell[1])
+        hdg = _dir_heading(bike.dir)
+        vivo = bool(bike.alive)
+        if not vivo:
+            # Estado já morto vindo de migração/snapshot: congela no lugar sem novo impacto.
+            return _BikeTrack(
+                pid=bike.pid,
+                last_tick=tick,
+                max_alpha=max(0.0, min(1.0, float(alpha))),
+                cycle_start=bike.prev_cell,
+                cycle_end=bike.cell,
+                entry_dir=bike.dir,
+                exit_dir=bike.dir,
+                x=cx,
+                y=cy,
+                heading_deg=hdg,
+                roll_deg=0.0,
+                speed=0.0,
+                alive=False,
+                eliminated=True,
+                death_tick=tick,
+                death_reason=bike.reason,
+                death_cell=bike.cell,
+                death_dir=bike.dir,
+                impact_xy=None,
+                impact_emitted=True,
+                max_death_alpha=1.0,
+            )
+        return _BikeTrack(
+            pid=bike.pid,
+            last_tick=tick,
+            max_alpha=max(0.0, min(1.0, float(alpha))),
+            cycle_start=bike.prev_cell,
+            cycle_end=bike.cell,
+            entry_dir=bike.dir,
+            exit_dir=bike.dir,
+            x=cx,
+            y=cy,
+            heading_deg=hdg,
+            roll_deg=0.0,
+            speed=0.0,
+            alive=True,
+        )
+
+    def impact_point(self, pid: int) -> tuple[float, float] | None:
+        """Devolve o ponto de impacto estimado `(gx, gy)` em grade para `pid`, se houver."""
+        track = self._tracks.get(pid)
+        if track is None:
+            return None
+        return track.impact_xy
+
+    def pop_impacts(self) -> list[tuple[int, tuple[float, float], str]]:
+        """Consome e devolve lista de `(pid, (gx, gy), reason)` recém-impactados."""
+        if not self._pending_impacts:
+            return []
+        out = list(self._pending_impacts)
+        self._pending_impacts.clear()
+        return out
+
+    def update(self, frame: FrameState, dt: float) -> dict[int, Pose]:
+        """Calcula e devolve `{pid: Pose}` contínuos para o `FrameState` atual."""
+        if frame.tick_ms:
+            self.tick_ms = max(int(frame.tick_ms), 1)
+        dt_s = max(0.0, float(dt))
+        alpha = max(0.0, min(1.0, float(frame.alpha)))
+        tick = int(frame.tick)
+
+        has_reset = any(ev.kind == EVENT_RESET for ev in frame.events)
+        if has_reset or (self._last_frame_tick >= 0 and tick < self._last_frame_tick):
+            self.reset(frame)
+            return dict(self._poses)
+        self._last_frame_tick = tick
+
+        # Indexa eventos discretos deste frame por pid para capturar curvas em rajada e mortes.
+        moves_by_pid: dict[int, list[tuple[int, tuple[int, int]]]] = {}
+        elims_by_pid: dict[int, tuple[int, str]] = {}
+        for ev in frame.events:
+            if ev.pid is None:
+                continue
+            if ev.kind == EVENT_MOVE and ev.cell is not None:
+                moves_by_pid.setdefault(ev.pid, []).append((int(ev.tick), ev.cell))
+            elif ev.kind == EVENT_ELIMINATED:
+                elims_by_pid[ev.pid] = (int(ev.tick), ev.reason or "WALL")
+
+        # Remove motos que não existem mais no frame
+        for pid in list(self._tracks.keys()):
+            if pid not in frame.bikes:
+                del self._tracks[pid]
+                self._poses.pop(pid, None)
+
+        v_nom = 1000.0 / float(self.tick_ms)
+        tick_s = float(self.tick_ms) / 1000.0
+
+        for pid, bike in frame.bikes.items():
+            track = self._tracks.get(pid)
+            if track is None:
+                # Moto apareceu pela primeira vez via update sem reset prévio
+                track = self._criar_track_inicial(
+                    BikeState(
+                        pid=bike.pid,
+                        prev_cell=bike.prev_cell,
+                        cell=bike.prev_cell,
+                        dir=bike.dir,
+                        alive=True,
+                    ),
+                    max(0, tick - 1),
+                    0.0,
+                )
+                self._tracks[pid] = track
+
+            pose = self._atualizar_moto(
+                track=track,
+                bike=bike,
+                frame=frame,
+                tick=tick,
+                alpha=alpha,
+                dt_s=dt_s,
+                v_nom=v_nom,
+                tick_s=tick_s,
+                pid_moves=moves_by_pid.get(pid, ()),
+                pid_elim=elims_by_pid.get(pid),
+            )
+            self._poses[pid] = pose
+
+        return dict(self._poses)
+
+    def _atualizar_moto(
+        self,
+        track: _BikeTrack,
+        bike: BikeState,
+        frame: FrameState,
+        tick: int,
+        alpha: float,
+        dt_s: float,
+        v_nom: float,
+        tick_s: float,
+        pid_moves: list[tuple[int, tuple[int, int]]] | tuple,
+        pid_elim: tuple[int, str] | None,
+    ) -> Pose:
+        # 1) Detecta eliminação recém-ocorrida (via EVENT_ELIMINATED ou transição alive -> False)
+        if not bike.alive and not track.eliminated:
+            elim_tick, elim_reason = (
+                pid_elim if pid_elim is not None else (tick, bike.reason or "WALL")
+            )
+            self._iniciar_eliminacao(track, bike, elim_tick, elim_reason, pid_moves)
+
+        # 2) Moto já eliminada (ou em trajeto até o ponto de impacto)
+        if track.eliminated:
+            return self._atualizar_morte(track, tick, alpha, dt_s, v_nom)
+
+        # 3) Fases paradas (WAITING / COUNTDOWN / tick 0 sem movimento)
+        if frame.phase in (PHASE_WAITING, PHASE_COUNTDOWN) or (
+            tick == 0 and bike.prev_cell == bike.cell
+        ):
+            track.last_tick = tick
+            track.max_alpha = alpha
+            track.cycle_start = bike.prev_cell
+            track.cycle_end = bike.cell
+            track.entry_dir = bike.dir
+            track.exit_dir = bike.dir
+            track.x = float(bike.cell[0])
+            track.y = float(bike.cell[1])
+            track.heading_deg = _dir_heading(bike.dir)
+            track.roll_deg = self._amortecer_roll(track.roll_deg, 0.0, dt_s)
+            track.speed = 0.0
+            track.alive = True
+            return Pose(
+                x=track.x,
+                y=track.y,
+                heading_deg=track.heading_deg,
+                roll_deg=track.roll_deg,
+                speed=0.0,
+                alive=True,
+            )
+
+        # 4) Atualiza transição de ciclo quando muda o tick ou as células do ciclo
+        ciclo_mudou = (
+            tick != track.last_tick
+            or bike.prev_cell != track.cycle_start
+            or bike.cell != track.cycle_end
+        )
+        if ciclo_mudou:
+            entry_dir = self._deduzir_entry_dir(track, bike, pid_moves)
+            track.last_tick = tick
+            track.max_alpha = alpha
+            track.cycle_start = bike.prev_cell
+            track.cycle_end = bike.cell
+            track.entry_dir = entry_dir
+            track.exit_dir = bike.dir
+        else:
+            # Garante que alpha nunca recue dentro do mesmo ciclo
+            if alpha < track.max_alpha:
+                alpha = track.max_alpha
+            else:
+                track.max_alpha = alpha
+
+        # 5) Avalia posição e heading nominais na trajetória suave (reta ou curva de 90°)
+        tx, ty, target_hdg, target_roll = self._avaliar_trajetoria(
+            start=track.cycle_start,
+            end=track.cycle_end,
+            entry_dir=track.entry_dir,
+            exit_dir=track.exit_dir,
+            alpha=alpha,
+            tick_s=tick_s,
+            v_nom=v_nom,
+        )
+
+        # 6) Anti-teleporte em rajadas (se dt > 0 e alvo saltou muito longe num único frame)
+        prev_x, prev_y = track.x, track.y
+        dx_to_target = tx - prev_x
+        dy_to_target = ty - prev_y
+        dist_to_target = math.hypot(dx_to_target, dy_to_target)
+
+        if dt_s > 1e-6 and dist_to_target > 1e-6:
+            max_step = max(0.25, _CATCHUP_SPEED_MULT * v_nom * dt_s)
+            if dist_to_target > max_step:
+                fator = max_step / dist_to_target
+                nx = prev_x + dx_to_target * fator
+                ny = prev_y + dy_to_target * fator
+                # Evita retorno espúrio: acompanha direção de aproximação suavizada
+                move_hdg = _wrap_angle_deg(math.degrees(math.atan2(-dx_to_target, -dy_to_target)))
+                dh = _shortest_angle_diff(move_hdg, track.heading_deg)
+                max_turn = 720.0 * dt_s
+                if abs(dh) > max_turn:
+                    dh = math.copysign(max_turn, dh)
+                nhdg = _wrap_angle_deg(track.heading_deg + dh)
+                inst_speed = max_step / dt_s
+                new_roll = self._amortecer_roll(track.roll_deg, target_roll, dt_s)
+                track.x, track.y = nx, ny
+                track.heading_deg = nhdg
+                track.roll_deg = new_roll
+                track.speed = inst_speed
+                return Pose(nx, ny, nhdg, new_roll, inst_speed, True)
+
+        # Passo normal (ou conclusão de rajada dentro do limite)
+        moved = math.hypot(tx - prev_x, ty - prev_y)
+        if frame.phase == PHASE_ENDED:
+            inst_speed = 0.0
+            target_roll = 0.0
+        elif dt_s > 1e-6:
+            if moved > 1e-6:
+                inst_speed = min(moved / dt_s, 10.0 * v_nom)
+            elif alpha >= 1.0 - 1e-6 or bike.prev_cell == bike.cell:
+                inst_speed = 0.0
+            else:
+                inst_speed = v_nom
+        else:
+            inst_speed = v_nom if (bike.prev_cell != bike.cell and alpha < 1.0 - 1e-6) else 0.0
+
+        # Em ENDED, zera roll se dt == 0 ou amortece suavemente se dt > 0
+        if frame.phase == PHASE_ENDED and dt_s <= 1e-6:
+            new_roll = 0.0
+        else:
+            new_roll = self._amortecer_roll(track.roll_deg, target_roll, dt_s)
+
+        track.x, track.y = tx, ty
+        track.heading_deg = target_hdg
+        track.roll_deg = new_roll
+        track.speed = inst_speed
+        track.alive = True
+        return Pose(tx, ty, target_hdg, new_roll, inst_speed, True)
+
+    def _deduzir_entry_dir(
+        self,
+        track: _BikeTrack,
+        bike: BikeState,
+        pid_moves: list[tuple[int, tuple[int, int]]] | tuple,
+    ) -> str:
+        """Determina a direção com que a moto entrou no ciclo atual."""
+        # Se houve vários EVENT_MOVE em rajada no mesmo frame, o penúltimo movimento
+        # revela a direção de entrada no ciclo final.
+        if len(pid_moves) >= 2:
+            c_prev = pid_moves[-2][1]
+            c_last = pid_moves[-1][1]
+            if c_last == bike.cell:
+                # Direção anterior a c_prev -> bike.prev_cell
+                if len(pid_moves) >= 3:
+                    d_in = DELTA_TO_DIR.get(
+                        (bike.prev_cell[0] - pid_moves[-3][1][0],
+                         bike.prev_cell[1] - pid_moves[-3][1][1])
+                    )
+                    if d_in is not None:
+                        return d_in
+                # Sem terceiro ponto, compara com cycle_end anterior se adjacente
+                if c_prev == bike.prev_cell and track.cycle_end != bike.prev_cell:
+                    d_in = DELTA_TO_DIR.get(
+                        (bike.prev_cell[0] - track.cycle_end[0],
+                         bike.prev_cell[1] - track.cycle_end[1])
+                    )
+                    if d_in is not None:
+                        return d_in
+                return track.exit_dir
+        # Caso normal (1 ciclo por passo): a entrada deste ciclo é a saída do ciclo anterior
+        if track.cycle_end == bike.prev_cell or track.last_tick >= 0:
+            return track.exit_dir
+        return bike.dir
+
+    def _avaliar_trajetoria(
+        self,
+        start: tuple[int, int],
+        end: tuple[int, int],
+        entry_dir: str,
+        exit_dir: str,
+        alpha: float,
+        tick_s: float,
+        v_nom: float,
+    ) -> tuple[float, float, float, float]:
+        """Calcula `(x, y, heading_deg, target_roll_deg)` sobre reta ou curva de 90°."""
+        sx, sy = float(start[0]), float(start[1])
+        ex, ey = float(end[0]), float(end[1])
+
+        if start == end:
+            return (ex, ey, _dir_heading(exit_dir), 0.0)
+
+        # Verifica se houve curva de 90° válida
+        eh_curva = (
+            entry_dir != exit_dir
+            and OPPOSITE_DIR.get(entry_dir) != exit_dir
+            and (ex - sx, ey - sy) == _dir_delta(exit_dir)
+        )
+
+        if not eh_curva:
+            gx = sx + (ex - sx) * alpha
+            gy = sy + (ey - sy) * alpha
+            return (gx, gy, _dir_heading(exit_dir), 0.0)
+
+        # No final exato do ciclo, ancora exatamente no centro da célula de destino
+        if alpha >= 1.0 - 1e-9:
+            return (ex, ey, _dir_heading(exit_dir), 0.0)
+        if alpha <= 1e-9:
+            return (sx, sy, _dir_heading(entry_dir), 0.0)
+
+        ux, uy = _dir_delta(entry_dir)
+        vx, vy = _dir_delta(exit_dir)
+        h_in = _dir_heading(entry_dir)
+        h_out = _dir_heading(exit_dir)
+        dh = _shortest_angle_diff(h_out, h_in)  # +90 (esquerda) ou -90 (direita)
+        R = _TURN_RADIUS
+
+        if alpha <= _TURN_ARC_FRAC:
+            # Trecho em arco circular: o rastro (-TAIL_OFFSET) descreve 1/4 de círculo
+            # de raio R = 0.35 ao redor do canto `start`, começando antes e terminando depois.
+            u_arc = alpha / _TURN_ARC_FRAC
+            phi = 0.5 * math.pi * u_arc
+            c = math.cos(phi)
+            s = math.sin(phi)
+            comp_u = R * (s + c - 1.0)
+            comp_v = R * (1.0 + s - c)
+            gx = sx + comp_u * ux + comp_v * vx
+            gy = sy + comp_u * uy + comp_v * vy
+            hdg = _wrap_angle_deg(h_in + u_arc * dh)
+            # Curva à direita (dh < 0) inclina à direita (roll > 0); à esquerda (dh > 0) roll < 0
+            # Suaviza entrada/saída da inclinação perto das extremidades do arco
+            sinal_roll = -1.0 if dh > 0.0 else 1.0
+            perfil = math.sin(math.pi * min(1.0, max(0.0, u_arc)))
+            fator_vel = min(1.25, max(0.6, v_nom / 10.0))
+            target_roll = sinal_roll * _MAX_ROLL_DEG * (0.55 + 0.45 * perfil) * fator_vel
+            return (gx, gy, hdg, target_roll)
+
+        # Trecho final reto (de 2R = 0.70 até 1.00 na direção de saída)
+        beta = (alpha - _TURN_ARC_FRAC) / max(1e-9, 1.0 - _TURN_ARC_FRAC)
+        dist_v = 2.0 * R + (1.0 - 2.0 * R) * beta
+        gx = sx + dist_v * vx
+        gy = sy + dist_v * vy
+        return (gx, gy, h_out, 0.0)
+
+    def _amortecer_roll(self, roll_atual: float, target_roll: float, dt_s: float) -> float:
+        if dt_s <= 0.0:
+            # Sem passo temporal explícito (consulta estática), aplica fração suave
+            return roll_atual + (target_roll - roll_atual) * 0.35
+        k = 1.0 - math.exp(-dt_s / _ROLL_TAU_S)
+        novo = roll_atual + (target_roll - roll_atual) * k
+        if abs(novo) < 1e-4 and abs(target_roll) < 1e-4:
+            return 0.0
+        return novo
+
+    def _iniciar_eliminacao(
+        self,
+        track: _BikeTrack,
+        bike: BikeState,
+        elim_tick: int,
+        reason: str,
+        pid_moves: list[tuple[int, tuple[int, int]]] | tuple,
+    ) -> None:
+        """Configura o trajeto terminal até o ponto de impacto (ou parada imediata em DISC)."""
+        # Se houve movimentos anteriores neste mesmo frame antes da eliminação, atualiza dir
+        death_dir = bike.dir
+        if pid_moves:
+            # bike.dir já reflete o último movimento bem-sucedido antes da eliminação
+            death_dir = bike.dir
+        cx, cy = int(bike.cell[0]), int(bike.cell[1])
+        dx, dy = _dir_delta(death_dir)
+
+        if reason == "DISC":
+            impact_xy = (float(cx), float(cy))
+        else:
+            # WALL, TRAIL ou HEAD: avança meia célula na direção do alvo
+            impact_xy = (float(cx) + 0.5 * dx, float(cy) + 0.5 * dy)
+
+        track.eliminated = True
+        track.death_tick = int(elim_tick)
+        track.death_reason = str(reason)
+        track.death_cell = (cx, cy)
+        track.death_dir = death_dir
+        track.impact_xy = impact_xy
+        track.impact_emitted = False
+        track.max_death_alpha = 0.0
+        _log.debug(
+            "Moto %d eliminada (%s) no tick %d: celula=%s dir=%s impacto=%s",
+            track.pid,
+            reason,
+            elim_tick,
+            track.death_cell,
+            death_dir,
+            impact_xy,
+        )
+
+    def _atualizar_morte(
+        self,
+        track: _BikeTrack,
+        tick: int,
+        alpha: float,
+        dt_s: float,
+        v_nom: float,
+    ) -> Pose:
+        """Avança até o ponto de impacto e congela com `alive=False` após o choque."""
+        ix, iy = track.impact_xy if track.impact_xy is not None else (
+            float(track.death_cell[0]),
+            float(track.death_cell[1]),
+        )
+        hdg = _dir_heading(track.death_dir)
+
+        # Já impactou anteriormente: permanece congelada exatamente no ponto de impacto
+        if track.impact_emitted:
+            track.x, track.y = ix, iy
+            track.heading_deg = hdg
+            track.roll_deg = self._amortecer_roll(track.roll_deg, 0.0, dt_s) if dt_s > 0.0 else 0.0
+            track.speed = 0.0
+            track.alive = False
+            return Pose(ix, iy, hdg, track.roll_deg, 0.0, False)
+
+        # Verifica progresso até o impacto
+        reason = track.death_reason or "WALL"
+        if reason not in _COLLISION_REASONS:
+            # DISC: para no lugar imediatamente e dispara impacto
+            track.x, track.y = ix, iy
+            track.heading_deg = hdg
+            track.roll_deg = 0.0
+            track.speed = 0.0
+            track.alive = False
+            track.impact_emitted = True
+            self._pending_impacts.append((track.pid, (ix, iy), reason))
+            return Pose(ix, iy, hdg, 0.0, 0.0, False)
+
+        # Colisão física (WALL, TRAIL, HEAD): avança 0.5 célula durante alpha [0..0.5]
+        if tick > track.death_tick:
+            prog = 1.0
+        else:
+            alpha_mono = max(track.max_death_alpha, alpha)
+            track.max_death_alpha = alpha_mono
+            prog = min(1.0, alpha_mono / _IMPACT_ALPHA)
+
+        if prog >= 1.0 - 1e-9:
+            # Atingiu o ponto de impacto! Dispara morte e evento sincronizado
+            track.x, track.y = ix, iy
+            track.heading_deg = hdg
+            track.roll_deg = 0.0
+            track.speed = 0.0
+            track.alive = False
+            track.impact_emitted = True
+            self._pending_impacts.append((track.pid, (ix, iy), reason))
+            return Pose(ix, iy, hdg, 0.0, 0.0, False)
+
+        # Em aproximação (ainda viva visualmente até encostar no obstáculo)
+        cx, cy = float(track.death_cell[0]), float(track.death_cell[1])
+        dx, dy = _dir_delta(track.death_dir)
+        nx = cx + 0.5 * prog * dx
+        ny = cy + 0.5 * prog * dy
+        new_roll = self._amortecer_roll(track.roll_deg, 0.0, dt_s)
+        track.x, track.y = nx, ny
+        track.heading_deg = hdg
+        track.roll_deg = new_roll
+        track.speed = v_nom
+        track.alive = True
+        return Pose(nx, ny, hdg, new_roll, v_nom, True)

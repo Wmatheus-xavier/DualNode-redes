@@ -1,0 +1,705 @@
+"""Controle de câmera 3D da arena e perseguição às motos (Agente 5).
+
+Separa toda a matemática de enquadramento, projeção NDC, parallax, perseguição,
+voo cinemático e shake em funções puras (sem importar Panda3D) para permitir
+validação unitária completa sem GPU.
+"""
+
+import logging
+import math
+
+from peer.gfx.palette import CAMERA_MODES, CELL_SIZE, DIR_HEADING
+from peer.gfx.state import (
+    EVENT_RESET,
+    PHASE_COUNTDOWN,
+    PHASE_ENDED,
+    PHASE_PLAYING,
+    FrameState,
+    Pose,
+)
+
+log = logging.getLogger("dualnode.gfx.camera")
+
+# Margens seguras da arena em coordenadas NDC [-1, 1]^2 para não sobrepor o HUD
+# Topo >= 0.68 reservado ao placar/feed/debug; base <= -0.82 reservada ao status
+HUD_SAFE_NDC: tuple[float, float, float, float] = (-0.90, 0.90, -0.78, 0.64)
+
+DEFAULT_VFOV_DEG = 42.0
+OVERVIEW_PITCH_DEG = 48.0
+DEFAULT_ASPECT = 16.0 / 9.0
+
+MAX_SHAKE_TRAUMA = 1.0
+SHAKE_DECAY_RATE = 8.5
+MAX_SHAKE_OFFSET = 0.28
+MAX_SHAKE_ROLL_DEG = 1.5
+
+
+def _clamp(val: float, lo: float, hi: float) -> float:
+    return lo if val < lo else (hi if val > hi else val)
+
+
+def _exp_alpha(rate: float, dt: float) -> float:
+    if dt <= 0.0:
+        return 0.0
+    if rate <= 0.0:
+        return 1.0
+    return 1.0 - math.exp(-rate * dt)
+
+
+def _lerp(a: float, b: float, t: float) -> float:
+    return a + (b - a) * t
+
+
+def _lerp_vec3(
+    a: tuple[float, float, float],
+    b: tuple[float, float, float],
+    t: float,
+) -> tuple[float, float, float]:
+    return (
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    )
+
+
+def _normalize_bounds(
+    bounds: tuple[float, float, float, float, float] | None,
+) -> tuple[float, float, float, float, float]:
+    if not bounds or len(bounds) < 5:
+        return (-20.0, 20.0, -10.0, 10.0, 1.5)
+    min_x, max_x, min_y, max_y, wall_h = (float(v) for v in bounds[:5])
+    if max_x <= min_x:
+        min_x, max_x = -20.0, 20.0
+    if max_y <= min_y:
+        min_y, max_y = -10.0, 10.0
+    wall_h = max(0.1, wall_h)
+    return (min_x, max_x, min_y, max_y, wall_h)
+
+
+def heading_to_forward_xy(heading_deg: float) -> tuple[float, float]:
+    """Converte heading H do Panda3D (graus anti-horário, U=0 -> +Y) para vetor unitário XY."""
+    rad = math.radians(float(heading_deg))
+    return (-math.sin(rad), math.cos(rad))
+
+
+def effective_fov_deg(aspect_ratio: float, min_vfov_deg: float = DEFAULT_VFOV_DEG) -> tuple[float, float]:
+    """Calcula `(hfov_deg, vfov_deg)` mantendo FOV vertical consistente em widescreen."""
+    asp = max(0.25, float(aspect_ratio or DEFAULT_ASPECT))
+    if asp >= 1.0:
+        vfov = float(min_vfov_deg)
+        tan_v = math.tan(math.radians(vfov * 0.5))
+        hfov = math.degrees(2.0 * math.atan(asp * tan_v))
+        return (hfov, vfov)
+    hfov = float(min_vfov_deg)
+    tan_h = math.tan(math.radians(hfov * 0.5))
+    vfov = math.degrees(2.0 * math.atan(tan_h / asp))
+    return (hfov, vfov)
+
+
+def _camera_basis(
+    cam_pos: tuple[float, float, float],
+    look_target: tuple[float, float, float],
+) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
+    """Devolve base ortonormal `(right, cam_up, forward)` alinhada ao `lookAt` do Panda3D."""
+    fx = look_target[0] - cam_pos[0]
+    fy = look_target[1] - cam_pos[1]
+    fz = look_target[2] - cam_pos[2]
+    fnorm = math.sqrt(fx * fx + fy * fy + fz * fz)
+    if fnorm < 1e-8:
+        forward = (0.0, 1.0, 0.0)
+    else:
+        forward = (fx / fnorm, fy / fnorm, fz / fnorm)
+
+    # right = normalize(forward x world_up(0, 0, 1)) = (fy, -fx, 0)
+    rx, ry, rz = forward[1], -forward[0], 0.0
+    rnorm = math.sqrt(rx * rx + ry * ry)
+    if rnorm < 1e-8:
+        right = (1.0, 0.0, 0.0)
+    else:
+        right = (rx / rnorm, ry / rnorm, 0.0)
+
+    # cam_up = right x forward
+    ux = right[1] * forward[2] - right[2] * forward[1]
+    uy = right[2] * forward[0] - right[0] * forward[2]
+    uz = right[0] * forward[1] - right[1] * forward[0]
+    return (right, (ux, uy, uz), forward)
+
+
+def project_point_ndc(
+    point_xyz: tuple[float, float, float],
+    cam_pos: tuple[float, float, float],
+    look_target: tuple[float, float, float],
+    aspect_ratio: float,
+    vfov_deg: float = DEFAULT_VFOV_DEG,
+) -> tuple[float, float, float]:
+    """Projeta um ponto 3D para `(ndc_x, ndc_y, depth)` sem depender do Panda3D."""
+    hfov_deg, eff_vfov = effective_fov_deg(aspect_ratio, vfov_deg)
+    tan_hx = math.tan(math.radians(hfov_deg * 0.5))
+    tan_vy = math.tan(math.radians(eff_vfov * 0.5))
+
+    right, cam_up, forward = _camera_basis(cam_pos, look_target)
+    vx = point_xyz[0] - cam_pos[0]
+    vy = point_xyz[1] - cam_pos[1]
+    vz = point_xyz[2] - cam_pos[2]
+
+    px = vx * right[0] + vy * right[1] + vz * right[2]
+    py = vx * cam_up[0] + vy * cam_up[1] + vz * cam_up[2]
+    pz = vx * forward[0] + vy * forward[1] + vz * forward[2]
+
+    if pz <= 1e-6:
+        return (0.0, 0.0, pz)
+    return (px / (pz * tan_hx), py / (pz * tan_vy), pz)
+
+
+def compute_overview_framing(
+    bounds: tuple[float, float, float, float, float],
+    aspect_ratio: float,
+    vfov_deg: float = DEFAULT_VFOV_DEG,
+    pitch_deg: float = OVERVIEW_PITCH_DEG,
+    margins: tuple[float, float, float, float] = HUD_SAFE_NDC,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Calcula `(cam_pos, look_target)` enquadrando os 8 cantos da arena no retângulo seguro."""
+    min_x, max_x, min_y, max_y, wall_h = _normalize_bounds(bounds)
+    rx_min, rx_max, ry_min, ry_max = margins
+    rx_abs = min(abs(rx_min), abs(rx_max))
+    ry_pos = max(0.1, float(ry_max))
+    ry_neg = max(0.1, float(-ry_min))
+    ry_mid = 0.5 * (ry_min + ry_max)
+
+    hfov_deg, eff_vfov = effective_fov_deg(aspect_ratio, vfov_deg)
+    tan_hx = math.tan(math.radians(hfov_deg * 0.5))
+    tan_vy = math.tan(math.radians(eff_vfov * 0.5))
+
+    pitch = math.radians(_clamp(pitch_deg, 15.0, 85.0))
+    sin_p = math.sin(pitch)
+    cos_p = math.cos(pitch)
+
+    cx = 0.5 * (min_x + max_x)
+    cy = 0.5 * (min_y + max_y)
+    cz = wall_h * 0.25
+
+    corners = [
+        (x, y, z)
+        for x in (min_x, max_x)
+        for y in (min_y, max_y)
+        for z in (0.0, wall_h)
+    ]
+
+    shift = -ry_mid * max(max_x - min_x, max_y - min_y) * 0.5 * tan_vy
+    dist = 20.0
+    for _ in range(6):
+        tx = cx
+        ty = cy + shift * sin_p
+        tz = cz + shift * cos_p
+        req = 2.0
+        for qx, qy, qz in corners:
+            dx = qx - tx
+            dy = (qy - ty) * sin_p + (qz - tz) * cos_p
+            dz0 = (qy - ty) * cos_p - (qz - tz) * sin_p
+            req = max(
+                req,
+                (dx / (rx_abs * tan_hx)) - dz0,
+                (-dx / (rx_abs * tan_hx)) - dz0,
+                (dy / (ry_pos * tan_vy)) - dz0,
+                (-dy / (ry_neg * tan_vy)) - dz0,
+                1.5 - dz0,
+            )
+        dist = req
+        cam_y = ty - dist * cos_p
+        cam_z = tz + dist * sin_p
+        ys = []
+        for qx, qy, qz in corners:
+            vy = (qy - cam_y) * sin_p + (qz - cam_z) * cos_p
+            vz = (qy - cam_y) * cos_p - (qz - cam_z) * sin_p
+            ys.append(vy / (max(vz, 1e-4) * tan_vy))
+        actual_mid = 0.5 * (min(ys) + max(ys))
+        shift += (actual_mid - ry_mid) * dist * tan_vy
+
+    tx = cx
+    ty = cy + shift * sin_p
+    tz = cz + shift * cos_p
+    req = 2.0
+    for qx, qy, qz in corners:
+        dx = qx - tx
+        dy = (qy - ty) * sin_p + (qz - tz) * cos_p
+        dz0 = (qy - ty) * cos_p - (qz - tz) * sin_p
+        req = max(
+            req,
+            (dx / (rx_abs * tan_hx)) - dz0,
+            (-dx / (rx_abs * tan_hx)) - dz0,
+            (dy / (ry_pos * tan_vy)) - dz0,
+            (-dy / (ry_neg * tan_vy)) - dz0,
+            1.5 - dz0,
+        )
+    dist = req
+    cam_pos = (tx, ty - dist * cos_p, tz + dist * sin_p)
+    return (cam_pos, (tx, ty, tz))
+
+
+def compute_parallax_offset(
+    focus_world_xy: tuple[float, float] | None,
+    bounds: tuple[float, float, float, float, float],
+    max_shift_x: float = 0.85,
+    max_shift_y: float = 0.45,
+) -> tuple[float, float]:
+    """Calcula deslocamento suave e limitado para o parallax no modo OVERVIEW."""
+    if focus_world_xy is None:
+        return (0.0, 0.0)
+    min_x, max_x, min_y, max_y, _ = _normalize_bounds(bounds)
+    half_w = max(0.5 * (max_x - min_x), 1.0)
+    half_h = max(0.5 * (max_y - min_y), 1.0)
+    cx = 0.5 * (min_x + max_x)
+    cy = 0.5 * (min_y + max_y)
+
+    nx = _clamp((focus_world_xy[0] - cx) / half_w, -1.0, 1.0)
+    ny = _clamp((focus_world_xy[1] - cy) / half_h, -1.0, 1.0)
+
+    # Limita a <= 3.5% da meia-largura/altura para manter folga segura dentro do HUD
+    lim_x = min(max_shift_x, half_w * 0.035)
+    lim_y = min(max_shift_y, half_h * 0.035)
+    return (nx * lim_x, ny * lim_y)
+
+
+def compute_chase_pose(
+    bike_world_xy: tuple[float, float],
+    heading_deg: float,
+    bounds: tuple[float, float, float, float, float],
+    back_dist: float = 7.2,
+    height: float = 3.8,
+    look_ahead: float = 3.8,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Calcula `(cam_pos, look_target)` atrás da moto com look-ahead à frente."""
+    _, _, _, _, wall_h = _normalize_bounds(bounds)
+    fx, fy = heading_to_forward_xy(heading_deg)
+    bx, by = float(bike_world_xy[0]), float(bike_world_xy[1])
+
+    cam_z = max(float(height), wall_h + 1.8)
+    cam_pos = (bx - fx * back_dist, by - fy * back_dist, cam_z)
+    look_target = (bx + fx * look_ahead, by + fy * look_ahead, 0.55)
+    return (cam_pos, look_target)
+
+
+def compute_cinematic_pose(
+    bounds: tuple[float, float, float, float, float],
+    aspect_ratio: float,
+    progress: float,
+    vfov_deg: float = DEFAULT_VFOV_DEG,
+    pitch_deg: float = OVERVIEW_PITCH_DEG,
+    margins: tuple[float, float, float, float] = HUD_SAFE_NDC,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Voo de entrada suave durante a contagem regressiva, terminando exatamente no OVERVIEW."""
+    p = _clamp(progress, 0.0, 1.0)
+    smooth = p * p * (3.0 - 2.0 * p)
+
+    ov_pos, ov_tgt = compute_overview_framing(
+        bounds, aspect_ratio, vfov_deg=vfov_deg, pitch_deg=pitch_deg, margins=margins
+    )
+    min_x, max_x, min_y, max_y, wall_h = _normalize_bounds(bounds)
+    cx = 0.5 * (min_x + max_x)
+    cy = 0.5 * (min_y + max_y)
+    span = max(max_x - min_x, max_y - min_y)
+
+    # Começa em um ângulo diagonal baixo varrendo a arena e sobe até o OVERVIEW
+    dx = ov_pos[0] - ov_tgt[0]
+    dy = ov_pos[1] - ov_tgt[1]
+    dz = ov_pos[2] - ov_tgt[2]
+    horiz_r = math.hypot(dx, dy)
+
+    ang_offset = math.radians(-38.0 * (1.0 - smooth))
+    base_ang = math.atan2(dy, dx)
+    ang = base_ang + ang_offset
+    r = horiz_r * (0.68 + 0.32 * smooth)
+    z = max(wall_h + 3.5, dz * (0.48 + 0.52 * smooth) + span * 0.04 * (1.0 - smooth))
+
+    start_tgt = (cx, cy, 0.4)
+    tgt = _lerp_vec3(start_tgt, ov_tgt, smooth)
+    pos = (tgt[0] + r * math.cos(ang), tgt[1] + r * math.sin(ang), tgt[2] + z)
+    return (pos, tgt)
+
+
+def compute_spectate_winner_pose(
+    winner_world_xy: tuple[float, float],
+    angle_rad: float,
+    bounds: tuple[float, float, float, float, float],
+    radius: float = 7.4,
+    height: float = 4.2,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Órbita próxima em volta do vencedor no fim da partida, deixando a moto abaixo do cartão final."""
+    _, _, _, _, wall_h = _normalize_bounds(bounds)
+    wx, wy = float(winner_world_xy[0]), float(winner_world_xy[1])
+    cam_z = max(height, wall_h + 2.2)
+    cam_pos = (
+        wx + math.cos(angle_rad) * radius,
+        wy + math.sin(angle_rad) * radius,
+        cam_z,
+    )
+    return (cam_pos, (wx, wy, 1.25))
+
+
+def compute_shake_offset(
+    trauma: float,
+    clock_s: float,
+) -> tuple[tuple[float, float, float], float]:
+    """Calcula deslocamento `(dx, dy, dz)` e roll em graus com limite anti-enjoo."""
+    tr = _clamp(trauma, 0.0, MAX_SHAKE_TRAUMA)
+    if tr <= 1e-4:
+        return ((0.0, 0.0, 0.0), 0.0)
+    intensity = tr * tr
+    dx = math.sin(clock_s * 47.0) * MAX_SHAKE_OFFSET * intensity
+    dy = math.cos(clock_s * 53.0) * MAX_SHAKE_OFFSET * 0.75 * intensity
+    dz = math.sin(clock_s * 61.0) * MAX_SHAKE_OFFSET * 0.5 * intensity
+    roll = math.sin(clock_s * 41.0) * MAX_SHAKE_ROLL_DEG * intensity
+    return ((dx, dy, dz), roll)
+
+
+class CameraRig:
+    """Gerencia modos de câmera (`OVERVIEW`, `CHASE`, `CINEMATIC`, `SPECTATE`) e camera shake."""
+
+    def __init__(self, base, scene) -> None:
+        self.base = base
+        self.scene = scene
+        self.mode = "OVERVIEW"
+
+        self._manual_mode = False
+        self._was_alive: bool | None = None
+        self._spectate_pid: int | None = None
+        self._countdown_total_s = 3.0
+        self._clock_s = 0.0
+        self._shake_trauma = 0.0
+        self._last_aspect: float | None = None
+
+        self._cam_pos: tuple[float, float, float] | None = None
+        self._look_target: tuple[float, float, float] | None = None
+        self._smooth_heading: float | None = None
+        self._last_frame: FrameState | None = None
+
+        self._sync_lens(self._get_aspect_ratio())
+        self._snap_to_overview()
+
+    def set_scene(self, scene) -> None:
+        """Atualiza a referência de `ArenaScene` (ex.: após um `RESET` recriar a arena)."""
+        self.scene = scene
+        self._manual_mode = False
+        self._was_alive = None
+        self._spectate_pid = None
+        self._countdown_total_s = 3.0
+        self._shake_trauma = 0.0
+        self._smooth_heading = None
+        if self.mode in ("CHASE", "SPECTATE"):
+            self.mode = "OVERVIEW"
+        self._snap_to_overview()
+
+    def set_mode(self, mode: str) -> None:
+        """Alterna o modo ativo (`OVERVIEW`, `CHASE`, `CINEMATIC`, `SPECTATE`)."""
+        norm = str(mode or "OVERVIEW").strip().upper()
+        if norm not in CAMERA_MODES:
+            log.warning("Modo de câmera desconhecido '%s'; mantendo '%s'", mode, self.mode)
+            return
+        self.mode = norm
+        self._manual_mode = True
+        if norm == "SPECTATE" and self._spectate_pid is None and self._last_frame is not None:
+            self.next_spectate_target(self._last_frame)
+
+    def cycle_mode(self) -> str:
+        """Alterna entre `OVERVIEW` e `CHASE` (acionado pela tecla `C`)."""
+        if self.mode == "CHASE":
+            self.set_mode("OVERVIEW")
+        else:
+            # Se jogador morto tentar CHASE sem alvo vivo próprio, volta ao OVERVIEW
+            frame = self._last_frame
+            if frame is not None and frame.my_pid is not None:
+                bike = frame.bikes.get(frame.my_pid)
+                if bike is not None and not bike.alive:
+                    if self.mode == "OVERVIEW":
+                        self.set_mode("SPECTATE")
+                    else:
+                        self.set_mode("OVERVIEW")
+                    return self.mode
+            self.set_mode("CHASE")
+        return self.mode
+
+    def next_spectate_target(self, frame: FrameState | None = None) -> int | None:
+        """Seleciona a próxima moto viva no modo `SPECTATE` (acionado por `TAB`)."""
+        ref = frame or self._last_frame
+        if ref is None or not ref.bikes:
+            self._spectate_pid = None
+            return None
+        vivos = sorted(pid for pid, b in ref.bikes.items() if b.alive)
+        if not vivos:
+            self._spectate_pid = None
+            return None
+        if self._spectate_pid in vivos:
+            idx = (vivos.index(self._spectate_pid) + 1) % len(vivos)
+            self._spectate_pid = vivos[idx]
+        else:
+            self._spectate_pid = vivos[0]
+        self._smooth_heading = None
+        return self._spectate_pid
+
+    def shake(self, strength: float = 1.0) -> None:
+        """Aplica impulso temporário de tremor na câmera (limitado para evitar enjoo)."""
+        val = max(0.0, float(strength))
+        self._shake_trauma = min(MAX_SHAKE_TRAUMA, self._shake_trauma + val * 0.65)
+
+    def _get_aspect_ratio(self) -> float:
+        try:
+            if hasattr(self.base, "getAspectRatio"):
+                asp = float(self.base.getAspectRatio())
+                if asp > 0.1:
+                    return asp
+        except Exception:
+            pass
+        try:
+            win = getattr(self.base, "win", None)
+            if win is not None and hasattr(win, "getXSize") and hasattr(win, "getYSize"):
+                h = win.getYSize()
+                if h > 0:
+                    return float(win.getXSize()) / float(h)
+        except Exception:
+            pass
+        return DEFAULT_ASPECT
+
+    def _sync_lens(self, aspect: float) -> None:
+        cam_lens = getattr(self.base, "camLens", None)
+        if cam_lens is None:
+            self._last_aspect = aspect
+            return
+        if self._last_aspect is not None and abs(aspect - self._last_aspect) < 1e-4:
+            return
+        self._last_aspect = aspect
+        try:
+            if hasattr(cam_lens, "setAspectRatio"):
+                cam_lens.setAspectRatio(aspect)
+            if hasattr(cam_lens, "setMinFov"):
+                cam_lens.setMinFov(DEFAULT_VFOV_DEG)
+            elif hasattr(cam_lens, "setFov"):
+                hfov, vfov = effective_fov_deg(aspect, DEFAULT_VFOV_DEG)
+                cam_lens.setFov(hfov, vfov)
+        except Exception:
+            pass
+
+    def _get_bounds(self) -> tuple[float, float, float, float, float]:
+        if self.scene is not None and hasattr(self.scene, "bounds"):
+            return _normalize_bounds(self.scene.bounds())
+        return (-20.0, 20.0, -10.0, 10.0, 1.5)
+
+    def _grid_to_world(self, gx: float, gy: float) -> tuple[float, float]:
+        if self.scene is not None and hasattr(self.scene, "grid_to_world"):
+            return self.scene.grid_to_world(gx, gy)
+        return (float(gx), -float(gy))
+
+    def _snap_to_overview(self) -> None:
+        bounds = self._get_bounds()
+        aspect = self._get_aspect_ratio()
+        pos, tgt = compute_overview_framing(bounds, aspect)
+        self._cam_pos = pos
+        self._look_target = tgt
+        self._apply_camera_transform(pos, tgt, 0.0)
+
+    def _apply_camera_transform(
+        self,
+        cam_pos: tuple[float, float, float],
+        look_target: tuple[float, float, float],
+        roll_deg: float,
+    ) -> None:
+        cam = getattr(self.base, "camera", None)
+        if cam is None:
+            return
+        cam.setPos(cam_pos[0], cam_pos[1], cam_pos[2])
+        cam.lookAt(look_target[0], look_target[1], look_target[2])
+        if hasattr(cam, "setR"):
+            cam.setR(roll_deg)
+
+    def _resolve_pose(
+        self,
+        pid: int | None,
+        frame: FrameState,
+        poses: dict[int, Pose],
+    ) -> tuple[tuple[float, float], float, bool] | None:
+        if pid is None:
+            return None
+        pose = poses.get(pid) if poses else None
+        if pose is not None:
+            return (self._grid_to_world(pose.x, pose.y), float(pose.heading_deg), bool(pose.alive))
+        bike = frame.bikes.get(pid)
+        if bike is None:
+            return None
+        px, py = bike.prev_cell
+        cx, cy = bike.cell
+        a = _clamp(frame.alpha, 0.0, 1.0)
+        gx = px + (cx - px) * a
+        gy = py + (cy - py) * a
+        heading = float(DIR_HEADING.get(bike.dir, 0))
+        return (self._grid_to_world(gx, gy), heading, bool(bike.alive))
+
+    def _pick_alive_pid(self, frame: FrameState, preferred: int | None = None) -> int | None:
+        if preferred is not None and preferred in frame.bikes and frame.bikes[preferred].alive:
+            return preferred
+        for pid in sorted(frame.bikes):
+            if frame.bikes[pid].alive:
+                return pid
+        return None
+
+    def _update_mode_transitions(self, frame: FrameState) -> None:
+        for ev in frame.events:
+            if ev.kind == EVENT_RESET:
+                self._manual_mode = False
+                self._was_alive = None
+                self._spectate_pid = None
+                self._smooth_heading = None
+                self._countdown_total_s = max(3.0, float(frame.countdown_s or 0.0))
+
+        if frame.phase == PHASE_COUNTDOWN:
+            self._countdown_total_s = max(self._countdown_total_s, float(frame.countdown_s or 0.0), 0.5)
+            if not self._manual_mode and self.mode == "OVERVIEW" and frame.countdown_s > 0.05:
+                self.mode = "CINEMATIC"
+        elif frame.phase == PHASE_PLAYING and self.mode == "CINEMATIC":
+            self.mode = "OVERVIEW"
+
+        if frame.my_pid is not None and frame.my_pid in frame.bikes:
+            my_alive = bool(frame.bikes[frame.my_pid].alive)
+            if (
+                (self._was_alive is True or self.mode == "CHASE")
+                and not my_alive
+                and frame.phase == PHASE_PLAYING
+                and self._pick_alive_pid(frame) is not None
+            ):
+                self.mode = "SPECTATE"
+                self._spectate_pid = self._pick_alive_pid(frame)
+                self._smooth_heading = None
+            self._was_alive = my_alive
+
+        if self.mode == "SPECTATE":
+            self._spectate_pid = self._pick_alive_pid(frame, preferred=self._spectate_pid)
+
+    def _smooth_angle_deg(self, cur: float | None, target: float, rate: float, dt: float) -> float:
+        if cur is None:
+            return target
+        diff = ((target - cur + 180.0) % 360.0) - 180.0
+        return (cur + diff * _exp_alpha(rate, dt)) % 360.0
+
+    def update(self, dt: float, frame: FrameState, poses: dict[int, Pose]) -> None:
+        """Atualiza posição e orientação da câmera suavemente no frame."""
+        step_dt = max(0.0, min(float(dt), 0.1))
+        self._clock_s += step_dt
+        self._last_frame = frame
+
+        aspect = self._get_aspect_ratio()
+        self._sync_lens(aspect)
+        bounds = self._get_bounds()
+
+        self._update_mode_transitions(frame)
+
+        desired_pos: tuple[float, float, float]
+        desired_tgt: tuple[float, float, float]
+        pos_rate = 8.0
+        tgt_rate = 10.0
+
+        if self.mode == "CINEMATIC":
+            if frame.phase == PHASE_COUNTDOWN:
+                progress = 1.0 - _clamp(
+                    float(frame.countdown_s) / max(self._countdown_total_s, 0.1), 0.0, 1.0
+                )
+            else:
+                progress = 1.0
+            desired_pos, desired_tgt = compute_cinematic_pose(bounds, aspect, progress)
+            pos_rate = 12.0
+            tgt_rate = 12.0
+
+        elif self.mode in ("CHASE", "SPECTATE"):
+            if frame.phase == PHASE_ENDED:
+                winner = frame.result.get("winner") if isinstance(frame.result, dict) else None
+                w_info = self._resolve_pose(winner, frame, poses)
+                if w_info is not None:
+                    desired_pos, desired_tgt = compute_spectate_winner_pose(
+                        w_info[0], self._clock_s * 0.45, bounds
+                    )
+                else:
+                    desired_pos, desired_tgt = compute_overview_framing(bounds, aspect)
+                pos_rate = 4.5
+                tgt_rate = 6.0
+            else:
+                target_pid = (
+                    frame.my_pid
+                    if self.mode == "CHASE"
+                    else self._pick_alive_pid(frame, preferred=self._spectate_pid)
+                )
+                # Se estava em CHASE e morreu ou ficou sem alvo vivo, faz fallback para OVERVIEW
+                info = self._resolve_pose(target_pid, frame, poses)
+                if info is not None and (info[2] or self.mode == "CHASE"):
+                    world_xy, heading_deg, _ = info
+                    self._smooth_heading = self._smooth_angle_deg(
+                        self._smooth_heading, heading_deg, rate=9.0, dt=step_dt
+                    )
+                    desired_pos, desired_tgt = compute_chase_pose(
+                        world_xy, self._smooth_heading, bounds
+                    )
+                    pos_rate = 10.0
+                    tgt_rate = 12.0
+                else:
+                    desired_pos, desired_tgt = compute_overview_framing(bounds, aspect)
+
+        else:
+            # OVERVIEW (padrão)
+            base_pos, base_tgt = compute_overview_framing(bounds, aspect)
+            focus_pid = frame.my_pid if frame.my_pid in frame.bikes else self._pick_alive_pid(frame)
+            focus_info = self._resolve_pose(focus_pid, frame, poses)
+            focus_xy = focus_info[0] if focus_info is not None else None
+            px_off, py_off = compute_parallax_offset(focus_xy, bounds)
+            desired_pos = (base_pos[0] + px_off, base_pos[1] + py_off, base_pos[2])
+            desired_tgt = (base_tgt[0] + px_off * 0.65, base_tgt[1] + py_off * 0.65, base_tgt[2])
+            pos_rate = 6.5
+            tgt_rate = 7.5
+
+        if self._cam_pos is None or self._look_target is None:
+            self._cam_pos = desired_pos
+            self._look_target = desired_tgt
+        else:
+            ap = _exp_alpha(pos_rate, step_dt) if step_dt > 0.0 else 1.0
+            at = _exp_alpha(tgt_rate, step_dt) if step_dt > 0.0 else 1.0
+            self._cam_pos = _lerp_vec3(self._cam_pos, desired_pos, ap)
+            self._look_target = _lerp_vec3(self._look_target, desired_tgt, at)
+
+        shake_xyz, shake_roll = compute_shake_offset(self._shake_trauma, self._clock_s)
+        if step_dt > 0.0 and self._shake_trauma > 0.0:
+            self._shake_trauma *= math.exp(-SHAKE_DECAY_RATE * step_dt)
+            if self._shake_trauma < 1e-4:
+                self._shake_trauma = 0.0
+
+        final_pos = (
+            self._cam_pos[0] + shake_xyz[0],
+            self._cam_pos[1] + shake_xyz[1],
+            self._cam_pos[2] + shake_xyz[2],
+        )
+        final_tgt = (
+            self._look_target[0] + shake_xyz[0] * 0.4,
+            self._look_target[1] + shake_xyz[1] * 0.4,
+            self._look_target[2] + shake_xyz[2] * 0.4,
+        )
+        self._apply_camera_transform(final_pos, final_tgt, shake_roll)
+
+    def destroy(self) -> None:
+        """Libera referências internas da câmera."""
+        self._last_frame = None
+        self.scene = None
+
+
+__all__ = [
+    "CameraRig",
+    "DEFAULT_ASPECT",
+    "DEFAULT_VFOV_DEG",
+    "HUD_SAFE_NDC",
+    "MAX_SHAKE_OFFSET",
+    "MAX_SHAKE_ROLL_DEG",
+    "MAX_SHAKE_TRAUMA",
+    "OVERVIEW_PITCH_DEG",
+    "compute_chase_pose",
+    "compute_cinematic_pose",
+    "compute_overview_framing",
+    "compute_parallax_offset",
+    "compute_shake_offset",
+    "compute_spectate_winner_pose",
+    "effective_fov_deg",
+    "heading_to_forward_xy",
+    "project_point_ndc",
+]

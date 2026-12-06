@@ -1,0 +1,252 @@
+"""Mapeamento puro de teclado e filtro anti-repetição/flood para a UI 3D (Agente 5).
+
+Este módulo é puro (não importa Panda3D) para permitir testes completos em
+CPU sem servidor gráfico. Converte eventos do Panda3D em comandos de direção
+do DualNode (`U`/`D`/`L`/`R`), saída (`QUIT`), confirmação na tela final (`ANY`)
+e ações locais de interface (`TOGGLE_CAMERA`, `SPECTATE_NEXT`, `TOGGLE_DEBUG`,
+`TOGGLE_MUTE`).
+"""
+
+from collections import deque
+import time
+
+from peer.gfx.palette import OPPOSITE_DIR
+
+# Teclas de movimentação absoluta no modo OVERVIEW
+_KEY_DIRS: dict[str, str] = {
+    "arrow_up": "U",
+    "w": "U",
+    "arrow_down": "D",
+    "s": "D",
+    "arrow_left": "L",
+    "a": "L",
+    "arrow_right": "R",
+    "d": "R",
+}
+
+# Conversão de giro relativo (usada no modo de câmera CHASE)
+_TURN_LEFT: dict[str, str] = {
+    "U": "L",
+    "L": "D",
+    "D": "R",
+    "R": "U",
+}
+_TURN_RIGHT: dict[str, str] = {
+    "U": "R",
+    "R": "D",
+    "D": "L",
+    "L": "U",
+}
+
+# Teclas de saída da partida
+_QUIT_KEYS = frozenset({"q", "escape"})
+
+# Ações locais tratadas dentro do processo do renderizador (não vão para a rede)
+UI_ACTION_KEYS: dict[str, str] = {
+    "c": "TOGGLE_CAMERA",
+    "tab": "SPECTATE_NEXT",
+    "f3": "TOGGLE_DEBUG",
+    "m": "TOGGLE_MUTE",
+}
+
+# Teclas modificadoras/sistema que nunca devem gerar direção ou ANY acidental
+_IGNORED_MODIFIER_KEYS = frozenset({
+    "shift",
+    "lshift",
+    "rshift",
+    "control",
+    "lcontrol",
+    "rcontrol",
+    "alt",
+    "lalt",
+    "ralt",
+    "meta",
+    "lmeta",
+    "rmeta",
+    "caps_lock",
+    "num_lock",
+    "scroll_lock",
+    "print_screen",
+    "pause",
+    "sys_req",
+    "window-event",
+})
+
+
+def _normalize_event(event_name: str | None) -> tuple[str, str]:
+    """Normaliza nome de evento Panda3D para `(tecla_base, tipo)`.
+
+    `tipo` é um de `'down'`, `'up'`, `'repeat'` ou `'ignore'`.
+    """
+    if not event_name:
+        return "", "ignore"
+    nome = str(event_name).strip().lower()
+    if not nome:
+        return "", "ignore"
+    if nome.startswith("mouse") or nome.startswith("wheel_"):
+        return nome, "ignore"
+    if nome.endswith("-repeat"):
+        return nome[:-7], "repeat"
+    if nome.endswith("-up"):
+        return nome[:-3], "up"
+    return nome, "down"
+
+
+def map_ui_action(event_name: str | None) -> str | None:
+    """Mapeia atalhos locais do renderizador (`C`, `TAB`, `F3`, `M`).
+
+    Retorna `'TOGGLE_CAMERA' | 'SPECTATE_NEXT' | 'TOGGLE_DEBUG' | 'TOGGLE_MUTE' | None`.
+    Ignora eventos de soltura (`*-up`) e repetição automática (`*-repeat`).
+    """
+    base, kind = _normalize_event(event_name)
+    if kind != "down":
+        return None
+    return UI_ACTION_KEYS.get(base)
+
+
+def map_key(
+    event_name: str,
+    my_dir: str | None = None,
+    camera_mode: str = "OVERVIEW",
+) -> str | None:
+    """Converte um evento de tecla do Panda3D em `'U'|'D'|'L'|'R'|'QUIT'|'ANY'|None`.
+
+    Regras principais:
+    - Ignora soltura (`*-up`), repetição automática (`*-repeat`), cliques/roda do
+      mouse, modificadores puros (Shift/Ctrl/Alt) e atalhos locais da UI (`C`,
+      `TAB`, `F3`, `M` — tratados por `map_ui_action`, evitando `ANY` indevido).
+    - `Q` e `Esc` devolvem `'QUIT'`.
+    - No modo `CHASE`, com `my_dir` conhecido, esquerda/direita (`A`/`D` ou setas)
+      viram giros relativos de 90 graus em relação à moto; cima (`W`/seta cima)
+      mantém `my_dir` e baixo (`S`/seta baixo) é ignorado (`None`) por ser
+      inversão de 180 graus.
+    - Em qualquer modo, se `my_dir` for conhecido, nunca solicita inversão de
+      180 graus (devolve `None`).
+    - Qualquer outra tecla comum devolve `'ANY'` (usado por `wait_key()`).
+    """
+    base, kind = _normalize_event(event_name)
+    if kind != "down" or not base:
+        return None
+    if base in _IGNORED_MODIFIER_KEYS or base in UI_ACTION_KEYS:
+        return None
+    if base in _QUIT_KEYS:
+        return "QUIT"
+
+    raw_dir = _KEY_DIRS.get(base)
+    if raw_dir is not None:
+        cam = str(camera_mode or "OVERVIEW").strip().upper()
+        cur_dir = my_dir.strip().upper() if isinstance(my_dir, str) else None
+        if cur_dir not in OPPOSITE_DIR:
+            cur_dir = None
+
+        if cam == "CHASE" and cur_dir is not None:
+            if raw_dir == "L":
+                return _TURN_LEFT[cur_dir]
+            if raw_dir == "R":
+                return _TURN_RIGHT[cur_dir]
+            if raw_dir == "U":
+                return cur_dir
+            # raw_dir == "D" em CHASE equivale a dar ré (180 graus) -> inválido
+            return None
+
+        if cur_dir is not None and raw_dir == OPPOSITE_DIR[cur_dir]:
+            return None
+        return raw_dir
+
+    return "ANY"
+
+
+class InputFilter:
+    """Filtro anti-repetição e anti-flood para eventos de teclado no renderizador.
+
+    Garante que:
+    1. Eventos `*-repeat` sejam sempre descartados.
+    2. Uma tecla mantida pressionada não dispare novamente antes de `on_button_up`
+       (ou evento `*-up`).
+    3. Oscilações ou rajadas artificiais não excedam o limite de taxa configurado.
+    """
+
+    def __init__(
+        self,
+        same_key_cooldown_s: float = 0.04,
+        window_s: float = 0.25,
+        max_events: int = 10,
+        track_held: bool = True,
+    ) -> None:
+        self.same_key_cooldown_s = max(0.0, float(same_key_cooldown_s))
+        self.window_s = max(0.01, float(window_s))
+        self.max_events = max(1, int(max_events))
+        self.track_held = bool(track_held)
+        self._held: set[str] = set()
+        self._last_key_time: dict[str, float] = {}
+        self._recent_timestamps: deque[float] = deque()
+
+    def reset(self) -> None:
+        """Limpa todo o estado de teclas pressionadas e histórico recente."""
+        self._held.clear()
+        self._last_key_time.clear()
+        self._recent_timestamps.clear()
+
+    def on_button_up(self, event_name: str | None) -> None:
+        """Registra a soltura de uma tecla (aceita `'w'` ou `'w-up'`)."""
+        base, kind = _normalize_event(event_name)
+        if base and kind in ("down", "up"):
+            self._held.discard(base)
+
+    def is_held(self, event_name: str | None) -> bool:
+        """Indica se a tecla base está atualmente marcada como pressionada."""
+        base, _ = _normalize_event(event_name)
+        return base in self._held
+
+    def accept_event(self, event_name: str | None, now: float | None = None) -> bool:
+        """Valida se o evento deve ser aceito ou filtrado como repetição/flood."""
+        base, kind = _normalize_event(event_name)
+        if kind == "up":
+            if base:
+                self._held.discard(base)
+            return False
+        if kind != "down" or not base or base in _IGNORED_MODIFIER_KEYS:
+            return False
+        if self.track_held and base in self._held:
+            return False
+
+        agora = time.monotonic() if now is None else float(now)
+        ultimo = self._last_key_time.get(base)
+        if ultimo is not None and (agora - ultimo) < self.same_key_cooldown_s:
+            return False
+
+        limite = agora - self.window_s
+        while self._recent_timestamps and self._recent_timestamps[0] < limite:
+            self._recent_timestamps.popleft()
+        if len(self._recent_timestamps) >= self.max_events:
+            return False
+
+        if self.track_held:
+            self._held.add(base)
+        self._last_key_time[base] = agora
+        self._recent_timestamps.append(agora)
+        return True
+
+    def process_event(
+        self,
+        event_name: str | None,
+        my_dir: str | None = None,
+        camera_mode: str = "OVERVIEW",
+        now: float | None = None,
+    ) -> tuple[str | None, str | None]:
+        """Processa um evento retornando `(comando_jogo, acao_ui)` já filtrados."""
+        if not self.accept_event(event_name, now=now):
+            return (None, None)
+        ui_action = map_ui_action(event_name)
+        if ui_action is not None:
+            return (None, ui_action)
+        cmd = map_key(event_name, my_dir=my_dir, camera_mode=camera_mode)
+        return (cmd, None)
+
+
+__all__ = [
+    "InputFilter",
+    "UI_ACTION_KEYS",
+    "map_key",
+    "map_ui_action",
+]
