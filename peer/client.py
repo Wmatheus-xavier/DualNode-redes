@@ -267,10 +267,9 @@ def proximo_instante(proximo, agora, tick_s):
 # ===================================================================
 
 def _criar_tela():
-    """Cria a TerminalUI (curses). Import tardio: so quem joga precisa de
-    curses, e os testes podem trocar esta funcao por uma tela falsa."""
-    from peer.ui import TerminalUI
-    return TerminalUI()
+    """Cria a interface do jogo (3D com fallback automatico para TerminalUI)."""
+    from peer.gfx import criar_ui
+    return criar_ui()
 
 
 # ===================================================================
@@ -1218,6 +1217,8 @@ class Client:
         from peer.ui import GameView
         nomes = {pid: jogador["name"] for pid, jogador in self.players.items()}
         self.view = GameView(self.meu_pid, nomes)
+        self.view.countdown_ms = self.countdown_ms
+        self.view.t_welcome = self.t_welcome
         self.view.load_welcome(self.state)
         return self.view
 
