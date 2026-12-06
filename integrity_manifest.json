@@ -1,14 +1,14 @@
 {
   "algorithm": "sha256",
-  "bundle_hash": "2dab9e0a8343fdbb63022f694c72fbc117b649b91604bc4bc0f03e7b15b6d7cf",
+  "bundle_hash": "3ba060c86fb5410a4c3f37466caa2d2e1395c2117551a363c6b9cd6c5ff9382e",
   "files": {
     "common/anticheat.py": "9032992c0dd85fc6d4a964796021c0b2eb1678a7f9b2044ecbf63b983a7ff07d",
     "common/config.py": "225c808aacbb0ff381fb84257cd864172721f2ebb83a977e21c51371a3058cda",
     "common/game_logic.py": "7931dbd6f219ba152b8f734b4e1d5aaad897b28db9aeaeae2bad6477a619012e",
     "common/integrity.py": "c6fea60bf0f23118d1df9edf9d7a281e031f36bbca19bf694eac6ad8183bbe62",
     "common/protocol.py": "ea92b70ea72e312cf0a5365d6b5637c10db7906e27dc45d9a0dcb4343af643a2",
-    "main.py": "30fc1770adc604a9808de6e9f73b8fa529b87a93f36f2abcc0e68129bc6a9268",
-    "peer/client.py": "6c74e3af45223b724dd488908f0936f048e3f7186e34a3cb54f8fbaf83fdbecc",
+    "main.py": "df10bc67eec33e24a17e4b0b309f24a5732a14380c3476b6ad359ac536ca63f5",
+    "peer/client.py": "8aa077703d62ee95d561245eaf098ccc759f163f74277cc4daaae277facbf32f",
     "peer/election.py": "6376fcf10f478a30392ee9aa49305bb4ebaac2d9723d19450acdacd1366ca434",
     "peer/host.py": "6712b25a4270ba38588e6d7a827aa1ca312056a55629b511a52e56c8d613d859",
     "peer/lobby_client.py": "a945943a202074690f03b7b14fb59d117e0a20eb5f436e3d855d4780d549a84e"
