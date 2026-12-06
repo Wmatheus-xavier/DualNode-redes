@@ -1,0 +1,299 @@
+"""Testes unitários dos rastros de luz (puros para RibbonBuilder e offscreen isolado para TrailManager)."""
+
+import math
+import multiprocessing
+import subprocess
+import sys
+import time
+import unittest
+
+from peer.gfx.palette import TAIL_OFFSET
+from peer.gfx.scene import ArenaScene, grid_to_world
+from peer.gfx.state import PHASE_PLAYING, BikeState, FrameState, Pose
+from peer.gfx.trails import (
+    INDICES_PER_SEGMENT,
+    TRAIL_HEIGHT,
+    TRAIL_Z_BASE,
+    VERTS_PER_POINT,
+    RibbonBuilder,
+    TrailManager,
+    emission_point_grid,
+    reconstruct_cell_chains,
+)
+
+
+class _DummyScene:
+    def __init__(self, width: int = 40, height: int = 20) -> None:
+        self.width = width
+        self.height = height
+
+    def grid_to_world(self, gx: float, gy: float) -> tuple[float, float]:
+        return grid_to_world(gx, gy, self.width, self.height)
+
+
+def _worker_trail_offscreen(q) -> None:
+    """Executa validação real do TrailManager em ShowBase offscreen em processo isolado."""
+    import builtins
+    from direct.showbase.ShowBase import ShowBase
+    from panda3d.core import loadPrcFileData
+
+    loadPrcFileData(
+        "test-trails-off",
+        "window-type offscreen\naudio-library-name null\nnotify-level fatal\nload-display p3headlessgl",
+    )
+    try:
+        base = ShowBase()
+    except Exception:
+        base_ant = getattr(builtins, "base", None)
+        if base_ant is not None:
+            try:
+                base_ant.destroy()
+            except Exception:
+                pass
+        loadPrcFileData("test-trails-off-fb", "load-display p3tinydisplay")
+        base = ShowBase()
+
+    try:
+        scene = ArenaScene(base, 40, 20, quality="low")
+        trails = TrailManager(base, scene, quality="medium")
+        trails.reset(40, 20)
+
+        for step in range(15):
+            ang = step * 0.08
+            p0 = Pose(
+                x=5.0 + step * 0.25,
+                y=5.0 + step * step * 0.02,
+                heading_deg=270.0 - ang * 20.0,
+                roll_deg=-15.0,
+                speed=10.0,
+                alive=True,
+            )
+            p1 = Pose(
+                x=34.0 - step * 0.25,
+                y=14.0,
+                heading_deg=90.0,
+                roll_deg=0.0,
+                speed=10.0,
+                alive=(step < 8),
+            )
+            frame = FrameState(
+                width=40,
+                height=20,
+                tick_ms=100,
+                tick=step,
+                alpha=0.5,
+                phase=PHASE_PLAYING,
+                countdown_s=0.0,
+                bikes={
+                    0: BikeState(0, (5, 5), (int(p0.x), int(p0.y)), "R", True),
+                    1: BikeState(1, (34, 14), (int(p1.x), int(p1.y)), "L", step < 8),
+                },
+                events=[],
+                my_pid=0,
+                names={0: "A", 1: "B"},
+                status="",
+                result=None,
+                confirming=False,
+            )
+            if step == 8:
+                trails.on_eliminated(1)
+            trails.update({0: p0, 1: p1}, frame)
+            base.taskMgr.step()
+
+        pts0 = trails._tracks[0].builder.point_count
+        elim1 = trails._tracks[1].eliminated
+        for _ in range(50):
+            trails._tracks[1].update_visual_state(0.02, 1.0)
+        inten1 = trails._tracks[1].intensity
+
+        # Migração de host via rebuild_from_cells sem heads
+        trails.reset(40, 20)
+        trails.rebuild_from_cells({(5, 5): 0, (6, 5): 0, (7, 5): 0, (8, 5): 0})
+        rebuilt_pts = trails._tracks[0].builder.point_count
+
+        trails.destroy()
+        scene.destroy()
+        q.put(("ok", pts0, elim1, inten1, rebuilt_pts))
+    except Exception as exc:
+        q.put(("err", repr(exc)))
+    finally:
+        base.destroy()
+
+
+class TestRibbonBuilderPuro(unittest.TestCase):
+    def test_modulo_trails_nao_importa_panda3d(self):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, peer.gfx.trails; assert 'panda3d' not in sys.modules and 'direct' not in sys.modules",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
+    def test_ordem_vertices_indices_e_degrade_vertical(self):
+        b = RibbonBuilder(color=(0.0, 0.9, 1.0), base_half_width=0.1)
+        b.push_point(0.0, 0.0)
+        b.push_point(2.0, 0.0)
+
+        self.assertEqual(b.point_count, 2)
+        self.assertEqual(b.vertex_count, 2 * VERTS_PER_POINT)
+        self.assertEqual(len(b.indices), INDICES_PER_SEGMENT)
+        self.assertEqual(b.triangle_count, INDICES_PER_SEGMENT // 3)
+
+        verts = b.vertices
+        for idx in b.indices:
+            self.assertGreaterEqual(idx, 0)
+            self.assertLess(idx, b.vertex_count)
+
+        self.assertAlmostEqual(verts[0][1], -0.1, places=5)
+        self.assertAlmostEqual(verts[1][1], 0.1, places=5)
+        self.assertAlmostEqual(verts[0][2], TRAIL_Z_BASE, places=5)
+
+        base_v = verts[2]
+        mid_v = verts[3]
+        top_v = verts[4]
+        self.assertAlmostEqual(base_v[2], TRAIL_Z_BASE, places=5)
+        self.assertAlmostEqual(top_v[2], TRAIL_Z_BASE + TRAIL_HEIGHT, places=5)
+        self.assertGreater(base_v[3], 0.4)
+        self.assertAlmostEqual(base_v[6], 1.0, places=5)
+        self.assertGreater(mid_v[6], 0.0)
+        self.assertLess(mid_v[6], 1.0)
+        self.assertAlmostEqual(top_v[6], 0.0, places=5)
+        self.assertAlmostEqual(top_v[8], 1.0, places=5)
+
+        p0, p1, p2 = verts[0][:2], verts[5][:2], verts[6][:2]
+        cross_z = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+        self.assertGreater(cross_z, 0.0)
+
+    def test_fusao_de_segmentos_colineares_e_crescimento_incremental(self):
+        b = RibbonBuilder(color=(1.0, 0.7, 0.0))
+        b.push_point(0.0, 0.0)
+        b.push_point(0.2, 0.0)
+        b.clear_dirty()
+
+        for i in range(2, 62):
+            b.push_point(i * 0.2, 0.0)
+
+        self.assertEqual(b.point_count, 2)
+        self.assertEqual(b.triangle_count, 6)
+        pt_start, pt_end, idx_start, idx_reset = b.dirty_range()
+        self.assertFalse(idx_reset)
+        self.assertEqual(idx_start, len(b.indices))
+        self.assertEqual(pt_start, 0)
+        self.assertEqual(pt_end, 2)
+        self.assertAlmostEqual(b.points[-1][0], 61 * 0.2, places=5)
+
+    def test_curva_suave_gera_subsegmentos_e_volta_a_fundir_em_reta(self):
+        b = RibbonBuilder()
+        for i in range(10):
+            b.push_point(i * 0.25, 0.0)
+        self.assertEqual(b.point_count, 2)
+
+        b.clear_dirty()
+        cx, cy, r = 2.25, 2.0, 2.0
+        for step in range(1, 13):
+            ang = -math.pi * 0.5 + (step / 12.0) * (math.pi * 0.5)
+            b.push_point(cx + math.cos(ang) * r, cy + math.sin(ang) * r)
+
+        curva_pts = b.point_count
+        self.assertGreater(curva_pts, 6)
+
+        b.clear_dirty()
+        last_x, last_y = b.points[-1]
+        for step in range(1, 20):
+            b.push_point(last_x, last_y + step * 0.25)
+
+        self.assertEqual(b.point_count, curva_pts + 1)
+
+    def test_multiplas_polilinhas_nao_criam_triangulos_conectando_trechos(self):
+        b = RibbonBuilder()
+        b.push_polyline([(0.0, 0.0), (5.0, 0.0)])
+        tris_antes = b.triangle_count
+        b.push_polyline([(10.0, 10.0), (15.0, 10.0)])
+
+        self.assertEqual(b.point_count, 4)
+        self.assertEqual(b.triangle_count, tris_antes * 2)
+        for k in range(0, len(b.indices), 3):
+            tri = b.indices[k : k + 3]
+            grupos = {idx // (2 * VERTS_PER_POINT) for idx in tri}
+            self.assertEqual(len(grupos), 1)
+
+    def test_quatro_trilhas_2000_pontos_rapido(self):
+        builders = [RibbonBuilder() for _ in range(4)]
+        t0 = time.monotonic()
+        for b_idx, b in enumerate(builders):
+            for i in range(2000):
+                ang = i * 0.15
+                rad = 2.0 + i * 0.01 + b_idx * 0.5
+                b.push_point(math.cos(ang) * rad, math.sin(ang) * rad)
+                b.clear_dirty()
+        dur = time.monotonic() - t0
+        for b in builders:
+            self.assertEqual(b.point_count, 2000)
+        self.assertLess(dur, 1.0)
+
+    def test_emissao_pose_coincide_com_traseira_para_todas_direcoes(self):
+        casos = [
+            ("U", 0.0, (5.0, 5.0 + TAIL_OFFSET), (0.0, -TAIL_OFFSET)),
+            ("D", 180.0, (5.0, 5.0 - TAIL_OFFSET), (0.0, TAIL_OFFSET)),
+            ("L", 90.0, (5.0 + TAIL_OFFSET, 5.0), (TAIL_OFFSET, 0.0)),
+            ("R", 270.0, (5.0 - TAIL_OFFSET, 5.0), (-TAIL_OFFSET, 0.0)),
+        ]
+        scene = _DummyScene(40, 20)
+        cx_w, cy_w = scene.grid_to_world(5.0, 5.0)
+        for direcao, heading, esp_grid, esp_world_delta in casos:
+            with self.subTest(direcao=direcao):
+                pose = Pose(x=5.0, y=5.0, heading_deg=heading, roll_deg=0.0, speed=10.0, alive=True)
+                gx, gy = emission_point_grid(pose)
+                self.assertAlmostEqual(gx, esp_grid[0], places=6)
+                self.assertAlmostEqual(gy, esp_grid[1], places=6)
+                wx, wy = scene.grid_to_world(gx, gy)
+                self.assertAlmostEqual(wx - cx_w, esp_world_delta[0], places=6)
+                self.assertAlmostEqual(wy - cy_w, esp_world_delta[1], places=6)
+
+
+class TestReconstructCellChains(unittest.TestCase):
+    def test_caminho_em_l_com_head_conhecido(self):
+        cells = {(5, 5), (6, 5), (7, 5), (7, 6), (7, 7)}
+        chains = reconstruct_cell_chains(cells, head=(7, 7))
+        self.assertEqual(len(chains), 1)
+        self.assertEqual(chains[0], [(5, 5), (6, 5), (7, 5), (7, 6), (7, 7)])
+
+    def test_trechos_paralelos_adjacentes_preservam_todas_celulas_sem_atalho_falso(self):
+        cells = {
+            (5, 5), (6, 5), (7, 5), (8, 5),
+            (8, 6), (7, 6), (6, 6), (5, 6),
+        }
+        chains = reconstruct_cell_chains(cells, head=(5, 6), head_dir="L")
+        visitadas = [c for ch in chains for c in ch]
+        self.assertEqual(set(visitadas), cells)
+        self.assertEqual(len(visitadas), len(cells))
+        for ch in chains:
+            for i in range(1, len(ch)):
+                dist = abs(ch[i][0] - ch[i - 1][0]) + abs(ch[i][1] - ch[i - 1][1])
+                self.assertEqual(dist, 1)
+
+
+class TestTrailManagerOffscreen(unittest.TestCase):
+    def test_ciclo_completo_com_panda3d_offscreen_isolado(self):
+        ctx = multiprocessing.get_context("spawn")
+        q = ctx.Queue()
+        proc = ctx.Process(target=_worker_trail_offscreen, args=(q,))
+        proc.start()
+        proc.join(timeout=20.0)
+        self.assertEqual(proc.exitcode, 0)
+        res = q.get(timeout=5.0)
+        self.assertEqual(res[0], "ok")
+        _, pts0, elim1, inten1, rebuilt_pts = res
+        self.assertGreater(pts0, 2)
+        self.assertTrue(elim1)
+        self.assertAlmostEqual(inten1, 0.50, places=2)
+        self.assertEqual(rebuilt_pts, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
