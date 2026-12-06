@@ -20,6 +20,7 @@ Trabalho prático de Redes de Computadores: projeto e implementação de um prot
 5. [Configuração](#5-configuração)
 6. [Como executar](#6-como-executar)
 7. [Como jogar](#7-como-jogar)
+   - [Interface 3D](#interface-3d)
 8. [Regras e simulação do jogo](#8-regras-e-simulação-do-jogo)
 9. [Protocolo de aplicação: Lobby (TCP)](#9-protocolo-de-aplicação-lobby-tcp)
 10. [Protocolo de aplicação: Partida (UDP)](#10-protocolo-de-aplicação-partida-udp)
@@ -287,6 +288,46 @@ Cada processo grava o seu log em `logs/`: `logs/<nome do jogador>.log` (o do hos
 | `Q` | Sair da partida (se quem sai é o host, a partida termina para todos) |
 
 A moto de cada jogador aparece com um símbolo/cor próprio (`0`–`3`); rastros permanecem na tela mesmo após a eliminação. Jogadores eliminados continuam assistindo até o fim da partida.
+
+## Interface 3D
+
+O DualNode conta com uma interface gráfica 3D opcional construída sobre **Panda3D** (geometria, texturas e shaders 100% procedurais), rodando em processo separado para nunca bloquear a thread de rede.
+
+### Instalação opcional
+
+```bash
+pip install panda3d
+```
+
+Se o `panda3d` não estiver instalado (ou se a janela gráfica não puder ser aberta, como em sessão SSH sem servidor gráfico), o jogo faz **fallback automático para a `TerminalUI` (`curses`)** com um aviso e continua jogável normalmente. Jogadores em 3D e em terminal convivem na mesma partida sem nenhuma alteração de rede.
+
+### Seleção de interface e qualidade
+
+| Opção / Variável | Valores | Padrão | Descrição |
+|------------------|---------|--------|-----------|
+| `--ui` / `DUALNODE_UI` | `3d`, `terminal` | `3d` (se disponível) | Escolhe a interface da partida e da `--demo` |
+| `--quality` / `DUALNODE_QUALITY` | `low`, `medium`, `high` | `medium` | Preset gráfico (shaders, bloom, partículas e reflexo planar no `high`) |
+| `DUALNODE_OFFSCREEN=1` | `1` / `0` | `0` | Renderiza em buffer offscreen (`p3headlessgl` / `p3tinydisplay`), útil em CI e validação headless |
+
+Exemplos:
+
+```bash
+python3 main.py --demo --ui 3d                 # abre a demo local em 3D
+python3 main.py --name Alice --ui 3d --quality high
+python3 main.py --name Bob --ui terminal       # força o modo terminal clássico
+```
+
+### Controles na janela 3D
+
+| Tecla | Ação |
+|-------|------|
+| `W` / `A` / `S` / `D` ou Setas | Virar a moto (em `CHASE`, `A`/`D` ou `←`/`→` giram relativo à moto) |
+| `C` | Alternar câmera (`OVERVIEW` ↔ `CHASE`, ou `SPECTATE` após eliminação) |
+| `TAB` | Trocar moto observada no modo `SPECTATE` |
+| `F3` | Mostrar/ocultar painel de depuração (FPS, frame time em ms, modo e fase) |
+| `Q` / `Esc` (ou fechar a janela) | Sair da partida |
+
+Mais detalhes de arquitetura, benchmark e execução headless em [`docs/UI3D.md`](docs/UI3D.md).
 
 ## 8. Regras e simulação do jogo
 
