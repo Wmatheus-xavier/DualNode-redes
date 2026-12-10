@@ -36,11 +36,15 @@ PLAYER_COLORS = {
     3: (1.0, 0.17, 0.84),  # magenta
 }
 
-# Cores de ambiente da arena estilo Tron
-BG_COLOR = (0.02, 0.03, 0.07)
-FLOOR_COLOR = (0.03, 0.05, 0.10)
-GRID_COLOR = (0.08, 0.24, 0.38)
-WALL_COLOR = (0.14, 0.45, 0.85)
+# Cores de ambiente cinematográfico (espaço profundo #000000 + arena azul elétrica)
+BG_COLOR = (0.0, 0.0, 0.0)
+FLOOR_COLOR = (0.004, 0.008, 0.020)
+GRID_COLOR = (0.04, 0.50, 1.00)
+WALL_COLOR = (0.14, 0.78, 1.00)
+
+# Índices de bitmask de câmera (sem importar Panda3D)
+MAIN_CAM_BIT = 0
+REFL_CAM_BIT = 1
 
 # Opções válidas de qualidade, modo de câmera e interface
 QUALITY_LEVELS = ("low", "medium", "high")

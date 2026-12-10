@@ -17,6 +17,7 @@ import math
 import time
 
 from panda3d.core import (
+    BitMask32,
     ColorBlendAttrib,
     Geom,
     GeomNode,
@@ -33,7 +34,7 @@ from panda3d.core import (
     TransparencyAttrib,
 )
 
-from peer.gfx.palette import QUALITY_LEVELS, TAIL_OFFSET, player_color
+from peer.gfx.palette import QUALITY_LEVELS, REFL_CAM_BIT, TAIL_OFFSET, player_color
 from peer.gfx.state import FrameState, Pose
 
 _log = logging.getLogger("dualnode.gfx.bikes")
@@ -435,41 +436,38 @@ def _build_headlight_bar(nome: str) -> NodePath:
     return mb.build()
 
 
-def _build_highlight_ring(nome: str, quality: str) -> NodePath:
-    """Anel discreto e seta frontal no chão para destacar `my_pid`."""
-    mb = _MeshBuilder(nome)
-    segs = 32 if quality != "low" else 20
-    r_in = 0.46
-    r_out = 0.505
-    z = 0.0
+def _tex_player_aura() -> Texture:
+    """Textura procedural de aura luminosa suave no piso para destacar o jogador local (sem anel chapado)."""
+    size = 64
+    img = PNMImage(size, size, 4)
+    half = (size - 1) * 0.5
+    for py in range(size):
+        ny = (py - half) / half
+        for px in range(size):
+            nx = (px - half) / half
+            r = math.hypot(nx, ny)
+            if r >= 1.0:
+                a = 0.0
+            else:
+                # Brilho radial macio + suave acento direcional para +Y (frente da moto)
+                base_glow = math.exp(-3.4 * r * r) * ((1.0 - r) ** 1.6)
+                fwd_accent = 0.0
+                if ny > 0.15:
+                    ang_fall = math.exp(-((nx / max(0.18, 0.55 - 0.35 * ny)) ** 2) * 3.2)
+                    fwd_accent = ang_fall * math.exp(-((ny - 0.52) / 0.24) ** 2) * 0.42
+                a = min(1.0, base_glow * 0.55 + fwd_accent)
+            img.setXelA(px, py, a, a, a, a)
+    tex = Texture("dualnode_bike_player_aura")
+    tex.load(img)
+    tex.setWrapU(SamplerState.WMClamp)
+    tex.setWrapV(SamplerState.WMClamp)
+    return tex
 
-    for i in range(segs):
-        a0 = (2.0 * math.pi * i) / segs
-        a1 = (2.0 * math.pi * (i + 1)) / segs
-        c0, s0 = math.cos(a0), math.sin(a0)
-        c1, s1 = math.cos(a1), math.sin(a1)
-        mb.add_quad(
-            (r_in * c0, r_in * s0, z),
-            (r_out * c0, r_out * s0, z),
-            (r_out * c1, r_out * s1, z),
-            (r_in * c1, r_in * s1, z),
-        )
 
-    # Seta discreta apontando para +Y na frente do anel
-    tip = (0.0, 0.64, z)
-    left = (-0.085, 0.525, z)
-    inner = (0.0, 0.555, z)
-    right = (0.085, 0.525, z)
-    mb.add_tri(left, inner, tip)
-    mb.add_tri(inner, right, tip)
-
-    if quality == "high":
-        # Marcas laterais extras
-        for sx in (-1.0, 1.0):
-            x0, x1 = (0.505, 0.565) if sx > 0 else (-0.565, -0.505)
-            mb.add_quad((x0, -0.025, z), (x1, -0.025, z), (x1, 0.025, z), (x0, 0.025, z))
-
-    return mb.build()
+def _build_highlight_ring(nome: str, quality: str, tex: Texture | None = None) -> NodePath:
+    """Projeção luminosa integrada no piso para destacar `my_pid` (sem anel chapado)."""
+    aura_tex = tex if tex is not None else _tex_player_aura()
+    return _build_textured_quad(nome, -0.58, 0.58, -0.56, 0.72, aura_tex)
 
 
 def _make_chassis_material(alive: bool) -> Material:
@@ -540,7 +538,9 @@ class BikeManager:
         self._last_apply_mono: float | None = None
 
         # Texturas compartilhadas geradas uma única vez
+        self._refl_mask = getattr(scene, "refl_mask", BitMask32.bit(REFL_CAM_BIT))
         self._tex_glow = _tex_underglow()
+        self._tex_aura = _tex_player_aura()
         self._tex_cone = _tex_headlight_cone() if self.quality != "low" else None
         self._mat_chassis_alive = _make_chassis_material(True)
         self._mat_chassis_dead = _make_chassis_material(False)
@@ -568,9 +568,11 @@ class BikeManager:
         segs = _WHEEL_SEGS_BY_QUALITY[self.quality]
         root = self.root.attachNewNode(f"bike_{pid}")
         ground_fx = root.attachNewNode("ground_fx")
+        ground_fx.hide(self._refl_mask)
         body_pivot = root.attachNewNode("body_pivot")
         name_anchor = root.attachNewNode("name_anchor")
-        name_anchor.setPos(0.0, 0.0, 0.58)
+        name_anchor.setPos(0.0, 0.0, 0.62)
+        name_anchor.hide(self._refl_mask)
 
         chassis = _build_chassis(f"bike_{pid}_chassis", self.quality)
         chassis.reparentTo(body_pivot)
@@ -660,18 +662,24 @@ class BikeManager:
             headlight_cone.setBin("transparent", 6)
             headlight_cone.setColorScale(hl_col[0], hl_col[1], hl_col[2], 0.24)
 
-        highlight = _build_highlight_ring(f"bike_{pid}_highlight", self.quality)
+        highlight = _build_highlight_ring(f"bike_{pid}_highlight", self.quality, self._tex_aura)
         highlight.reparentTo(ground_fx)
-        highlight.setPos(0.0, 0.0, 0.018)
+        highlight.setPos(0.0, 0.0, 0.008)
         highlight.setLightOff()
-        highlight.setTransparency(TransparencyAttrib.MAlpha)
+        highlight.setAttrib(
+            ColorBlendAttrib.make(
+                ColorBlendAttrib.MAdd,
+                ColorBlendAttrib.OIncomingAlpha,
+                ColorBlendAttrib.OOne,
+            )
+        )
         highlight.setDepthWrite(False)
-        highlight.setBin("transparent", 8)
-        highlight.setColor(
-            min(1.0, rgb[0] * 0.7 + 0.3),
-            min(1.0, rgb[1] * 0.7 + 0.3),
-            min(1.0, rgb[2] * 0.7 + 0.3),
-            0.82,
+        highlight.setBin("transparent", 7)
+        highlight.setColorScale(
+            min(1.0, rgb[0] * 0.75 + 0.25),
+            min(1.0, rgb[1] * 0.75 + 0.25),
+            min(1.0, rgb[2] * 0.75 + 0.25),
+            0.48,
         )
         highlight.hide()
 
@@ -885,6 +893,23 @@ class BikeManager:
         vis = self._bikes.pop(pid, None)
         if vis is not None:
             vis.root.removeNode()
+
+    def active_bike_lights(
+        self,
+        frame: FrameState | None = None,
+    ) -> list[tuple[float, float, float, float, float, float, float]]:
+        """Retorna luzes de piso integradas para cada moto viva `(wx, wy, rad, r, g, b, is_local)`."""
+        lights: list[tuple[float, float, float, float, float, float, float]] = []
+        my_pid = frame.my_pid if frame is not None and frame.my_pid is not None else self._my_pid
+        for pid, vis in sorted(self._bikes.items()):
+            if not vis.alive or vis.root.isEmpty() or vis.root.isHidden():
+                continue
+            p = vis.root.getPos()
+            r, g, b = vis.color
+            is_local = 1.0 if (my_pid is not None and pid == my_pid) else 0.0
+            rad = 1.25 if is_local > 0.5 else 0.95
+            lights.append((float(p.x), float(p.y), rad, r, g, b, is_local))
+        return lights
 
     def destroy(self) -> None:
         """Remove todas as motos criadas da cena."""

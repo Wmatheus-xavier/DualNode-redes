@@ -90,13 +90,17 @@ def _abrir_showbase(offscreen: bool, logger: logging.Logger):
     loadPrcFileData("dualnode-base", f"notify-output {panda_log}")
     loadPrcFileData("dualnode-base", "notify-level warning")
 
+    from direct.showbase.ShowBase import ShowBase
+    from panda3d.core import unloadPrcFile
+
     if offscreen:
         loadPrcFileData("dualnode-offscreen", "window-type offscreen")
-        loadPrcFileData("dualnode-offscreen", "load-display p3headlessgl")
-        from direct.showbase.ShowBase import ShowBase
+        page = loadPrcFileData("dualnode-offscreen-disp", "load-display p3headlessgl")
 
         try:
             base = ShowBase()
+            if getattr(base, "win", None) is None:
+                raise RuntimeError("ShowBase abriu sem janela em p3headlessgl")
             logger.info("ShowBase aberto em offscreen via p3headlessgl")
             return base
         except Exception as e:
@@ -105,16 +109,22 @@ def _abrir_showbase(offscreen: bool, logger: logging.Logger):
             if base_ant is not None:
                 try:
                     base_ant.destroy()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Erro ao limpar ShowBase parcial: %s", exc)
+            try:
+                unloadPrcFile(page)
+            except Exception as exc:
+                logger.debug("Erro ao descarregar pagina PRC: %s", exc)
             loadPrcFileData("dualnode-offscreen-fallback", "load-display p3tinydisplay")
             base = ShowBase()
+            if getattr(base, "win", None) is None:
+                raise RuntimeError("ShowBase abriu sem janela em p3tinydisplay")
             logger.info("ShowBase aberto em offscreen via p3tinydisplay")
             return base
 
-    from direct.showbase.ShowBase import ShowBase
-
     base = ShowBase()
+    if getattr(base, "win", None) is None:
+        raise RuntimeError("ShowBase onscreen abriu sem janela")
     logger.info("ShowBase aberto em janela onscreen")
     return base
 
@@ -122,11 +132,17 @@ def _abrir_showbase(offscreen: bool, logger: logging.Logger):
 def _salvar_screenshot(base, caminho: str, logger: logging.Logger, frame_count: int) -> None:
     from panda3d.core import Filename
 
+    if getattr(base, "win", None) is None:
+        logger.warning("Janela indisponivel para screenshot em %s", caminho)
+        return
     parent_dir = os.path.dirname(os.path.abspath(caminho))
     if parent_dir:
         os.makedirs(parent_dir, exist_ok=True)
-    base.win.saveScreenshot(Filename.fromOsSpecific(os.path.abspath(caminho)))
-    logger.info("Captura offscreen salva em %s (frame=%d)", caminho, frame_count)
+    ok = base.win.saveScreenshot(Filename.fromOsSpecific(os.path.abspath(caminho)))
+    if ok:
+        logger.info("Captura offscreen salva em %s (frame=%d)", caminho, frame_count)
+    else:
+        logger.warning("Falha ao salvar captura offscreen em %s (frame=%d)", caminho, frame_count)
 
 
 def _parse_int_opt(
@@ -140,12 +156,12 @@ def _parse_int_opt(
     """Converte opção/variável de ambiente inteira com fallback seguro em caso de erro."""
     if valor is None or valor == "":
         return default
-    if isinstance(valor, bool):
-        logger.warning("Valor booleano invalido para %s (%r); usando %r", nome, valor, default)
+    if isinstance(valor, (bool, float)):
+        logger.warning("Valor nao inteiro para %s (%r); usando %r", nome, valor, default)
         return default
     try:
         parsed = int(valor)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         logger.warning("Valor inteiro invalido para %s (%r); usando %r", nome, valor, default)
         return default
     if parsed < min_val:
@@ -430,8 +446,9 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         player_color(pid),
                     )
 
-            scene.update(dt, frame)
             bikes.apply(poses, frame=frame, dt=dt)
+            scene.set_bike_lights(bikes.active_bike_lights(frame))
+            scene.update(dt, frame)
             trails.update(poses, frame)
             fx.update(dt)
             camera.update(dt, frame, poses)

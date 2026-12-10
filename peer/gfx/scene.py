@@ -1,12 +1,14 @@
-"""Cena 3D da arena DualNode (Agente 2).
+"""Cena 3D cinematográfica da arena DualNode (espaço profundo + pista azul elétrica).
 
-Constrói o mundo estilo Tron de forma 100% procedural:
+Constrói o mundo sci-fi de forma 100% procedural (sem assets externos):
 - Conversão oficial de grade para mundo (`grid_to_world` / `world_to_grid`)
-- Chão escuro refletivo com grade neon alinhada às células, pulso e 8 flashes
-- Placas luminosas nas células de largada (`common.game_logic.posicoes_iniciais`)
-- Barreiras de luz translúcidas nas quatro bordas com trilhos e pilares
-- Céu em gradiente, campo de estrelas, skyline wireframe e névoa atmosférica
-- Pós-processamento de bloom em GLSL via `FilterManager` e fallback procedural
+- Espaço profundo 100% preto (`#000000`) com campo estelar esférico multi-camadas
+- Piso escuro de alto contraste com grade azul elétrica/fluorescente, iluminação
+  integrada sob as motos, pulsos de impacto (`flash`) e reflexo planar limpo
+  (com `BitMask32` excluindo billboards/HUD e `ClipPlaneAttrib` correto)
+- Bordas abissais sem paredes verticais: apenas acabamento luminoso rente ao
+  plano do piso e chanfro escuro inferior flutuando no vazio espacial
+- Pós-processamento de bloom GLSL multi-escala calibrado preservando preto `#000000`
 """
 
 from __future__ import annotations
@@ -20,10 +22,11 @@ from common.game_logic import posicoes_iniciais
 from peer.gfx.palette import (
     BG_COLOR,
     CELL_SIZE,
-    DIR_HEADING,
     FLOOR_COLOR,
     GRID_COLOR,
+    MAIN_CAM_BIT,
     QUALITY_LEVELS,
+    REFL_CAM_BIT,
     WALL_COLOR,
     player_color,
 )
@@ -31,8 +34,10 @@ from peer.gfx.state import FrameState
 
 log = logging.getLogger("dualnode.gfx.scene")
 
-WALL_HEIGHT = 1.2 * CELL_SIZE
+# Arena sem paredes verticais: borda termina rente ao plano do piso no vazio espacial
+WALL_HEIGHT = 0.0
 MAX_FLASHES = 8
+MAX_BIKE_LIGHTS = 4
 FLASH_DURATION = 0.40
 
 
@@ -47,10 +52,7 @@ class _QualityConfig:
     use_reflection: bool
     refl_size: int
     refl_strength: float
-    use_fog: bool
-    fog_density_factor: float
-    star_count: int
-    skyline_count: int
+    star_counts: tuple[int, int, int, int]
 
 
 _QUALITY_PRESETS: dict[str, _QualityConfig] = {
@@ -58,40 +60,31 @@ _QUALITY_PRESETS: dict[str, _QualityConfig] = {
         use_glsl=False,
         use_bloom=False,
         bloom_intensity=0.0,
-        bloom_threshold=0.8,
+        bloom_threshold=0.80,
         use_reflection=False,
         refl_size=0,
         refl_strength=0.0,
-        use_fog=False,
-        fog_density_factor=0.0,
-        star_count=90,
-        skyline_count=24,
+        star_counts=(1200, 600, 220, 45),
     ),
     "medium": _QualityConfig(
         use_glsl=True,
         use_bloom=True,
-        bloom_intensity=0.72,
-        bloom_threshold=0.56,
-        use_reflection=False,
-        refl_size=0,
-        refl_strength=0.0,
-        use_fog=True,
-        fog_density_factor=0.85,
-        star_count=180,
-        skyline_count=44,
+        bloom_intensity=0.56,
+        bloom_threshold=0.68,
+        use_reflection=True,
+        refl_size=512,
+        refl_strength=0.54,
+        star_counts=(3200, 1700, 620, 120),
     ),
     "high": _QualityConfig(
         use_glsl=True,
         use_bloom=True,
-        bloom_intensity=1.08,
-        bloom_threshold=0.46,
+        bloom_intensity=0.66,
+        bloom_threshold=0.62,
         use_reflection=True,
-        refl_size=512,
-        refl_strength=0.58,
-        use_fog=True,
-        fog_density_factor=1.0,
-        star_count=340,
-        skyline_count=72,
+        refl_size=1024,
+        refl_strength=0.68,
+        star_counts=(6400, 3600, 1300, 240),
     ),
 }
 
@@ -138,8 +131,47 @@ def world_to_grid(
 
 
 # ---------------------------------------------------------------------------
-# Shaders GLSL procedurais (compatíveis com GLSL 1.20 / OpenGL 2.1+)
+# Shaders GLSL procedurais (GLSL 1.20 / OpenGL 2.1+)
 # ---------------------------------------------------------------------------
+
+_STAR_VERT = """#version 120
+uniform mat4 p3d_ModelViewProjectionMatrix;
+attribute vec4 p3d_Vertex;
+attribute vec4 p3d_Color;
+attribute vec2 p3d_MultiTexCoord0;
+varying vec4 v_color;
+varying vec2 v_uv;
+
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    v_color = p3d_Color;
+    v_uv = p3d_MultiTexCoord0;
+}
+"""
+
+_STAR_FRAG = """#version 120
+uniform float u_time;
+uniform float u_twinkle;
+uniform float u_glint;
+varying vec4 v_color;
+varying vec2 v_uv;
+
+void main() {
+    // Pontos estelares ultranítidos (1-3 px), sem virar bolhas borradas
+    vec2 d = v_uv;
+    float r2 = dot(d, d);
+    if (r2 > 1.0) discard;
+    float core = exp(-r2 * 11.5);
+    float cross_glint = u_glint * (exp(-abs(d.x) * 18.0) * exp(-abs(d.y) * 4.5)
+                                 + exp(-abs(d.y) * 18.0) * exp(-abs(d.x) * 4.5)) * 0.25;
+    float phase = v_color.a * 6.2831853;
+    float tw = 1.0 - u_twinkle + u_twinkle * (0.5 + 0.5 * sin(u_time * 1.9 + phase));
+    float energy = clamp((core + cross_glint) * tw, 0.0, 1.0);
+    // Mantém brilho nítido sem estourar bloom em bolas grandes
+    vec3 col = min(v_color.rgb * energy, vec3(0.86));
+    gl_FragColor = vec4(col, energy);
+}
+"""
 
 _FLOOR_VERT = """#version 120
 uniform mat4 p3d_ModelViewProjectionMatrix;
@@ -161,7 +193,6 @@ _FLOOR_FRAG = """#version 120
 uniform vec3 u_floor_color;
 uniform vec3 u_grid_color;
 uniform vec3 u_wall_color;
-uniform vec3 u_bg_color;
 uniform vec4 u_arena_dims;      // (half_w, half_h, width, height)
 uniform float u_cell_size;
 uniform float u_time;
@@ -171,9 +202,10 @@ uniform float u_refl_strength;
 uniform sampler2D u_refl_tex;
 uniform vec2 u_refl_scale;
 uniform vec2 u_refl_texel;
-uniform vec4 u_fog_params;      // (onset, opaque, enabled, 0.0)
 uniform vec4 u_flash_pos[8];    // (wx, wy, age_norm, strength)
 uniform vec4 u_flash_col[8];    // (r, g, b, active)
+uniform vec4 u_bike_pos[4];     // (wx, wy, radius, active)
+uniform vec4 u_bike_col[4];     // (r, g, b, is_local)
 
 varying vec2 v_world_xy;
 varying vec4 v_refl_clip;
@@ -183,54 +215,78 @@ void main() {
     vec2 cell_coord = (v_world_xy + half_wh) / u_cell_size;
     vec2 fw = max(fwidth(cell_coord), vec2(0.0005));
 
-    // Grade fina por célula e subdivisão maior a cada 5 células
+    // Grade fina por célula e linhas principais a cada 5 células (azul elétrico com filtro anti-aliasing de horizonte)
+    vec2 aa_minor = clamp(1.0 - smoothstep(0.10, 0.36, fw), 0.0, 1.0);
+    vec2 aa_major = clamp(1.0 - smoothstep(0.08, 0.34, fw * 0.2), 0.0, 1.0);
+
     vec2 f = abs(fract(cell_coord - 0.5) - 0.5);
-    vec2 line_core_v = smoothstep(fw * 1.25 + vec2(0.014), vec2(0.0), f);
-    vec2 line_halo_v = smoothstep(fw * 2.6 + vec2(0.080), vec2(0.0), f);
+    vec2 line_core_v = smoothstep(fw * 1.10 + vec2(0.011), vec2(0.0), f) * aa_minor;
+    vec2 line_halo_v = smoothstep(fw * 2.4 + vec2(0.068), vec2(0.0), f) * (aa_minor * aa_minor);
     float minor_core = max(line_core_v.x, line_core_v.y);
     float minor_halo = max(line_halo_v.x, line_halo_v.y);
 
     vec2 f5 = abs(fract(cell_coord * 0.2 - 0.5) - 0.5) * 5.0;
-    vec2 maj_v = smoothstep(fw * 1.5 + vec2(0.026), vec2(0.0), f5);
-    float major_line = max(maj_v.x, maj_v.y);
+    vec2 maj_core_v = smoothstep(fw * 1.35 + vec2(0.020), vec2(0.0), f5) * aa_major;
+    vec2 maj_halo_v = smoothstep(fw * 3.0 + vec2(0.095), vec2(0.0), f5) * (aa_major * aa_major);
+    float major_core = max(maj_core_v.x, maj_core_v.y);
+    float major_halo = max(maj_halo_v.x, maj_halo_v.y);
 
-    // Leve vinheta e detalhe interno das placas do piso
-    vec2 norm_pos = v_world_xy / max(half_wh, vec2(0.5));
-    float vignette = 1.0 - 0.28 * dot(norm_pos, norm_pos) * 0.35;
+    // Base obsidiana escura de altíssimo contraste (sem névoa lavada)
     float cam_dist = length(vec3(v_world_xy - u_cam_pos.xy, u_cam_pos.z));
-    float dist_fade = 1.0 / (1.0 + cam_dist * 0.010);
-
-    // Pulso discreto irradiando do centro da arena
+    float view_z = clamp(u_cam_pos.z / max(cam_dist, 0.01), 0.0, 1.0);
+    float grazing_damp = mix(0.45, 1.0, smoothstep(0.04, 0.24, view_z));
+    float moire_fade = (1.0 / (1.0 + cam_dist * 0.008)) * grazing_damp;
     float r_center = length(v_world_xy);
-    float pulse = 0.88 + 0.14 * sin(u_time * 1.55 - r_center * 0.17);
+    float pulse = 0.90 + 0.10 * sin(u_time * 1.65 - r_center * 0.19);
 
-    // Base escura polida + leve brilho na borda junto às paredes
-    vec3 base_col = u_floor_color * (0.88 + 0.22 * vignette);
-    vec2 edge_d = half_wh - abs(v_world_xy);
+    vec2 cell_sub = abs(fract(cell_coord) - 0.5);
+    float tile_micro = 1.0 - 0.22 * smoothstep(0.32, 0.49, max(cell_sub.x, cell_sub.y));
+    vec3 base_col = u_floor_color * tile_micro;
+
+    // Acabamento luminoso rente à borda da pista (leitura clara do limite abissal)
+    vec2 edge_d = max(half_wh - abs(v_world_xy), vec2(0.0));
     float min_edge = min(edge_d.x, edge_d.y);
-    float border_glow = exp(-max(min_edge, 0.0) * 2.5) * 0.55;
-    base_col += u_wall_color * border_glow * 0.32;
+    float edge_razor = exp(-min_edge * 26.0);
+    float edge_aura = exp(-min_edge * 4.2);
+    vec3 border_col = mix(u_grid_color, u_wall_color, 0.72) * (edge_aura * 0.42)
+                    + vec3(0.42, 0.92, 1.0) * (edge_razor * 0.95);
 
-    // Reflexão planar (preset high) com Fresnel
+    // Reflexão planar limpa (com Fresnel físico)
     if (u_has_refl > 0.5) {
         vec2 ndc = v_refl_clip.xy / max(0.0001, v_refl_clip.w);
         vec2 uv_norm = clamp(ndc * 0.5 + 0.5, 0.001, 0.999);
         vec2 ruv = uv_norm * u_refl_scale;
         vec2 max_uv = max(u_refl_scale - u_refl_texel * 0.5, vec2(0.001));
-        vec2 off = u_refl_texel * 0.65;
-        vec3 refl = texture2D(u_refl_tex, clamp(ruv, vec2(0.0), max_uv)).rgb * 0.48;
-        refl += texture2D(u_refl_tex, clamp(ruv + vec2(off.x, 0.0), vec2(0.0), max_uv)).rgb * 0.13;
-        refl += texture2D(u_refl_tex, clamp(ruv - vec2(off.x, 0.0), vec2(0.0), max_uv)).rgb * 0.13;
-        refl += texture2D(u_refl_tex, clamp(ruv + vec2(0.0, off.y), vec2(0.0), max_uv)).rgb * 0.13;
-        refl += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y), vec2(0.0), max_uv)).rgb * 0.13;
+        vec2 off = u_refl_texel * (0.45 + min(cam_dist * 0.015, 0.85));
+        vec3 refl = texture2D(u_refl_tex, clamp(ruv, vec2(0.0), max_uv)).rgb * 0.52;
+        refl += texture2D(u_refl_tex, clamp(ruv + vec2(off.x, 0.0), vec2(0.0), max_uv)).rgb * 0.12;
+        refl += texture2D(u_refl_tex, clamp(ruv - vec2(off.x, 0.0), vec2(0.0), max_uv)).rgb * 0.12;
+        refl += texture2D(u_refl_tex, clamp(ruv + vec2(0.0, off.y), vec2(0.0), max_uv)).rgb * 0.12;
+        refl += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y), vec2(0.0), max_uv)).rgb * 0.12;
 
         vec3 view_dir = normalize(u_cam_pos - vec3(v_world_xy, 0.0));
-        float fresnel = pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 1.9);
-        float refl_mix = mix(0.35, 1.0, fresnel) * u_refl_strength * (1.0 - 0.50 * minor_core);
-        base_col = mix(base_col, max(base_col, refl), refl_mix);
+        float fresnel = 0.16 + 0.84 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.1);
+        float refl_mix = fresnel * u_refl_strength * (1.0 - 0.58 * minor_core);
+        base_col += refl * refl_mix;
     }
 
-    // Pulsos de luz localizados (até 8 simultâneos, decaimento ~0,4 s)
+    // Iluminação integrada no piso sob cada moto (substitui anéis chapados)
+    vec3 bike_floor = vec3(0.0);
+    vec3 bike_grid = vec3(0.0);
+    for (int i = 0; i < 4; i++) {
+        if (u_bike_pos[i].w > 0.5) {
+            float d = length(v_world_xy - u_bike_pos[i].xy);
+            float rad = max(u_bike_pos[i].z, 0.5);
+            float soft = exp(-(d * d) / (rad * rad * 0.55));
+            float wide = exp(-d / (rad * 1.15));
+            vec3 bcol = u_bike_col[i].rgb;
+            float local_boost = mix(1.0, 1.32, u_bike_col[i].a);
+            bike_floor += bcol * (soft * 0.14 + wide * 0.04) * local_boost;
+            bike_grid += bcol * (soft * 0.85 + wide * 0.30) * local_boost;
+        }
+    }
+
+    // Pulsos de luz localizados (impactos / colisões)
     vec3 flash_floor = vec3(0.0);
     vec3 flash_grid = vec3(0.0);
     for (int i = 0; i < 8; i++) {
@@ -244,139 +300,51 @@ void main() {
             float ring = exp(-pow((d - ring_r) / sigma, 2.0));
             float core = exp(-d * 0.62) * (1.0 - age * 0.65);
             vec3 fcol = u_flash_col[i].rgb;
-            flash_floor += fcol * (core * 0.52 + ring * 0.85) * decay;
-            flash_grid += fcol * (ring * 1.65 + core * 1.15) * decay;
+            flash_floor += fcol * (core * 0.45 + ring * 0.72) * decay;
+            flash_grid += fcol * (ring * 1.55 + core * 1.10) * decay;
         }
     }
 
-    vec3 grid_tint = u_grid_color * 2.35;
-    vec3 major_tint = mix(u_grid_color * 2.8, u_wall_color * 1.45, 0.45);
-    vec3 lines_col = grid_tint * (minor_core * 1.15 + minor_halo * 0.24)
-                   + major_tint * (major_line * 0.68);
-    lines_col *= dist_fade * pulse;
-    lines_col += flash_grid * (minor_core * 1.2 + major_line * 0.55 + minor_halo * 0.28);
+    // Grade azul elétrica quase fluorescente
+    vec3 electric_minor = u_grid_color * vec3(1.15, 1.25, 1.45);
+    vec3 electric_major = mix(u_grid_color, u_wall_color, 0.68) * 1.65;
+    vec3 lines_col = electric_minor * (minor_core * 1.15 + minor_halo * 0.28)
+                   + electric_major * (major_core * 0.95 + major_halo * 0.24);
+    lines_col *= moire_fade * pulse;
+    lines_col += (flash_grid + bike_grid) * (minor_core * 1.10 + major_core * 0.55 + minor_halo * 0.24);
 
-    vec3 color = base_col + flash_floor + lines_col;
-
-    if (u_fog_params.z > 0.5) {
-        float fog_f = clamp(
-            (cam_dist - u_fog_params.x) / max(1.0, u_fog_params.y - u_fog_params.x),
-            0.0,
-            1.0
-        );
-        color = mix(color, u_bg_color, fog_f * 0.82);
-    }
-
+    vec3 color = base_col + border_col + bike_floor + flash_floor + lines_col;
     gl_FragColor = vec4(color, 1.0);
 }
 """
 
-_OUTER_FLOOR_VERT = """#version 120
+_PERIMETER_VERT = """#version 120
 uniform mat4 p3d_ModelViewProjectionMatrix;
-uniform mat4 p3d_ModelMatrix;
-attribute vec4 p3d_Vertex;
-varying vec2 v_world_xy;
-
-void main() {
-    vec4 wp = p3d_ModelMatrix * p3d_Vertex;
-    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
-    v_world_xy = wp.xy;
-}
-"""
-
-_OUTER_FLOOR_FRAG = """#version 120
-uniform vec3 u_bg_color;
-uniform vec3 u_grid_color;
-uniform vec4 u_arena_dims;      // (half_w, half_h, outer_r, cell_size)
-uniform float u_time;
-
-varying vec2 v_world_xy;
-
-void main() {
-    vec2 half_wh = u_arena_dims.xy;
-    float outer_r = max(u_arena_dims.z, 10.0);
-    float macro_step = max(u_arena_dims.w * 4.0, 2.0);
-
-    vec2 grid_uv = v_world_xy / macro_step;
-    vec2 fw = max(fwidth(grid_uv), vec2(0.001));
-    vec2 f = abs(fract(grid_uv - 0.5) - 0.5);
-    vec2 line_v = smoothstep(fw * 1.35 + vec2(0.014), vec2(0.0), f);
-    float line = max(line_v.x, line_v.y);
-
-    // Fade suave longe da arena para se perder na névoa/horizonte
-    vec2 beyond = max(abs(v_world_xy) - half_wh, vec2(0.0));
-    float d_arena = length(beyond);
-    float radial = 1.0 - smoothstep(4.0, outer_r * 0.86, d_arena);
-    float pulse = 0.85 + 0.15 * sin(u_time * 1.1 - d_arena * 0.08);
-
-    vec3 col = mix(u_bg_color * 0.92, u_grid_color * 1.25, line * 0.45 * pulse);
-    col = mix(u_bg_color, col, radial);
-    gl_FragColor = vec4(col, 1.0);
-}
-"""
-
-_WALL_VERT = """#version 120
-uniform mat4 p3d_ModelViewProjectionMatrix;
-uniform mat4 p3d_ModelMatrix;
 attribute vec4 p3d_Vertex;
 attribute vec2 p3d_MultiTexCoord0;
 varying vec2 v_uv;
-varying vec3 v_world_pos;
 
 void main() {
-    vec4 wp = p3d_ModelMatrix * p3d_Vertex;
     gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
     v_uv = p3d_MultiTexCoord0;
-    v_world_pos = wp.xyz;
 }
 """
 
-_WALL_FRAG = """#version 120
+_PERIMETER_FRAG = """#version 120
 uniform vec3 u_wall_color;
-uniform vec3 u_bg_color;
 uniform float u_time;
-uniform float u_wall_len;
-uniform vec3 u_cam_pos;
-uniform vec4 u_fog_params;
-
+uniform float u_edge_len;
 varying vec2 v_uv;
-varying vec3 v_world_pos;
 
 void main() {
-    float u = v_uv.x;
-    float v = clamp(v_uv.y, 0.0, 1.0);
-
-    // Brilho forte nas arestas inferior, superior e extremidades laterais
-    float bottom_edge = exp(-v * 14.0);
-    float top_edge = exp(-(1.0 - v) * 18.0);
-    float end_dist = min(u, 1.0 - u) * u_wall_len;
-    float corner_glow = exp(-end_dist * 1.4) * 0.45;
-
-    // Linhas horizontais animadas + nervuras verticais alinhadas às células
-    float scan = pow(0.5 + 0.5 * sin((v * 8.0 - u_time * 0.85) * 6.2831853), 6.0);
-    float sub_scan = pow(0.5 + 0.5 * sin(v * 20.0 * 3.1415926), 8.0) * 0.35;
-    float rib_coord = u * u_wall_len * 0.5;
-    float rib_f = abs(fract(rib_coord - 0.5) - 0.5);
-    float rib = smoothstep(0.055, 0.0, rib_f) * 0.32;
-
-    float energy = bottom_edge * 0.95 + top_edge * 1.15 + scan * 0.42 + sub_scan + rib + corner_glow;
-    float body_alpha = 0.14 + clamp(energy * 0.58, 0.0, 0.78);
-
-    vec3 col = mix(u_wall_color * 0.95, vec3(0.55, 0.92, 1.0), clamp(top_edge + bottom_edge * 0.65, 0.0, 0.85));
-    col *= (0.75 + energy * 0.72);
-
-    if (u_fog_params.z > 0.5) {
-        float cam_dist = length(v_world_pos - u_cam_pos);
-        float fog_f = clamp(
-            (cam_dist - u_fog_params.x) / max(1.0, u_fog_params.y - u_fog_params.x),
-            0.0,
-            1.0
-        );
-        col = mix(col, u_bg_color, fog_f * 0.75);
-        body_alpha *= (1.0 - fog_f * 0.5);
-    }
-
-    gl_FragColor = vec4(col, clamp(body_alpha, 0.08, 0.92));
+    // v_uv.y = 0 na borda externa do piso, 1 na borda interna
+    float edge_dist = v_uv.y;
+    float razor = exp(-edge_dist * 16.0);
+    float feather = exp(-edge_dist * 4.5) * 0.45;
+    float pulse = 0.85 + 0.15 * sin(v_uv.x * u_edge_len * 0.85 - u_time * 2.6);
+    float energy = (razor * 1.25 + feather) * pulse;
+    vec3 col = mix(u_wall_color, vec3(0.55, 0.95, 1.0), razor * 0.78) * energy;
+    gl_FragColor = vec4(col, clamp(energy, 0.0, 1.0));
 }
 """
 
@@ -399,9 +367,15 @@ uniform float u_threshold;
 varying vec2 v_uv;
 
 void main() {
-    vec3 c = clamp(texture2D(u_src, v_uv).rgb, 0.0, 1.0);
-    float lum = max(max(c.r, c.g), c.b) * 0.65 + dot(c, vec3(0.2126, 0.7152, 0.0722)) * 0.35;
-    float w = clamp((lum - u_threshold) / max(0.08, 1.0 - u_threshold), 0.0, 1.0);
+    vec3 c = max(texture2D(u_src, v_uv).rgb, vec3(0.0));
+    float max_c = max(max(c.r, c.g), c.b);
+    // Proteção absoluta para espaço #000000: nunca levanta o preto do vácuo
+    if (max_c < 0.06) {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    float lum = max_c * 0.72 + dot(c, vec3(0.2126, 0.7152, 0.0722)) * 0.28;
+    float w = clamp((lum - u_threshold) / max(0.10, 1.0 - u_threshold), 0.0, 1.0);
     gl_FragColor = vec4(c * (w * w), 1.0);
 }
 """
@@ -425,47 +399,52 @@ void main() {
 _BLOOM_COMBINE_VERT = """#version 120
 uniform mat4 p3d_ModelViewProjectionMatrix;
 uniform vec2 u_uv_c;
-uniform vec2 u_uv_b;
+uniform vec2 u_uv_b1;
+uniform vec2 u_uv_b2;
 attribute vec4 p3d_Vertex;
 attribute vec2 p3d_MultiTexCoord0;
 varying vec2 v_uv_c;
-varying vec2 v_uv_b;
+varying vec2 v_uv_b1;
+varying vec2 v_uv_b2;
 
 void main() {
     gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
     v_uv_c = p3d_MultiTexCoord0 * u_uv_c;
-    v_uv_b = p3d_MultiTexCoord0 * u_uv_b;
+    v_uv_b1 = p3d_MultiTexCoord0 * u_uv_b1;
+    v_uv_b2 = p3d_MultiTexCoord0 * u_uv_b2;
 }
 """
 
 _BLOOM_COMBINE_FRAG = """#version 120
 uniform sampler2D u_color;
-uniform sampler2D u_bloom;
+uniform sampler2D u_bloom_tight;
+uniform sampler2D u_bloom_wide;
 uniform float u_intensity;
 varying vec2 v_uv_c;
-varying vec2 v_uv_b;
+varying vec2 v_uv_b1;
+varying vec2 v_uv_b2;
 
 void main() {
-    vec3 c = clamp(texture2D(u_color, v_uv_c).rgb, 0.0, 1.0);
-    vec3 b = clamp(texture2D(u_bloom, v_uv_b).rgb * u_intensity, 0.0, 1.0);
-    vec3 outc = 1.0 - (1.0 - c) * (1.0 - b);
-    gl_FragColor = vec4(outc, 1.0);
+    vec3 c = max(texture2D(u_color, v_uv_c).rgb, vec3(0.0));
+    vec3 bt = max(texture2D(u_bloom_tight, v_uv_b1).rgb, vec3(0.0));
+    vec3 bw = max(texture2D(u_bloom_wide, v_uv_b2).rgb, vec3(0.0));
+    vec3 bloom = (bt * 0.62 + bw * 0.52) * u_intensity;
+    // Soft-shoulder cinematográfico mantendo c=(0,0,0) -> (0,0,0) exato
+    vec3 raw = c + bloom;
+    vec3 over = max(raw - vec3(0.86), vec3(0.0));
+    vec3 outc = raw - over * (over / (over + vec3(0.42)));
+    gl_FragColor = vec4(clamp(outc, 0.0, 1.0), 1.0);
 }
 """
 
 
 # ---------------------------------------------------------------------------
-# Pós-processamento de Bloom em GLSL (baseado em FilterManager)
+# Pós-processamento de Bloom em GLSL multi-escala (baseado em FilterManager)
 # ---------------------------------------------------------------------------
 
 
 class _GlslBloomPipeline:
-    """Pipeline multi-passagem de bloom em GLSL usando `FilterManager`.
-
-    Substitui o `CommonFilters.setBloom` (que depende de `Shader.SL_Cg` e falha
-    em backends EGL/headless ou drivers modernos sem perfil Cg), expondo a
-    mesma interface `.cleanup()` para limpeza determinística na cena.
-    """
+    """Pipeline multi-passagem de bloom GLSL (tight div=4 + wide div=8)."""
 
     def __init__(self, base, intensity: float, threshold: float) -> None:
         from direct.filter.FilterManager import FilterManager
@@ -483,26 +462,35 @@ class _GlslBloomPipeline:
         if not getattr(fm, "win", None) or not getattr(fm, "region", None):
             return
 
-        tex_color = Texture("arena_bloom_color")
-        tex_b0 = Texture("arena_bloom_extract")
-        tex_b1 = Texture("arena_bloom_blurx")
-        tex_b2 = Texture("arena_bloom_blury")
-        for tex in (tex_color, tex_b0, tex_b1, tex_b2):
-            tex.setWrapU(Texture.WM_clamp)
-            tex.setWrapV(Texture.WM_clamp)
-            tex.setMinfilter(Texture.FT_linear)
-            tex.setMagfilter(Texture.FT_linear)
+        tex_names = ("color", "ext", "bx1", "by1", "bx2", "by2")
+        texs: dict[str, Texture] = {}
+        for name in tex_names:
+            t = Texture(f"arena_bloom_{name}")
+            t.setWrapU(Texture.WM_clamp)
+            t.setWrapV(Texture.WM_clamp)
+            t.setMinfilter(Texture.FT_linear)
+            t.setMagfilter(Texture.FT_linear)
+            texs[name] = t
 
-        final_quad = fm.renderSceneInto(colortex=tex_color)
+        final_quad = fm.renderSceneInto(colortex=texs["color"])
         if final_quad is None:
             fm.ignoreAll()
             fm.cleanup()
             return
 
-        q_extract = fm.renderQuadInto(name="arena-bloom-extract", colortex=tex_b0, div=2, align=4)
-        q_blur_x = fm.renderQuadInto(name="arena-bloom-x", colortex=tex_b1, div=4, align=4)
-        q_blur_y = fm.renderQuadInto(name="arena-bloom-y", colortex=tex_b2, div=4, align=4)
-        if any(q is None for q in (q_extract, q_blur_x, q_blur_y)):
+        q_ext = fm.renderQuadInto(name="arena-bloom-extract", colortex=texs["ext"], div=2, align=4)
+        q_bx1 = fm.renderQuadInto(name="arena-bloom-x1", colortex=texs["bx1"], div=4, align=4)
+        q_by1 = fm.renderQuadInto(name="arena-bloom-y1", colortex=texs["by1"], div=4, align=4)
+        q_bx2 = fm.renderQuadInto(name="arena-bloom-x2", colortex=texs["bx2"], div=8, align=4)
+        q_by2 = fm.renderQuadInto(name="arena-bloom-y2", colortex=texs["by2"], div=8, align=4)
+        quads = [q_ext, q_bx1, q_by1, q_bx2, q_by2, final_quad]
+        if any(q is None for q in quads):
+            for q in quads:
+                if q is not None:
+                    try:
+                        q.removeNode()
+                    except Exception:
+                        pass
             fm.ignoreAll()
             fm.cleanup()
             return
@@ -511,33 +499,39 @@ class _GlslBloomPipeline:
         sh_blur = Shader.make(Shader.SL_GLSL, _BLOOM_VERT_SINGLE, _BLOOM_BLUR_FRAG)
         sh_fin = Shader.make(Shader.SL_GLSL, _BLOOM_COMBINE_VERT, _BLOOM_COMBINE_FRAG)
         if any(s is None for s in (sh_ext, sh_blur, sh_fin)):
+            log.warning("Falha ao criar shaders do bloom GLSL; desativando bloom")
+            for q in quads:
+                try:
+                    q.removeNode()
+                except Exception:
+                    pass
             fm.ignoreAll()
             fm.cleanup()
             return
 
-        q_extract.setShader(sh_ext)
-        q_extract.setShaderInput("u_src", tex_color)
-        q_extract.setShaderInput("u_threshold", self._threshold)
+        q_ext.setShader(sh_ext)
+        q_ext.setShaderInput("u_src", texs["color"])
+        q_ext.setShaderInput("u_threshold", self._threshold)
 
-        q_blur_x.setShader(sh_blur)
-        q_blur_x.setShaderInput("u_src", tex_b0)
+        q_bx1.setShader(sh_blur)
+        q_bx1.setShaderInput("u_src", texs["ext"])
+        q_by1.setShader(sh_blur)
+        q_by1.setShaderInput("u_src", texs["bx1"])
 
-        q_blur_y.setShader(sh_blur)
-        q_blur_y.setShaderInput("u_src", tex_b1)
+        q_bx2.setShader(sh_blur)
+        q_bx2.setShaderInput("u_src", texs["by1"])
+        q_by2.setShader(sh_blur)
+        q_by2.setShaderInput("u_src", texs["bx2"])
 
         final_quad.setShader(sh_fin)
-        final_quad.setShaderInput("u_color", tex_color)
-        final_quad.setShaderInput("u_bloom", tex_b2)
+        final_quad.setShaderInput("u_color", texs["color"])
+        final_quad.setShaderInput("u_bloom_tight", texs["by1"])
+        final_quad.setShaderInput("u_bloom_wide", texs["by2"])
         final_quad.setShaderInput("u_intensity", self._intensity)
 
         self._fm = fm
-        self._quads = [q_extract, q_blur_x, q_blur_y, final_quad]
-        self._textures = {
-            "color": tex_color,
-            "b0": tex_b0,
-            "b1": tex_b1,
-            "b2": tex_b2,
-        }
+        self._quads = quads
+        self._textures = texs
         self._active = True
         self.sync_uvs()
 
@@ -549,31 +543,46 @@ class _GlslBloomPipeline:
         """Atualiza escalas UV para compensar padding potência-de-2 dos buffers."""
         if not self._active:
             return
-        q_ext, q_bx, q_by, q_fin = self._quads
+        q_ext, q_bx1, q_by1, q_bx2, q_by2, q_fin = self._quads
         tc = self._textures["color"]
-        tb0 = self._textures["b0"]
-        tb1 = self._textures["b1"]
-        tb2 = self._textures["b2"]
+        te = self._textures["ext"]
+        tbx1 = self._textures["bx1"]
+        tby1 = self._textures["by1"]
+        tbx2 = self._textures["bx2"]
+        tby2 = self._textures["by2"]
 
         sc = tc.getTexScale()
-        s0 = tb0.getTexScale()
-        s1 = tb1.getTexScale()
-        s2 = tb2.getTexScale()
+        se = te.getTexScale()
+        sbx1 = tbx1.getTexScale()
+        sby1 = tby1.getTexScale()
+        sbx2 = tbx2.getTexScale()
+        sby2 = tby2.getTexScale()
 
-        w0, h0 = max(1, tb0.getXSize()), max(1, tb0.getYSize())
-        w1, h1 = max(1, tb1.getXSize()), max(1, tb1.getYSize())
+        def _uv_max(s, tex):
+            w, h = max(1, tex.getXSize()), max(1, tex.getYSize())
+            return (max(0.0, s[0] - 0.5 / w), max(0.0, s[1] - 0.5 / h))
 
         q_ext.setShaderInput("u_uv_scale", sc)
-        q_bx.setShaderInput("u_uv_scale", s0)
-        q_bx.setShaderInput("u_step", (1.0 / w0, 0.0))
-        q_bx.setShaderInput("u_uv_max", (max(0.0, s0[0] - 0.5 / w0), max(0.0, s0[1] - 0.5 / h0)))
 
-        q_by.setShaderInput("u_uv_scale", s1)
-        q_by.setShaderInput("u_step", (0.0, 1.0 / h1))
-        q_by.setShaderInput("u_uv_max", (max(0.0, s1[0] - 0.5 / w1), max(0.0, s1[1] - 0.5 / h1)))
+        q_bx1.setShaderInput("u_uv_scale", se)
+        q_bx1.setShaderInput("u_step", (1.0 / max(1, te.getXSize()), 0.0))
+        q_bx1.setShaderInput("u_uv_max", _uv_max(se, te))
+
+        q_by1.setShaderInput("u_uv_scale", sbx1)
+        q_by1.setShaderInput("u_step", (0.0, 1.0 / max(1, tbx1.getYSize())))
+        q_by1.setShaderInput("u_uv_max", _uv_max(sbx1, tbx1))
+
+        q_bx2.setShaderInput("u_uv_scale", sby1)
+        q_bx2.setShaderInput("u_step", (1.25 / max(1, tby1.getXSize()), 0.0))
+        q_bx2.setShaderInput("u_uv_max", _uv_max(sby1, tby1))
+
+        q_by2.setShaderInput("u_uv_scale", sbx2)
+        q_by2.setShaderInput("u_step", (0.0, 1.25 / max(1, tbx2.getYSize())))
+        q_by2.setShaderInput("u_uv_max", _uv_max(sbx2, tbx2))
 
         q_fin.setShaderInput("u_uv_c", sc)
-        q_fin.setShaderInput("u_uv_b", s2)
+        q_fin.setShaderInput("u_uv_b1", sby1)
+        q_fin.setShaderInput("u_uv_b2", sby2)
 
     def cleanup(self) -> None:
         """Remove buffers, eventos e restaura a câmera principal da janela."""
@@ -581,8 +590,8 @@ class _GlslBloomPipeline:
         if self._fm is not None:
             try:
                 self._fm.ignoreAll()
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Aviso ao desregistrar eventos do bloom: %s", exc)
             try:
                 self._fm.cleanup()
             except Exception:
@@ -591,10 +600,11 @@ class _GlslBloomPipeline:
         for q in self._quads:
             try:
                 q.removeNode()
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Aviso ao remover quad do bloom: %s", exc)
         self._quads.clear()
         self._textures.clear()
+        self._base = None
 
 
 # ---------------------------------------------------------------------------
@@ -643,12 +653,12 @@ def _criar_quad_xy(nome: str, min_x: float, max_x: float, min_y: float, max_y: f
 
 
 def _criar_textura_grade_procedural(size: int = 128):
-    """Gera textura tileable de célula com grade neon para o modo fallback/`low`."""
+    """Gera textura tileable escura com grade azul elétrica para fallback/`low`."""
     from panda3d.core import PNMImage, Texture
 
     img = PNMImage(size, size, 4)
     fr, fg, fb = FLOOR_COLOR
-    gr, gg, gb = (c * 2.1 for c in GRID_COLOR)
+    gr, gg, gb = GRID_COLOR
     wr, wg, wb = WALL_COLOR
 
     for y in range(size):
@@ -658,9 +668,16 @@ def _criar_textura_grade_procedural(size: int = 128):
             d = min(dx, dy)
             if d <= 1:
                 t = 1.0 if d == 0 else 0.72
-                img.setXelA(x, y, min(1.0, gr * t + wr * 0.15), min(1.0, gg * t + wg * 0.15), min(1.0, gb * t + wb * 0.15), 1.0)
+                img.setXelA(
+                    x,
+                    y,
+                    min(1.0, gr * t * 1.4 + wr * 0.20),
+                    min(1.0, gg * t * 1.4 + wg * 0.20),
+                    min(1.0, gb * t * 1.4 + wb * 0.20),
+                    1.0,
+                )
             elif d <= 4:
-                halo = (5 - d) / 4.0 * 0.25
+                halo = (5 - d) / 4.0 * 0.28
                 img.setXelA(
                     x,
                     y,
@@ -670,47 +687,13 @@ def _criar_textura_grade_procedural(size: int = 128):
                     1.0,
                 )
             else:
-                # Leve ponto central discreto em cruz
-                cx = abs(x - size // 2)
-                cy = abs(y - size // 2)
-                if (cx <= 1 and cy <= 4) or (cy <= 1 and cx <= 4):
-                    img.setXelA(x, y, fr + gr * 0.15, fg + gg * 0.15, fb + gb * 0.15, 1.0)
-                else:
-                    img.setXelA(x, y, fr, fg, fb, 1.0)
+                img.setXelA(x, y, fr, fg, fb, 1.0)
 
     tex = Texture("arena_grid_proc")
     tex.load(img)
     tex.setWrapU(Texture.WM_repeat)
     tex.setWrapV(Texture.WM_repeat)
     tex.setMinfilter(Texture.FT_linear_mipmap_linear)
-    tex.setMagfilter(Texture.FT_linear)
-    return tex
-
-
-def _criar_textura_parede_procedural(w: int = 64, h: int = 128):
-    """Gera textura RGBA translúcida com linhas horizontais para barreiras fallback."""
-    from panda3d.core import PNMImage, Texture
-
-    img = PNMImage(w, h, 4)
-    wr, wg, wb = WALL_COLOR
-    for y in range(h):
-        v = 1.0 - (y / float(max(1, h - 1)))
-        bottom = math.exp(-v * 12.0)
-        top = math.exp(-(1.0 - v) * 16.0)
-        scan = pow(0.5 + 0.5 * math.sin(v * 14.0 * math.pi), 6.0) * 0.45
-        energy = bottom * 0.9 + top * 1.1 + scan
-        alpha = min(0.92, 0.14 + energy * 0.58)
-        r = min(1.0, wr * (0.75 + energy * 0.7))
-        g = min(1.0, wg * (0.75 + energy * 0.7) + top * 0.25)
-        b = min(1.0, wb * (0.75 + energy * 0.7) + top * 0.2)
-        for x in range(w):
-            img.setXelA(x, y, r, g, b, alpha)
-
-    tex = Texture("arena_wall_proc")
-    tex.load(img)
-    tex.setWrapU(Texture.WM_repeat)
-    tex.setWrapV(Texture.WM_clamp)
-    tex.setMinfilter(Texture.FT_linear)
     tex.setMagfilter(Texture.FT_linear)
     return tex
 
@@ -757,7 +740,7 @@ def _spawns_seguros(width: int, height: int) -> dict[int, tuple[int, int, str]]:
 
 
 class ArenaScene:
-    """Cenário 3D completo da arena DualNode."""
+    """Cenário 3D espacial cinematográfico da arena DualNode."""
 
     def __init__(self, base, width: int, height: int, quality: str = "medium") -> None:
         from panda3d.core import BitMask32, Mat4
@@ -771,7 +754,15 @@ class ArenaScene:
         self._destroyed = False
         self._elapsed = 0.0
 
-        # Recursos gerenciados para destruição limpa sem vazamentos
+        # Máscaras públicas de câmera para isolar billboards/decals do reflexo planar
+        self.main_mask = BitMask32.bit(MAIN_CAM_BIT)
+        self.refl_mask = BitMask32.bit(REFL_CAM_BIT)
+        self._refl_mask = self.refl_mask
+
+        cam = getattr(self.base, "cam", None)
+        if cam is not None and not cam.isEmpty():
+            cam.node().setCameraMask(self.main_mask)
+
         self.root = base.render.attachNewNode(f"arena_scene_{id(self)}")
         self._lights: list = []
         self._has_fog = False
@@ -780,7 +771,6 @@ class ArenaScene:
         self._refl_cam = None
         self._refl_tex = None
         self._refl_clip_np = None
-        self._refl_mask = BitMask32.bit(1)
         self._sync_task_name = f"arena_scene_sync_{id(self)}"
         self._sync_task = None
 
@@ -789,25 +779,26 @@ class ArenaScene:
         self._wall_nodes: list = []
         self._spawn_pads_np = None
         self._stars_np = None
+        self._star_layers: list = []
         self._skyline_np = None
         self._flash_slots: list[dict | None] = [None] * MAX_FLASHES
+        self._bike_lights: list[tuple[float, float, float, float, float, float, float]] = []
         self._fallback_flash_nodes: list = []
 
         self._glsl_ok = self._detectar_glsl()
         self._use_glsl = bool(self._cfg.use_glsl and self._glsl_ok)
 
-        self._setup_background_and_fog()
+        self._setup_background()
         self._setup_lights()
         self._setup_reflection()
         self._build_backdrop()
         self._build_floor()
         self._build_spawn_pads()
-        self._build_walls()
+        self._build_perimeter_edge()
         self._setup_bloom()
         self._setup_fallback_flashes()
         self._register_sync_task()
 
-        # Inicializa uniforms no frame 0 mesmo sem chamada prévia a update()
         self._identity_mat4 = Mat4.identMat()
         self._sync_frame_state(dt=0.0, frame=None)
 
@@ -821,58 +812,55 @@ class ArenaScene:
             return False
         try:
             return bool(gsg.getSupportsGlsl())
-        except Exception:
+        except Exception as exc:
+            log.debug("Detecção GLSL falhou: %s", exc)
             return False
 
     def _arena_span(self) -> float:
         return max(self.width, self.height) * CELL_SIZE
 
-    def _fog_bounds(self) -> tuple[float, float]:
-        span = self._arena_span()
-        if self.quality == "high":
-            onset = max(48.0, span * 1.20)
-            opaque = max(165.0, span * 4.10)
-        else:
-            onset = max(58.0, span * 1.45)
-            opaque = max(195.0, span * 4.80)
-        return (onset, opaque)
-
-    def _setup_background_and_fog(self) -> None:
-        from panda3d.core import Fog
-
+    def _setup_background(self) -> None:
         if hasattr(self.base, "setBackgroundColor"):
-            self.base.setBackgroundColor(*BG_COLOR, 1.0)
-
-        if self._cfg.use_fog:
-            onset, opaque = self._fog_bounds()
-            fog = Fog("arena_horizon_fog")
-            fog.setColor(*BG_COLOR)
-            fog.setLinearRange(onset, opaque)
-            self.base.render.setFog(fog)
-            self._has_fog = True
+            self.base.setBackgroundColor(BG_COLOR[0], BG_COLOR[1], BG_COLOR[2], 1.0)
+        # Sem Fog no espaço profundo (mantém preto #000000 nítido)
+        render = getattr(self.base, "render", None)
+        if render is not None:
+            try:
+                render.clearFog()
+            except Exception as exc:
+                log.debug("Aviso ao limpar fog: %s", exc)
+        self._has_fog = False
 
     def _setup_lights(self) -> None:
         from panda3d.core import AmbientLight, DirectionalLight
 
+        # Iluminação de estúdio sci-fi calibrada para realçar carenagens metálicas
         amb = AmbientLight("arena_ambient")
-        amb.setColor((0.18, 0.25, 0.38, 1.0))
+        amb.setColor((0.20, 0.25, 0.36, 1.0))
         amb_np = self.root.attachNewNode(amb)
         self.base.render.setLight(amb_np)
         self._lights.append(amb_np)
 
         d_main = DirectionalLight("arena_key_light")
-        d_main.setColor((0.44, 0.68, 0.96, 1.0))
+        d_main.setColor((0.92, 0.96, 1.00, 1.0))
         d_main_np = self.root.attachNewNode(d_main)
-        d_main_np.setHpr(34.0, -52.0, 0.0)
+        d_main_np.setHpr(38.0, -48.0, 0.0)
         self.base.render.setLight(d_main_np)
         self._lights.append(d_main_np)
 
         d_rim = DirectionalLight("arena_rim_light")
-        d_rim.setColor((0.14, 0.22, 0.42, 1.0))
+        d_rim.setColor((0.30, 0.62, 1.00, 1.0))
         d_rim_np = self.root.attachNewNode(d_rim)
-        d_rim_np.setHpr(-145.0, -34.0, 0.0)
+        d_rim_np.setHpr(-142.0, -28.0, 0.0)
         self.base.render.setLight(d_rim_np)
         self._lights.append(d_rim_np)
+
+        d_fill = DirectionalLight("arena_under_bounce")
+        d_fill.setColor((0.12, 0.34, 0.72, 1.0))
+        d_fill_np = self.root.attachNewNode(d_fill)
+        d_fill_np.setHpr(15.0, 40.0, 0.0)
+        self.base.render.setLight(d_fill_np)
+        self._lights.append(d_fill_np)
 
     def _setup_reflection(self) -> None:
         if not (self._use_glsl and self._cfg.use_reflection):
@@ -882,6 +870,7 @@ class ArenaScene:
             return
 
         from panda3d.core import (
+            ClipPlaneAttrib,
             CullFaceAttrib,
             Plane,
             PlaneNode,
@@ -892,38 +881,63 @@ class ArenaScene:
         )
 
         size = self._cfg.refl_size
-        buf = win.makeTextureBuffer("arena_floor_refl", size, size)
-        if buf is None:
-            log.warning("Nao foi possivel criar buffer de reflexao planar")
-            return
+        buf = None
+        refl_cam = None
+        try:
+            buf = win.makeTextureBuffer("arena_floor_refl", size, size)
+            if buf is None:
+                log.warning("Nao foi possivel criar buffer de reflexao planar")
+                return
 
-        buf.setSort(-2000)
-        buf.setClearColor((*BG_COLOR, 1.0))
-        buf.setClearColorActive(True)
-        buf.setClearDepthActive(True)
+            buf.setSort(-2000)
+            buf.setClearColor((0.0, 0.0, 0.0, 1.0))
+            buf.setClearColorActive(True)
+            buf.setClearDepthActive(True)
 
-        refl_tex = buf.getTexture()
-        refl_tex.setWrapU(Texture.WM_clamp)
-        refl_tex.setWrapV(Texture.WM_clamp)
-        refl_tex.setMinfilter(Texture.FT_linear)
-        refl_tex.setMagfilter(Texture.FT_linear)
+            refl_tex = buf.getTexture()
+            if refl_tex is None:
+                raise RuntimeError("Buffer de reflexao sem textura")
+            refl_tex.setWrapU(Texture.WM_clamp)
+            refl_tex.setWrapV(Texture.WM_clamp)
+            refl_tex.setMinfilter(Texture.FT_linear)
+            refl_tex.setMagfilter(Texture.FT_linear)
 
-        refl_cam = self.base.makeCamera(buf)
-        refl_cam.node().setCameraMask(self._refl_mask)
-        refl_cam.reparentTo(self.root)
+            refl_cam = self.base.makeCamera(buf)
+            if refl_cam is None:
+                raise RuntimeError("makeCamera retornou None para reflexao")
+            refl_cam.node().setCameraMask(self.refl_mask)
+            refl_cam.reparentTo(self.root)
 
-        clip_plane = Plane(Vec3(0.0, 0.0, 1.0), Point3(0.0, 0.0, 0.001))
-        clip_node = PlaneNode("arena_refl_clip", clip_plane)
-        clip_np = self.root.attachNewNode(clip_node)
+            clip_plane = Plane(Vec3(0.0, 0.0, 1.0), Point3(0.0, 0.0, 0.002))
+            clip_node = PlaneNode("arena_refl_clip", clip_plane)
+            clip_np = self.root.attachNewNode(clip_node)
 
-        refl_state = RenderState.make(CullFaceAttrib.makeReverse())
-        refl_cam.node().setInitialState(refl_state)
-        refl_cam.setClipPlane(clip_np)
+            # Aplica ClipPlaneAttrib no estado inicial da câmera de reflexão (corrige vazamentos abaixo de z=0)
+            clip_attrib = ClipPlaneAttrib.make().addOnPlane(clip_np)
+            refl_state = RenderState.make(CullFaceAttrib.makeReverse(), clip_attrib)
+            refl_cam.node().setInitialState(refl_state)
 
-        self._refl_buf = buf
-        self._refl_cam = refl_cam
-        self._refl_tex = refl_tex
-        self._refl_clip_np = clip_np
+            self._refl_buf = buf
+            self._refl_cam = refl_cam
+            self._refl_tex = refl_tex
+            self._refl_clip_np = clip_np
+        except Exception as exc:
+            log.warning("Reflexao planar indisponivel; seguindo sem reflexo: %s", exc)
+            if refl_cam is not None:
+                try:
+                    refl_cam.node().setActive(False)
+                    if hasattr(self.base, "camList") and refl_cam in self.base.camList:
+                        self.base.camList.remove(refl_cam)
+                    refl_cam.removeNode()
+                except Exception:
+                    pass
+            if buf is not None:
+                ge = getattr(self.base, "graphicsEngine", None)
+                if ge is not None:
+                    try:
+                        ge.removeWindow(buf)
+                    except Exception:
+                        pass
 
     def _setup_bloom(self) -> None:
         if not (self._use_glsl and self._cfg.use_bloom):
@@ -949,9 +963,9 @@ class ArenaScene:
     def _build_backdrop(self) -> None:
         self._build_sky_dome()
         self._build_stars()
-        self._build_skyline()
 
     def _build_sky_dome(self) -> None:
+        """Cúpula espacial 100% preta `#000000` (sem gradiente azulado ou névoa)."""
         from panda3d.core import (
             Geom,
             GeomNode,
@@ -961,40 +975,23 @@ class ArenaScene:
             GeomVertexWriter,
         )
 
-        radius = max(360.0, self._arena_span() * 5.2)
-        rings = 14
-        segs = 28
+        radius = max(420.0, self._arena_span() * 6.0)
+        rings = 10
+        segs = 20
 
         vdata = GeomVertexData("arena_sky", GeomVertexFormat.getV3c4(), Geom.UHStatic)
         vdata.setNumRows((rings + 1) * (segs + 1))
         vw = GeomVertexWriter(vdata, "vertex")
         cw = GeomVertexWriter(vdata, "color")
 
-        def _sky_color(nz: float) -> tuple[float, float, float, float]:
-            if nz >= 0.0:
-                # Horizonte (brilho ciano-índigo sutil) -> Zênite (vazio profundo)
-                t = math.pow(min(1.0, nz), 0.48)
-                r = 0.052 * (1.0 - t) + 0.008 * t
-                g = 0.150 * (1.0 - t) + 0.014 * t
-                b = 0.305 * (1.0 - t) + 0.036 * t
-                return (r, g, b, 1.0)
-            t = min(1.0, -nz * 2.2)
-            r = 0.052 * (1.0 - t) + 0.012 * t
-            g = 0.150 * (1.0 - t) + 0.020 * t
-            b = 0.305 * (1.0 - t) + 0.048 * t
-            return (r, g, b, 1.0)
-
         for ir in range(rings + 1):
-            phi = -0.35 * math.pi + (0.85 * math.pi) * (ir / float(rings))
+            phi = -0.5 * math.pi + math.pi * (ir / float(rings))
             z = math.sin(phi) * radius
             cp = math.cos(phi)
-            col = _sky_color(math.sin(phi))
             for iseg in range(segs + 1):
                 theta = 2.0 * math.pi * (iseg / float(segs))
-                x = math.cos(theta) * cp * radius
-                y = math.sin(theta) * cp * radius
-                vw.addData3(x, y, z)
-                cw.addData4(*col)
+                vw.addData3(math.cos(theta) * cp * radius, math.sin(theta) * cp * radius, z)
+                cw.addData4(0.0, 0.0, 0.0, 1.0)
 
         tris = GeomTriangles(Geom.UHStatic)
         stride = segs + 1
@@ -1004,7 +1001,6 @@ class ArenaScene:
                 b = a + 1
                 c = (ir + 1) * stride + iseg
                 d = c + 1
-                # Normais apontam para dentro do domo
                 tris.addVertices(a, c, b)
                 tris.addVertices(b, c, d)
 
@@ -1019,228 +1015,154 @@ class ArenaScene:
         sky_np.setLightOff()
         sky_np.setFogOff()
         sky_np.setTwoSided(True)
+        sky_np.hide(self.refl_mask)
 
     def _build_stars(self) -> None:
+        """Campo estelar realista em 3 camadas cobrindo a esfera 4π completa via micro-quads."""
         from panda3d.core import (
+            ColorBlendAttrib,
             Geom,
-            GeomNode,
-            GeomPoints,
-            GeomVertexData,
-            GeomVertexFormat,
-            GeomVertexWriter,
-            RenderModeAttrib,
-        )
-
-        count = self._cfg.star_count
-        if count <= 0:
-            return
-        rng = random.Random(2026)
-        radius = max(310.0, self._arena_span() * 4.4)
-
-        vdata = GeomVertexData("arena_stars", GeomVertexFormat.getV3c4(), Geom.UHStatic)
-        vdata.setNumRows(count)
-        vw = GeomVertexWriter(vdata, "vertex")
-        cw = GeomVertexWriter(vdata, "color")
-
-        pts = GeomPoints(Geom.UHStatic)
-        for i in range(count):
-            theta = rng.uniform(0.0, 2.0 * math.pi)
-            # Distribuição concentrada do horizonte até o meio do céu para visibilidade em baixa elevação
-            nz = 0.02 + (rng.random() ** 1.45) * 0.90
-            xy_r = math.sqrt(max(0.0, 1.0 - nz * nz))
-            vw.addData3(
-                math.cos(theta) * xy_r * radius,
-                math.sin(theta) * xy_r * radius,
-                nz * radius,
-            )
-            br = rng.uniform(0.65, 1.0)
-            tint = rng.random()
-            if tint < 0.60:
-                cw.addData4(0.75 * br, 0.92 * br, 1.0 * br, 1.0)
-            elif tint < 0.86:
-                cw.addData4(0.35 * br, 0.95 * br, 1.0 * br, 1.0)
-            else:
-                cw.addData4(0.95 * br, 0.60 * br, 1.0 * br, 1.0)
-            pts.addVertex(i)
-
-        geom = Geom(vdata)
-        geom.addPrimitive(pts)
-        gnode = GeomNode("arena_stars")
-        gnode.addGeom(geom)
-        stars_np = self.root.attachNewNode(gnode)
-        stars_np.setBin("background", 5)
-        stars_np.setDepthWrite(False)
-        stars_np.setDepthTest(False)
-        stars_np.setLightOff()
-        stars_np.setFogOff()
-        stars_np.hide(self._refl_mask)
-        stars_np.setAttrib(RenderModeAttrib.make(RenderModeAttrib.M_point, 2.5))
-        self._stars_np = stars_np
-
-    def _build_skyline(self) -> None:
-        from panda3d.core import (
-            DepthOffsetAttrib,
-            Geom,
-            GeomLines,
             GeomNode,
             GeomTriangles,
             GeomVertexData,
             GeomVertexFormat,
             GeomVertexWriter,
-            RenderModeAttrib,
+            Shader,
         )
 
-        count = self._cfg.skyline_count
-        if count <= 0:
+        counts = self._cfg.star_counts
+        if sum(counts) <= 0:
             return
-        rng = random.Random(1337)
-        half_w = self.width * CELL_SIZE * 0.5
-        half_h = self.height * CELL_SIZE * 0.5
-        base_r = max(half_w, half_h) * 1.85 + 26.0
-        span_r = max(36.0, self._arena_span() * 1.25)
-        fog_onset, fog_opaque = self._fog_bounds()
 
-        v_solid = GeomVertexData("skyline_solid", GeomVertexFormat.getV3c4(), Geom.UHStatic)
-        vw_s = GeomVertexWriter(v_solid, "vertex")
-        cw_s = GeomVertexWriter(v_solid, "color")
-        tris = GeomTriangles(Geom.UHStatic)
+        stars_root = self.root.attachNewNode("arena_stars")
+        stars_root.hide(self.refl_mask)
 
-        v_wire = GeomVertexData("skyline_wire", GeomVertexFormat.getV3c4(), Geom.UHStatic)
-        vw_w = GeomVertexWriter(v_wire, "vertex")
-        cw_w = GeomVertexWriter(v_wire, "color")
-        lines = GeomLines(Geom.UHStatic)
+        star_shader = None
+        if self._use_glsl:
+            star_shader = Shader.make(Shader.SL_GLSL, _STAR_VERT, _STAR_FRAG)
 
-        s_idx = 0
-        w_idx = 0
+        # (nome, count, seed, radius, ang_half_size, lum_min, lum_max, twinkle, glint, bin_prio)
+        radius_base = max(360.0, self._arena_span() * 5.0)
+        layer_specs = [
+            ("stars_layer_dust", counts[0], 202600, radius_base * 1.12, 0.00062, 0.24, 0.56, 0.04, 0.0, 4),
+            ("stars_layer_far", counts[1], 202601, radius_base * 1.05, 0.00084, 0.42, 0.74, 0.08, 0.0, 5),
+            ("stars_layer_mid", counts[2], 202602, radius_base * 0.96, 0.00112, 0.60, 0.88, 0.14, 0.0, 6),
+            ("stars_layer_bright", counts[3], 202603, radius_base * 0.88, 0.00150, 0.82, 0.96, 0.20, 0.32, 7),
+        ]
 
-        for i in range(count):
-            ang = (2.0 * math.pi * i) / float(count) + rng.uniform(-0.04, 0.04)
-            dist = base_r + rng.uniform(0.0, span_r)
-            cx = math.cos(ang) * dist * (1.12 if abs(math.cos(ang)) > 0.5 else 1.0)
-            cy = math.sin(ang) * dist
-            bw = rng.uniform(2.8, 7.6)
-            bd = rng.uniform(2.8, 7.6)
-            bh = rng.uniform(4.5, 21.0) * (1.0 + 0.25 * (dist / max(base_r, 1.0)))
-            z0 = -2.0
-            z1 = bh
+        for name, count, seed, rad, ang_sz, lum_min, lum_max, twinkle, glint, bin_prio in layer_specs:
+            if count <= 0:
+                continue
+            rng = random.Random(seed)
+            vdata = GeomVertexData(name, GeomVertexFormat.getV3c4t2(), Geom.UHStatic)
+            vdata.setNumRows(count * 4)
+            vw = GeomVertexWriter(vdata, "vertex")
+            cw = GeomVertexWriter(vdata, "color")
+            tw = GeomVertexWriter(vdata, "texcoord")
+            tris = GeomTriangles(Geom.UHStatic)
+            tris.setIndexType(Geom.NTUint32)
 
-            # Atenuação de horizonte para integrar suavemente mesmo sem fog no modo low
-            if self._cfg.use_fog:
-                fade = max(0.45, 1.0 - max(0.0, dist - fog_onset * 0.85) / max(30.0, fog_opaque * 1.2))
-            else:
-                fade = max(0.28, 1.0 - (dist - base_r) / (span_r * 1.35))
+            for i in range(count):
+                theta = rng.uniform(0.0, math.tau)
+                nz = rng.uniform(-1.0, 1.0)
+                xy_r = math.sqrt(max(0.0, 1.0 - nz * nz))
+                dx = math.cos(theta) * xy_r
+                dy = math.sin(theta) * xy_r
+                dz = nz
 
-            solid_col = (0.014 * fade, 0.026 * fade, 0.062 * fade, 1.0)
-            if i % 6 == 0:
-                wire_col = (0.95 * fade, 0.28 * fade, 0.92 * fade, 1.0)
-            elif i % 3 == 0:
-                wire_col = (0.20 * fade, 0.90 * fade, 1.00 * fade, 1.0)
-            else:
-                wire_col = (0.16 * fade, 0.68 * fade, 0.98 * fade, 1.0)
+                # Base ortonormal tangente à esfera (voltada para a câmera na origem)
+                if abs(dz) < 0.95:
+                    ux, uy, uz = -dy, dx, 0.0
+                else:
+                    ux, uy, uz = 1.0, 0.0, 0.0
+                ulen = math.sqrt(ux * ux + uy * uy + uz * uz)
+                ux, uy, uz = ux / ulen, uy / ulen, uz / ulen
+                # v = d x u
+                vx = dy * uz - dz * uy
+                vy = dz * ux - dx * uz
+                vz = dx * uy - dy * ux
 
-            hx, hy = bw * 0.5, bd * 0.5
-            ca, sa = math.cos(ang), math.sin(ang)
+                cx, cy, cz = dx * rad, dy * rad, dz * rad
+                # Pequena variação individual de tamanho para naturalidade astronômica
+                s = rad * ang_sz * rng.uniform(0.75, 1.30)
 
-            def _rot(lx: float, ly: float, lz: float) -> tuple[float, float, float]:
-                return (cx + lx * ca - ly * sa, cy + lx * sa + ly * ca, lz)
+                br = lum_min + (rng.random() ** 1.55) * (lum_max - lum_min)
+                tint = rng.random()
+                if tint < 0.58:
+                    r_c, g_c, b_c = 0.92 * br, 0.96 * br, 1.00 * br
+                elif tint < 0.86:
+                    r_c, g_c, b_c = 0.58 * br, 0.82 * br, 1.00 * br
+                else:
+                    r_c, g_c, b_c = 1.00 * br, 0.94 * br, 0.84 * br
+                phase_norm = rng.random()
 
-            bot = [_rot(-hx, -hy, z0), _rot(hx, -hy, z0), _rot(hx, hy, z0), _rot(-hx, hy, z0)]
-            top = [_rot(-hx, -hy, z1), _rot(hx, -hy, z1), _rot(hx, hy, z1), _rot(-hx, hy, z1)]
+                corners = (
+                    (-1.0, -1.0),
+                    (1.0, -1.0),
+                    (1.0, 1.0),
+                    (-1.0, 1.0),
+                )
+                base_v = i * 4
+                for cu, cv in corners:
+                    px = cx + (ux * cu + vx * cv) * s
+                    py = cy + (uy * cu + vy * cv) * s
+                    pz = cz + (uz * cu + vz * cv) * s
+                    vw.addData3(px, py, pz)
+                    cw.addData4(r_c, g_c, b_c, phase_norm if star_shader is not None else 1.0)
+                    tw.addData2(cu, cv)
 
-            # 4 faces laterais + tampo superior do monólito
-            quads = [
-                (bot[0], bot[1], top[1], top[0]),
-                (bot[1], bot[2], top[2], top[1]),
-                (bot[2], bot[3], top[3], top[2]),
-                (bot[3], bot[0], top[0], top[3]),
-                (top[0], top[1], top[2], top[3]),
-            ]
-            for q in quads:
-                for pt in q:
-                    vw_s.addData3(*pt)
-                    cw_s.addData4(*solid_col)
-                tris.addVertices(s_idx, s_idx + 1, s_idx + 2)
-                tris.addVertices(s_idx, s_idx + 2, s_idx + 3)
-                s_idx += 4
+                tris.addVertices(base_v, base_v + 1, base_v + 2)
+                tris.addVertices(base_v, base_v + 2, base_v + 3)
 
-            # Arestas verticais + aro superior + faixa luminosa intermediária em wireframe
-            edges = [
-                (bot[0], top[0]),
-                (bot[1], top[1]),
-                (bot[2], top[2]),
-                (bot[3], top[3]),
-                (top[0], top[1]),
-                (top[1], top[2]),
-                (top[2], top[3]),
-                (top[3], top[0]),
-            ]
-            if bh > 12.0:
-                zm = z1 * 0.62
-                mid = [_rot(-hx, -hy, zm), _rot(hx, -hy, zm), _rot(hx, hy, zm), _rot(-hx, hy, zm)]
-                edges.extend([(mid[0], mid[1]), (mid[1], mid[2]), (mid[2], mid[3]), (mid[3], mid[0])])
+            geom = Geom(vdata)
+            geom.addPrimitive(tris)
+            gnode = GeomNode(name)
+            gnode.addGeom(geom)
+            lnp = stars_root.attachNewNode(gnode)
+            lnp.setBin("background", bin_prio)
+            lnp.setDepthWrite(False)
+            lnp.setDepthTest(False)
+            lnp.setLightOff()
+            lnp.setFogOff()
+            lnp.setTwoSided(True)
+            lnp.setAttrib(
+                ColorBlendAttrib.make(
+                    ColorBlendAttrib.M_add,
+                    ColorBlendAttrib.O_one,
+                    ColorBlendAttrib.O_one,
+                )
+            )
+            if star_shader is not None:
+                lnp.setShader(star_shader)
+                lnp.setShaderInput("u_time", 0.0)
+                lnp.setShaderInput("u_twinkle", float(twinkle))
+                lnp.setShaderInput("u_glint", float(glint))
+            self._star_layers.append(lnp)
 
-            for p0, p1 in edges:
-                vw_w.addData3(*p0)
-                cw_w.addData4(*wire_col)
-                vw_w.addData3(*p1)
-                cw_w.addData4(*wire_col)
-                lines.addVertices(w_idx, w_idx + 1)
-                w_idx += 2
-
-        g_solid = Geom(v_solid)
-        g_solid.addPrimitive(tris)
-        n_solid = GeomNode("arena_skyline_solid")
-        n_solid.addGeom(g_solid)
-
-        g_wire = Geom(v_wire)
-        g_wire.addPrimitive(lines)
-        n_wire = GeomNode("arena_skyline_wire")
-        n_wire.addGeom(g_wire)
-
-        skyline_root = self.root.attachNewNode("arena_skyline")
-        np_solid = skyline_root.attachNewNode(n_solid)
-        np_solid.setLightOff()
-        np_wire = skyline_root.attachNewNode(n_wire)
-        np_wire.setLightOff()
-        np_wire.setAttrib(DepthOffsetAttrib.make(1))
-        np_wire.setAttrib(RenderModeAttrib.make(RenderModeAttrib.M_unchanged, 1.5))
-        self._skyline_np = skyline_root
+        self._stars_np = stars_root
 
     def _build_floor(self) -> None:
         from panda3d.core import LVecBase4f, Mat4, PTA_LVecBase4f, Shader
 
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
-        outer_r = max(140.0, self._arena_span() * 3.1)
-
-        # Piso externo (horizonte) e saia do tablado abaixo da arena
-        outer_np = _criar_quad_xy("arena_outer_floor", -outer_r, outer_r, -outer_r, outer_r, z=-0.06)
-        outer_np.reparentTo(self.root)
-        outer_np.setLightOff()
-        outer_np.hide(self._refl_mask)
 
         floor_np = _criar_quad_xy("arena_floor", -half_w, half_w, -half_h, half_h, z=0.0)
         floor_np.reparentTo(self.root)
         floor_np.setLightOff()
-        floor_np.hide(self._refl_mask)
+        floor_np.hide(self.refl_mask)
 
-        # Base sólida escura imediatamente sob o piso para dar espessura à plataforma
-        plinth = _criar_quad_xy("arena_plinth_lip", -half_w - 0.35, half_w + 0.35, -half_h - 0.35, half_h + 0.35, z=-0.03)
-        plinth.reparentTo(self.root)
-        plinth.setLightOff()
-        plinth.setColor(0.015, 0.025, 0.055, 1.0)
-        plinth.hide(self._refl_mask)
+        # Chanfro inferior escuro da plataforma (estritamente abaixo de z=0) para dar solidez flutuando no espaço
+        self._build_platform_bevel(half_w, half_h)
 
         floor_shader_ok = False
         if self._use_glsl:
             sh_floor = Shader.make(Shader.SL_GLSL, _FLOOR_VERT, _FLOOR_FRAG)
-            sh_outer = Shader.make(Shader.SL_GLSL, _OUTER_FLOOR_VERT, _OUTER_FLOOR_FRAG)
-            if sh_floor is not None and sh_outer is not None:
+            if sh_floor is not None:
                 floor_np.setShader(sh_floor)
                 floor_np.setShaderInput("u_floor_color", FLOOR_COLOR)
                 floor_np.setShaderInput("u_grid_color", GRID_COLOR)
                 floor_np.setShaderInput("u_wall_color", WALL_COLOR)
-                floor_np.setShaderInput("u_bg_color", BG_COLOR)
                 floor_np.setShaderInput(
                     "u_arena_dims",
                     (half_w, half_h, float(self.width), float(self.height)),
@@ -1254,9 +1176,11 @@ class ArenaScene:
                 if self._refl_tex is not None:
                     floor_np.setShaderInput("u_refl_tex", self._refl_tex)
                     floor_np.setShaderInput("u_refl_scale", self._refl_tex.getTexScale())
-                    floor_np.setShaderInput("u_refl_texel", (1.0 / max(1, self._cfg.refl_size), 1.0 / max(1, self._cfg.refl_size)))
+                    floor_np.setShaderInput(
+                        "u_refl_texel",
+                        (1.0 / max(1, self._cfg.refl_size), 1.0 / max(1, self._cfg.refl_size)),
+                    )
                 else:
-                    # Cria textura 1x1 dummy segura quando reflexão está desligada
                     from panda3d.core import PNMImage, Texture
 
                     dummy_img = PNMImage(1, 1, 4)
@@ -1267,11 +1191,6 @@ class ArenaScene:
                     floor_np.setShaderInput("u_refl_scale", (1.0, 1.0))
                     floor_np.setShaderInput("u_refl_texel", (1.0, 1.0))
 
-                onset, opaque = self._fog_bounds()
-                floor_np.setShaderInput(
-                    "u_fog_params",
-                    (onset, opaque, 1.0 if self._cfg.use_fog else 0.0, 0.0),
-                )
                 self._flash_pos_arr = PTA_LVecBase4f.emptyArray(MAX_FLASHES)
                 self._flash_col_arr = PTA_LVecBase4f.emptyArray(MAX_FLASHES)
                 for i in range(MAX_FLASHES):
@@ -1280,11 +1199,13 @@ class ArenaScene:
                 floor_np.setShaderInput("u_flash_pos", self._flash_pos_arr)
                 floor_np.setShaderInput("u_flash_col", self._flash_col_arr)
 
-                outer_np.setShader(sh_outer)
-                outer_np.setShaderInput("u_bg_color", BG_COLOR)
-                outer_np.setShaderInput("u_grid_color", GRID_COLOR)
-                outer_np.setShaderInput("u_arena_dims", (half_w, half_h, outer_r, float(CELL_SIZE)))
-                outer_np.setShaderInput("u_time", 0.0)
+                self._bike_pos_arr = PTA_LVecBase4f.emptyArray(MAX_BIKE_LIGHTS)
+                self._bike_col_arr = PTA_LVecBase4f.emptyArray(MAX_BIKE_LIGHTS)
+                for i in range(MAX_BIKE_LIGHTS):
+                    self._bike_pos_arr[i] = LVecBase4f(0.0, 0.0, 1.0, 0.0)
+                    self._bike_col_arr[i] = LVecBase4f(0.0, 0.0, 0.0, 0.0)
+                floor_np.setShaderInput("u_bike_pos", self._bike_pos_arr)
+                floor_np.setShaderInput("u_bike_col", self._bike_col_arr)
                 floor_shader_ok = True
             else:
                 log.warning("Shader GLSL do chão falhou ao compilar; usando textura procedural")
@@ -1297,13 +1218,70 @@ class ArenaScene:
             ts = TextureStage.getDefault()
             floor_np.setTexture(ts, tex_grid)
             floor_np.setTexScale(ts, float(self.width), float(self.height))
-            outer_np.setColor(BG_COLOR[0] * 0.9, BG_COLOR[1] * 0.95, BG_COLOR[2] * 1.1, 1.0)
 
         self._floor_np = floor_np
-        self._outer_floor_np = outer_np
+
+    def _build_platform_bevel(self, half_w: float, half_h: float) -> None:
+        """Saia chanfrada escura abaixo do piso (z=0 até z=-0.22), zero protrusão acima."""
+        from panda3d.core import (
+            Geom,
+            GeomNode,
+            GeomTriangles,
+            GeomVertexData,
+            GeomVertexFormat,
+            GeomVertexWriter,
+        )
+
+        z_top = -0.002
+        z_bot = -0.22
+        inset = 0.20
+        top = [
+            (-half_w, -half_h, z_top),
+            (half_w, -half_h, z_top),
+            (half_w, half_h, z_top),
+            (-half_w, half_h, z_top),
+        ]
+        bot = [
+            (-half_w + inset, -half_h + inset, z_bot),
+            (half_w - inset, -half_h + inset, z_bot),
+            (half_w - inset, half_h - inset, z_bot),
+            (-half_w + inset, half_h - inset, z_bot),
+        ]
+
+        vdata = GeomVertexData("arena_platform_bevel", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+        vw = GeomVertexWriter(vdata, "vertex")
+        cw = GeomVertexWriter(vdata, "color")
+        tris = GeomTriangles(Geom.UHStatic)
+        idx = 0
+
+        col_top = (0.014, 0.042, 0.095, 1.0)
+        col_bot = (0.002, 0.004, 0.010, 1.0)
+        for i in range(4):
+            j = (i + 1) % 4
+            for pt, col in ((top[i], col_top), (top[j], col_top), (bot[j], col_bot), (bot[i], col_bot)):
+                vw.addData3(*pt)
+                cw.addData4(*col)
+            tris.addVertices(idx, idx + 1, idx + 2)
+            tris.addVertices(idx, idx + 2, idx + 3)
+            idx += 4
+
+        # Fundo da laje (visível se câmera olhar de baixo)
+        for pt in (bot[0], bot[3], bot[2], bot[1]):
+            vw.addData3(*pt)
+            cw.addData4(*col_bot)
+        tris.addVertices(idx, idx + 1, idx + 2)
+        tris.addVertices(idx, idx + 2, idx + 3)
+
+        geom = Geom(vdata)
+        geom.addPrimitive(tris)
+        gnode = GeomNode("arena_platform_bevel")
+        gnode.addGeom(geom)
+        bevel_np = self.root.attachNewNode(gnode)
+        bevel_np.setLightOff()
+        bevel_np.hide(self.refl_mask)
 
     def _build_spawn_pads(self) -> None:
-        """Marca as células de largada com placas luminosas na cor de cada jogador."""
+        """Marcadores discretos de largada em cantoneiras finas rentes ao piso."""
         from panda3d.core import (
             Geom,
             GeomNode,
@@ -1330,64 +1308,24 @@ class ArenaScene:
             tris.addVertices(idx, idx + 2, idx + 3)
             idx += 4
 
-        def _add_tri(p0, p1, p2, col):
-            nonlocal idx
-            for px, py, pz in (p0, p1, p2):
-                vw.addData3(px, py, pz)
-                cw.addData4(*col)
-            tris.addVertices(idx, idx + 1, idx + 2)
-            idx += 3
-
-        for pid, (gx, gy, direcao) in sorted(spawns.items()):
+        for pid, (gx, gy, _direcao) in sorted(spawns.items()):
             wx, wy = self.grid_to_world(gx, gy)
             r, g, b = player_color(pid)
-            outer_h = 0.43 * CELL_SIZE
-            inner_h = 0.35 * CELL_SIZE
-            z_base = 0.008
-            z_top = 0.012
-
-            # Placa translúcida central na cor do jogador
-            _add_quad(
-                [
-                    (wx - inner_h, wy - inner_h, z_base),
-                    (wx + inner_h, wy - inner_h, z_base),
-                    (wx + inner_h, wy + inner_h, z_base),
-                    (wx - inner_h, wy + inner_h, z_base),
-                ],
-                (r * 0.7, g * 0.7, b * 0.7, 0.28),
-            )
-
-            # Moldura luminosa em volta da célula de largada (4 barras)
-            edge_col = (min(1.0, r * 1.1), min(1.0, g * 1.1), min(1.0, b * 1.1), 0.88)
-            bars = [
-                (-outer_h, -outer_h, outer_h, -inner_h),
-                (-outer_h, inner_h, outer_h, outer_h),
-                (-outer_h, -inner_h, -inner_h, inner_h),
-                (inner_h, -inner_h, outer_h, inner_h),
-            ]
-            for x0, y0, x1, y1 in bars:
-                _add_quad(
-                    [(wx + x0, wy + y0, z_top), (wx + x1, wy + y0, z_top), (wx + x1, wy + y1, z_top), (wx + x0, wy + y1, z_top)],
-                    edge_col,
-                )
-
-            # Seta direcional indicando para onde a moto parte
-            ang_deg = DIR_HEADING.get(direcao, 0.0)
-            rad = math.radians(ang_deg)
-            ca, sa = math.cos(rad), math.sin(rad)
-
-            def _rot(lx: float, ly: float) -> tuple[float, float, float]:
-                # Heading 0 aponta para +Y (U), 90 -> -X (L), 180 -> -Y (D), 270 -> +X (R)
-                rx = lx * ca - ly * sa
-                ry = lx * sa + ly * ca
-                return (wx + rx, wy + ry, z_top + 0.002)
-
-            _add_tri(
-                _rot(0.0, 0.24 * CELL_SIZE),
-                _rot(-0.18 * CELL_SIZE, -0.14 * CELL_SIZE),
-                _rot(0.18 * CELL_SIZE, -0.14 * CELL_SIZE),
-                (min(1.0, r * 1.2), min(1.0, g * 1.2), min(1.0, b * 1.2), 0.92),
-            )
+            outer_h = 0.42 * CELL_SIZE
+            arm = 0.14 * CELL_SIZE
+            thick = 0.032 * CELL_SIZE
+            z = 0.003
+            col = (min(1.0, r * 0.95), min(1.0, g * 0.95), min(1.0, b * 0.95), 0.55)
+            # 4 cantoneiras finas por célula de largada (sem bloco/triângulo chapado)
+            for sx in (-1.0, 1.0):
+                for sy in (-1.0, 1.0):
+                    cx, cy = wx + sx * outer_h, wy + sy * outer_h
+                    x_a, x_b = sorted((cx, cx - sx * arm))
+                    y_t0, y_t1 = sorted((cy, cy - sy * thick))
+                    _add_quad([(x_a, y_t0, z), (x_b, y_t0, z), (x_b, y_t1, z), (x_a, y_t1, z)], col)
+                    x_t0, x_t1 = sorted((cx, cx - sx * thick))
+                    y_a, y_b = sorted((cy, cy - sy * arm))
+                    _add_quad([(x_t0, y_a, z), (x_t1, y_a, z), (x_t1, y_b, z), (x_t0, y_b, z)], col)
 
         geom = Geom(vdata)
         geom.addPrimitive(tris)
@@ -1396,58 +1334,77 @@ class ArenaScene:
         pads_np = self.root.attachNewNode(gnode)
         pads_np.setTransparency(TransparencyAttrib.M_alpha)
         pads_np.setDepthWrite(False)
+        pads_np.setBin("transparent", 4)
         pads_np.setLightOff()
-        pads_np.hide(self._refl_mask)
+        pads_np.hide(self.refl_mask)
         self._spawn_pads_np = pads_np
 
-    def _build_walls(self) -> None:
-        """Cria as 4 barreiras translúcidas, trilhos horizontais e pilares de canto."""
+    def _build_perimeter_edge(self) -> None:
+        """Acabamento luminoso rente ao plano do piso (ZERO paredes verticais)."""
         from panda3d.core import (
+            ColorBlendAttrib,
             Geom,
             GeomNode,
             GeomTriangles,
             GeomVertexData,
             GeomVertexFormat,
             GeomVertexWriter,
-            LineSegs,
             Shader,
-            TextureStage,
-            TransparencyAttrib,
         )
 
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
-        wh = self._wall_height
+        strip_w = 0.22 * CELL_SIZE
+        z = 0.004
 
-        # 4 paredes: (nome, p0, p1, comprimento)
-        wall_defs = [
-            ("wall_north", (-half_w, half_h), (half_w, half_h), self.width * CELL_SIZE),
-            ("wall_south", (half_w, -half_h), (-half_w, -half_h), self.width * CELL_SIZE),
-            ("wall_east", (half_w, half_h), (half_w, -half_h), self.height * CELL_SIZE),
-            ("wall_west", (-half_w, -half_h), (-half_w, half_h), self.height * CELL_SIZE),
+        # 4 faixas planas no nível do piso (v=0 na borda externa, v=1 para dentro da pista)
+        edge_defs = [
+            (
+                "edge_north",
+                (-half_w, half_h),
+                (half_w, half_h),
+                (half_w - strip_w, half_h - strip_w),
+                (-half_w + strip_w, half_h - strip_w),
+                self.width * CELL_SIZE,
+            ),
+            (
+                "edge_south",
+                (half_w, -half_h),
+                (-half_w, -half_h),
+                (-half_w + strip_w, -half_h + strip_w),
+                (half_w - strip_w, -half_h + strip_w),
+                self.width * CELL_SIZE,
+            ),
+            (
+                "edge_east",
+                (half_w, half_h),
+                (half_w, -half_h),
+                (half_w - strip_w, -half_h + strip_w),
+                (half_w - strip_w, half_h - strip_w),
+                self.height * CELL_SIZE,
+            ),
+            (
+                "edge_west",
+                (-half_w, -half_h),
+                (-half_w, half_h),
+                (-half_w + strip_w, half_h - strip_w),
+                (-half_w + strip_w, -half_h + strip_w),
+                self.height * CELL_SIZE,
+            ),
         ]
 
-        sh_wall = None
-        proc_wall_tex = None
+        sh_edge = None
         if self._use_glsl:
-            sh_wall = Shader.make(Shader.SL_GLSL, _WALL_VERT, _WALL_FRAG)
-        if sh_wall is None:
-            proc_wall_tex = _criar_textura_parede_procedural()
+            sh_edge = Shader.make(Shader.SL_GLSL, _PERIMETER_VERT, _PERIMETER_FRAG)
 
-        onset, opaque = self._fog_bounds()
-        for nome, (x0, y0), (x1, y1), length in wall_defs:
+        for nome, p0, p1, p2, p3, length in edge_defs:
             vdata = GeomVertexData(nome, GeomVertexFormat.getV3t2(), Geom.UHStatic)
             vdata.setNumRows(4)
             vw = GeomVertexWriter(vdata, "vertex")
             tw = GeomVertexWriter(vdata, "texcoord")
-            vw.addData3(x0, y0, 0.0)
-            tw.addData2(0.0, 0.0)
-            vw.addData3(x1, y1, 0.0)
-            tw.addData2(1.0, 0.0)
-            vw.addData3(x1, y1, wh)
-            tw.addData2(1.0, 1.0)
-            vw.addData3(x0, y0, wh)
-            tw.addData2(0.0, 1.0)
+            for (px, py), (u, v) in ((p0, (0.0, 0.0)), (p1, (1.0, 0.0)), (p2, (1.0, 1.0)), (p3, (0.0, 1.0))):
+                vw.addData3(px, py, z)
+                tw.addData2(u, v)
 
             tris = GeomTriangles(Geom.UHStatic)
             tris.addVertices(0, 1, 2)
@@ -1458,112 +1415,28 @@ class ArenaScene:
             gnode = GeomNode(nome)
             gnode.addGeom(geom)
 
-            wnp = self.root.attachNewNode(gnode)
-            wnp.setTwoSided(True)
-            wnp.setTransparency(TransparencyAttrib.M_alpha)
-            wnp.setDepthWrite(False)
-            wnp.setBin("transparent", 10)
-            wnp.setLightOff()
-
-            if sh_wall is not None:
-                wnp.setShader(sh_wall)
-                wnp.setShaderInput("u_wall_color", WALL_COLOR)
-                wnp.setShaderInput("u_bg_color", BG_COLOR)
-                wnp.setShaderInput("u_time", 0.0)
-                wnp.setShaderInput("u_wall_len", float(length))
-                wnp.setShaderInput("u_cam_pos", (0.0, -20.0, 20.0))
-                wnp.setShaderInput(
-                    "u_fog_params",
-                    (onset, opaque, 1.0 if self._cfg.use_fog else 0.0, 0.0),
+            enp = self.root.attachNewNode(gnode)
+            enp.setTwoSided(True)
+            enp.setDepthWrite(False)
+            enp.setLightOff()
+            enp.setBin("transparent", 5)
+            enp.hide(self.refl_mask)
+            enp.setAttrib(
+                ColorBlendAttrib.make(
+                    ColorBlendAttrib.M_add,
+                    ColorBlendAttrib.O_incoming_alpha,
+                    ColorBlendAttrib.O_one,
                 )
+            )
+            if sh_edge is not None:
+                enp.setShader(sh_edge)
+                enp.setShaderInput("u_wall_color", WALL_COLOR)
+                enp.setShaderInput("u_time", 0.0)
+                enp.setShaderInput("u_edge_len", float(length))
             else:
-                wnp.setTexture(proc_wall_tex)
-                wnp.setTexScale(TextureStage.getDefault(), max(1.0, length / 4.0), 1.0)
+                enp.setColor(WALL_COLOR[0], WALL_COLOR[1], WALL_COLOR[2], 0.72)
 
-            self._wall_nodes.append(wnp)
-
-        # Trilhos luminosos nas arestas superior/inferior e postes nos 4 cantos
-        rails = LineSegs("arena_wall_rails")
-        rails.setThickness(2.6)
-        rails.setColor(
-            min(1.0, WALL_COLOR[0] * 1.4 + 0.25),
-            min(1.0, WALL_COLOR[1] * 1.3 + 0.25),
-            min(1.0, WALL_COLOR[2] * 1.1 + 0.15),
-            1.0,
-        )
-        for z_rail in (0.025, wh):
-            rails.moveTo(-half_w, -half_h, z_rail)
-            rails.drawTo(half_w, -half_h, z_rail)
-            rails.drawTo(half_w, half_h, z_rail)
-            rails.drawTo(-half_w, half_h, z_rail)
-            rails.drawTo(-half_w, -half_h, z_rail)
-
-        # Trilho intermediário sutil para leitura espacial imediata
-        rails_mid = LineSegs("arena_wall_midrail")
-        rails_mid.setThickness(1.3)
-        rails_mid.setColor(WALL_COLOR[0], WALL_COLOR[1], WALL_COLOR[2], 0.7)
-        for z_mid in (wh * 0.45,):
-            rails_mid.moveTo(-half_w, -half_h, z_mid)
-            rails_mid.drawTo(half_w, -half_h, z_mid)
-            rails_mid.drawTo(half_w, half_h, z_mid)
-            rails_mid.drawTo(-half_w, half_h, z_mid)
-            rails_mid.drawTo(-half_w, -half_h, z_mid)
-
-        rail_np = self.root.attachNewNode(rails.create())
-        rail_np.setLightOff()
-        mid_np = self.root.attachNewNode(rails_mid.create())
-        mid_np.setTransparency(TransparencyAttrib.M_alpha)
-        mid_np.setLightOff()
-
-        # Pilares de canto em malha sólida luminosa para destacar os vértices da arena
-        self._build_corner_pylons(half_w, half_h, wh * 1.24)
-
-    def _build_corner_pylons(self, half_w: float, half_h: float, pylon_h: float) -> None:
-        from panda3d.core import (
-            Geom,
-            GeomNode,
-            GeomTriangles,
-            GeomVertexData,
-            GeomVertexFormat,
-            GeomVertexWriter,
-        )
-
-        vdata = GeomVertexData("arena_pylons", GeomVertexFormat.getV3c4(), Geom.UHStatic)
-        vw = GeomVertexWriter(vdata, "vertex")
-        cw = GeomVertexWriter(vdata, "color")
-        tris = GeomTriangles(Geom.UHStatic)
-        idx = 0
-
-        r_c, g_c, b_c = WALL_COLOR
-        col_bot = (r_c * 0.85, g_c * 0.95, min(1.0, b_c * 1.15), 1.0)
-        col_top = (min(1.0, r_c * 1.6 + 0.40), min(1.0, g_c * 1.5 + 0.40), 1.0, 1.0)
-        pr = 0.22 * CELL_SIZE
-
-        for cx in (-half_w, half_w):
-            for cy in (-half_h, half_h):
-                bpts = [(cx - pr, cy - pr, 0.0), (cx + pr, cy - pr, 0.0), (cx + pr, cy + pr, 0.0), (cx - pr, cy + pr, 0.0)]
-                tpts = [(cx - pr, cy - pr, pylon_h), (cx + pr, cy - pr, pylon_h), (cx + pr, cy + pr, pylon_h), (cx - pr, cy + pr, pylon_h)]
-                for fi in range(4):
-                    ni = (fi + 1) % 4
-                    for pt, col in ((bpts[fi], col_bot), (bpts[ni], col_bot), (tpts[ni], col_top), (tpts[fi], col_top)):
-                        vw.addData3(*pt)
-                        cw.addData4(*col)
-                    tris.addVertices(idx, idx + 1, idx + 2)
-                    tris.addVertices(idx, idx + 2, idx + 3)
-                    idx += 4
-                for pt in tpts:
-                    vw.addData3(*pt)
-                    cw.addData4(*col_top)
-                tris.addVertices(idx, idx + 1, idx + 2)
-                tris.addVertices(idx, idx + 2, idx + 3)
-                idx += 4
-
-        geom = Geom(vdata)
-        geom.addPrimitive(tris)
-        gnode = GeomNode("arena_corner_pylons")
-        gnode.addGeom(geom)
-        pnp = self.root.attachNewNode(gnode)
-        pnp.setLightOff()
+            self._wall_nodes.append(enp)
 
     def _setup_fallback_flashes(self) -> None:
         if self._use_glsl:
@@ -1594,7 +1467,6 @@ class ArenaScene:
     def _register_sync_task(self) -> None:
         task_mgr = getattr(self.base, "taskMgr", None)
         if task_mgr is not None:
-            # Sort 48 executa logo após CameraRig e antes do igLoop (sort 50)
             self._sync_task = task_mgr.add(self._on_pre_render, self._sync_task_name, sort=48)
 
     def _on_pre_render(self, task):
@@ -1604,8 +1476,8 @@ class ArenaScene:
         return task.cont
 
     def _sync_camera_dependent_state(self) -> None:
-        """Sincroniza câmera de reflexão, posição da câmera e UVs do bloom no frame."""
-        from panda3d.core import Mat4
+        """Sincroniza câmera de reflexão, estrelas no infinito, posição da câmera e bloom."""
+        from panda3d.core import Plane, Point3, Vec3
 
         cam = getattr(self.base, "cam", None)
         cam_pos = (0.0, -20.0, 20.0)
@@ -1613,23 +1485,23 @@ class ArenaScene:
             try:
                 p = cam.getPos(self.base.render)
                 cam_pos = (float(p.x), float(p.y), float(p.z))
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Erro ao ler posição da câmera: %s", exc)
 
-        if self._use_glsl:
-            if self._floor_np is not None and not self._floor_np.isEmpty():
-                self._floor_np.setShaderInput("u_cam_pos", cam_pos)
-            for wnp in self._wall_nodes:
-                if not wnp.isEmpty():
-                    wnp.setShaderInput("u_cam_pos", cam_pos)
+        # Centraliza campo estelar na câmera para paralaxe infinita no vácuo
+        if self._stars_np is not None and not self._stars_np.isEmpty():
+            self._stars_np.setPos(cam_pos[0], cam_pos[1], cam_pos[2])
+
+        if self._use_glsl and self._floor_np is not None and not self._floor_np.isEmpty():
+            self._floor_np.setShaderInput("u_cam_pos", cam_pos)
 
         if self._refl_cam is not None and cam is not None and not cam.isEmpty():
             try:
                 lens = cam.node().getLens()
-                self._refl_cam.node().setLens(lens)
+                self._refl_cam.node().setLens(lens.makeCopy())
                 cam_mat = cam.getMat(self.base.render)
-                refl_mat = cam_mat * Mat4.scaleMat(1.0, 1.0, -1.0)
-                self._refl_cam.setMat(self.base.render, refl_mat)
+                refl_plane_mat = Plane(Vec3(0.0, 0.0, 1.0), Point3(0.0, 0.0, 0.0)).getReflectionMat()
+                self._refl_cam.setMat(self.base.render, cam_mat * refl_plane_mat)
 
                 view_mat = self.base.render.getTransform(self._refl_cam).getMat()
                 proj_mat = self._refl_cam.node().getLens().getProjectionMat()
@@ -1637,20 +1509,24 @@ class ArenaScene:
                 if self._floor_np is not None and not self._floor_np.isEmpty():
                     self._floor_np.setShaderInput("u_refl_vp", vp)
                     self._floor_np.setShaderInput("u_refl_scale", self._refl_tex.getTexScale())
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Erro ao sincronizar câmera de reflexão: %s", exc)
 
         if self._filters is not None:
             self._filters.sync_uvs()
 
     def _sync_frame_state(self, dt: float, frame: FrameState | None) -> None:
-        """Avança tempo, estrelas, flashes e atualiza uniforms/fallback."""
+        """Avança tempo, estrelas, luzes das motos, flashes e uniforms."""
         dt_clamped = max(0.0, float(dt))
         self._elapsed += dt_clamped
 
-        # Rotação muito lenta do campo de estrelas
+        # Rotação sutilíssima do campo estelar distante
         if self._stars_np is not None and not self._stars_np.isEmpty():
-            self._stars_np.setH(self._elapsed * 0.35)
+            self._stars_np.setH(self._elapsed * 0.14)
+        if self._use_glsl:
+            for lnp in self._star_layers:
+                if not lnp.isEmpty():
+                    lnp.setShaderInput("u_time", self._elapsed)
 
         # Atualiza e expira pulsos de flash (decai em ~0,4 s)
         for i in range(MAX_FLASHES):
@@ -1684,12 +1560,20 @@ class ArenaScene:
                 self._floor_np.setShaderInput("u_flash_pos", self._flash_pos_arr)
                 self._floor_np.setShaderInput("u_flash_col", self._flash_col_arr)
 
-            if self._outer_floor_np is not None and not self._outer_floor_np.isEmpty():
-                self._outer_floor_np.setShaderInput("u_time", self._elapsed)
+                for i in range(MAX_BIKE_LIGHTS):
+                    if i < len(self._bike_lights):
+                        wx, wy, rad, r, g, b, is_local = self._bike_lights[i]
+                        self._bike_pos_arr[i] = LVecBase4f(wx, wy, rad, 1.0)
+                        self._bike_col_arr[i] = LVecBase4f(r, g, b, is_local)
+                    else:
+                        self._bike_pos_arr[i] = LVecBase4f(0.0, 0.0, 1.0, 0.0)
+                        self._bike_col_arr[i] = LVecBase4f(0.0, 0.0, 0.0, 0.0)
+                self._floor_np.setShaderInput("u_bike_pos", self._bike_pos_arr)
+                self._floor_np.setShaderInput("u_bike_col", self._bike_col_arr)
 
-            for wnp in self._wall_nodes:
-                if not wnp.isEmpty():
-                    wnp.setShaderInput("u_time", self._elapsed)
+            for enp in self._wall_nodes:
+                if not enp.isEmpty():
+                    enp.setShaderInput("u_time", self._elapsed)
         else:
             for i, node in enumerate(self._fallback_flash_nodes):
                 if node.isEmpty():
@@ -1707,20 +1591,26 @@ class ArenaScene:
                     node.setColorScale(r, g, b, max(0.0, min(1.0, decay)))
                     node.show()
 
-        # Discreto pulso de prontidão nas placas de largada durante espera/countdown
+        # Cantoneiras de largada discretas durante o jogo, mais visíveis no countdown
         if self._spawn_pads_np is not None and not self._spawn_pads_np.isEmpty():
-            alpha_scale = 1.0
             if frame is not None and getattr(frame, "phase", None) in ("WAITING", "COUNTDOWN"):
-                alpha_scale = 0.85 + 0.15 * math.sin(self._elapsed * 4.0)
-            elif frame is None:
-                alpha_scale = 0.92 + 0.08 * math.sin(self._elapsed * 2.5)
+                alpha_scale = 0.75 + 0.25 * math.sin(self._elapsed * 4.0)
+            else:
+                alpha_scale = 0.22
             self._spawn_pads_np.setColorScale(1.0, 1.0, 1.0, alpha_scale)
 
         self._sync_camera_dependent_state()
 
     # -----------------------------------------------------------------------
-    # API pública obrigatória do contrato
+    # API pública do contrato
     # -----------------------------------------------------------------------
+
+    def set_bike_lights(
+        self,
+        lights: list[tuple[float, float, float, float, float, float, float]],
+    ) -> None:
+        """Define até 4 luzes integradas no piso sob as motos `(wx, wy, rad, r, g, b, is_local)`."""
+        self._bike_lights = list(lights[:MAX_BIKE_LIGHTS])
 
     def grid_to_world(self, gx: float, gy: float) -> tuple[float, float]:
         """Converte coordenadas de grade para o mundo 3D desta arena."""
@@ -1731,7 +1621,7 @@ class ArenaScene:
         return world_to_grid(wx, wy, self.width, self.height, CELL_SIZE)
 
     def update(self, dt: float, frame: FrameState | None = None) -> None:
-        """Atualiza animações de ambiente (grade, paredes, flashes, reflexo) no frame."""
+        """Atualiza animações de ambiente (grade, borda, estrelas, flashes, reflexo) no frame."""
         if self._destroyed:
             return
         self._sync_frame_state(dt, frame)
@@ -1762,7 +1652,6 @@ class ArenaScene:
             "strength": st,
         }
 
-        # Busca slot livre; se todos os 8 estiverem ocupados, substitui o mais antigo
         for i in range(MAX_FLASHES):
             if self._flash_slots[i] is None:
                 self._flash_slots[i] = novo
@@ -1781,7 +1670,7 @@ class ArenaScene:
         return (-half_w, half_w, -half_h, half_h, self._wall_height)
 
     def destroy(self) -> None:
-        """Remove todos os nós, luzes, névoa, bloom e buffers desta arena sem vazamentos."""
+        """Remove todos os nós, luzes, bloom e buffers desta arena sem vazamentos."""
         if self._destroyed:
             return
         self._destroyed = True
@@ -1790,8 +1679,8 @@ class ArenaScene:
         if task_mgr is not None and self._sync_task is not None:
             try:
                 task_mgr.remove(self._sync_task)
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Erro ao remover sync task: %s", exc)
             self._sync_task = None
 
         if self._filters is not None:
@@ -1804,70 +1693,66 @@ class ArenaScene:
         if self._refl_cam is not None:
             try:
                 self._refl_cam.node().setActive(False)
+                if hasattr(self.base, "camList") and self._refl_cam in self.base.camList:
+                    self.base.camList.remove(self._refl_cam)
                 self._refl_cam.removeNode()
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Erro ao remover câmera de reflexão: %s", exc)
             self._refl_cam = None
 
         if self._refl_buf is not None:
             try:
                 self._refl_buf.clearRenderTextures()
-            except Exception:
-                pass
+                self._refl_buf.removeAllDisplayRegions()
+            except Exception as exc:
+                log.debug("Erro ao limpar texturas de reflexão: %s", exc)
             ge = getattr(self.base, "graphicsEngine", None)
             if ge is not None:
                 try:
                     ge.removeWindow(self._refl_buf)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("Erro ao remover buffer de reflexão: %s", exc)
             self._refl_buf = None
         self._refl_tex = None
+        self._refl_clip_np = None
 
         render = getattr(self.base, "render", None)
         if render is not None:
             for light_np in self._lights:
                 try:
                     render.clearLight(light_np)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("Erro ao limpar luz: %s", exc)
                 try:
                     light_np.removeNode()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("Erro ao remover nó de luz: %s", exc)
             if self._has_fog:
                 try:
                     render.clearFog()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("Erro ao limpar fog: %s", exc)
                 self._has_fog = False
         self._lights.clear()
 
-        if self._floor_np is not None and not self._floor_np.isEmpty():
-            try:
-                self._floor_np.clearShader()
-            except Exception:
-                pass
-        if self._outer_floor_np is not None and not self._outer_floor_np.isEmpty():
-            try:
-                self._outer_floor_np.clearShader()
-            except Exception:
-                pass
-        for wnp in self._wall_nodes:
-            if not wnp.isEmpty():
+        for np in (self._floor_np, *self._wall_nodes, *self._star_layers):
+            if np is not None and not np.isEmpty():
                 try:
-                    wnp.clearShader()
-                except Exception:
-                    pass
+                    np.clearShader()
+                except Exception as exc:
+                    log.debug("Erro ao limpar shader: %s", exc)
 
         self._wall_nodes.clear()
+        self._star_layers.clear()
         self._fallback_flash_nodes.clear()
         self._flash_slots = [None] * MAX_FLASHES
+        self._bike_lights.clear()
 
         if self.root is not None and not self.root.isEmpty():
             try:
                 self.root.removeNode()
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Erro ao remover root da arena: %s", exc)
         self.root = None
         self._floor_np = None
         self._outer_floor_np = None

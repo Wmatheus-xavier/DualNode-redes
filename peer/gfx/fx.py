@@ -11,7 +11,7 @@ import logging
 import math
 import random
 
-from peer.gfx.palette import CELL_SIZE, TAIL_OFFSET
+from peer.gfx.palette import CELL_SIZE, REFL_CAM_BIT, TAIL_OFFSET
 
 log = logging.getLogger("dualnode.gfx.fx")
 
@@ -81,6 +81,7 @@ class ParticleSlot:
         "age",
         "max_age",
         "flicker_hz",
+        "allow_abyss",
     )
 
     def __init__(self) -> None:
@@ -109,6 +110,7 @@ class ParticleSlot:
         self.age = 0.0
         self.max_age = 1.0
         self.flicker_hz = 0.0
+        self.allow_abyss = False
 
 
 class ShockwaveSlot:
@@ -221,14 +223,14 @@ class FxSimulation:
     def _init_ambient(self) -> None:
         min_x, max_x, min_y, max_y = self._bounds
         for slot in self.ambient:
-            slot.x = self._rng.uniform(min_x, max_x)
-            slot.y = self._rng.uniform(min_y, max_y)
-            slot.z = self._rng.uniform(0.3, 3.6)
-            slot.vx = self._rng.uniform(-0.22, 0.22)
-            slot.vy = self._rng.uniform(-0.22, 0.22)
-            slot.vz = self._rng.uniform(0.06, 0.24)
-            slot.size = self._rng.uniform(0.03, 0.055)
-            slot.alpha = self._rng.uniform(0.10, 0.20)
+            slot.x = self._rng.uniform(min_x * 0.92, max_x * 0.92)
+            slot.y = self._rng.uniform(min_y * 0.92, max_y * 0.92)
+            slot.z = self._rng.uniform(0.05, 0.32)
+            slot.vx = self._rng.uniform(-0.14, 0.14)
+            slot.vy = self._rng.uniform(-0.14, 0.14)
+            slot.vz = self._rng.uniform(0.02, 0.08)
+            slot.size = self._rng.uniform(0.006, 0.011)
+            slot.alpha = self._rng.uniform(0.04, 0.08)
             slot.phase = self._rng.uniform(0.0, math.tau)
 
     def _alloc_particle(self) -> ParticleSlot:
@@ -275,6 +277,8 @@ class FxSimulation:
         b: float,
         max_age: float,
         flicker_hz: float = 0.0,
+        allow_abyss: bool = False,
+        base_alpha: float = 0.82,
     ) -> ParticleSlot:
         slot = self._alloc_particle()
         slot.active = True
@@ -298,10 +302,11 @@ class FxSimulation:
         slot.r = r
         slot.g = g
         slot.b = b
-        slot.alpha = 1.0
+        slot.alpha = base_alpha
         slot.age = 0.0
         slot.max_age = max(0.05, max_age)
         slot.flicker_hz = flicker_hz
+        slot.allow_abyss = allow_abyss
         return slot
 
     def _spawn_ring(
@@ -425,45 +430,60 @@ class FxSimulation:
             return (1.5, (1.0, 0.97, 0.92), 1.0)
 
         if motivo == "WALL":
-            # Faíscas intensas espirrando ao longo da parede e ricocheteando para dentro
+            # Saída de borda sem parede: desintegração/derezzing em micro-voxels, estilhaços e faíscas projetados no vazio
             wnx, wny = self._wall_normal_at(wx, wy)
+            out_x, out_y = -wnx, -wny
             wtx, wty = -wny, wnx
-            count = max(14, int(round(38 * self.burst_scale)))
+            count = max(24, int(round(58 * self.burst_scale)))
             for i in range(count):
-                side = self._rng.choice((-1.0, 1.0))
-                tang_spd = side * self._rng.uniform(2.5, 10.5)
-                in_spd = self._rng.uniform(0.8, 5.2)
-                vx = wtx * tang_spd + wnx * in_spd
-                vy = wty * tang_spd + wny * in_spd
-                vz = self._rng.uniform(1.8, 7.8)
-                if i % 4 == 0:
-                    shape = SHAPE_CUBE if i % 8 == 0 else SHAPE_TRI
-                    mix_w = 0.25
+                tang_spd = self._rng.uniform(-4.8, 4.8)
+                out_spd = self._rng.uniform(5.2, 14.8)
+                vx = wtx * tang_spd + out_x * out_spd
+                vy = wty * tang_spd + out_y * out_spd
+                vz = self._rng.uniform(-2.0, 4.6)
+                if i % 5 == 0:
+                    shape = SHAPE_CUBE
+                    mix_w = 0.12
+                    sz = self._rng.uniform(0.028, 0.056)
+                elif i % 3 == 0:
+                    shape = SHAPE_TRI
+                    mix_w = 0.18
+                    sz = self._rng.uniform(0.026, 0.052)
+                elif i % 4 == 0:
+                    shape = SHAPE_GLITCH
+                    mix_w = 0.30
+                    sz = self._rng.uniform(0.024, 0.048)
                 else:
                     shape = SHAPE_SPARK
-                    mix_w = 0.60
-                pr = min(1.0, r * (1.0 - mix_w) + 1.0 * mix_w)
-                pg = min(1.0, g * (1.0 - mix_w) + 0.92 * mix_w)
-                pb = min(1.0, b * (1.0 - mix_w) + 0.72 * mix_w)
+                    mix_w = 0.25
+                    sz = self._rng.uniform(0.024, 0.054)
+                # Mantém gradiente rico da cor da moto sem estourar 100% para branco chapado
+                pr = min(1.0, r * (1.0 - mix_w) + 0.92 * mix_w) * 0.85
+                pg = min(1.0, g * (1.0 - mix_w) + 0.95 * mix_w) * 0.85
+                pb = min(1.0, b * (1.0 - mix_w) + 1.00 * mix_w) * 0.85
+                spawn_off = self._rng.uniform(0.12, 0.55)
                 self._spawn_particle(
                     shape=shape,
-                    x=wx + wnx * 0.08,
-                    y=wy + wny * 0.08,
-                    z=self._rng.uniform(0.10, 0.38),
+                    x=wx + out_x * spawn_off + wtx * self._rng.uniform(-0.28, 0.28),
+                    y=wy + out_y * spawn_off + wty * self._rng.uniform(-0.28, 0.28),
+                    z=self._rng.uniform(0.06, 0.44),
                     vx=vx,
                     vy=vy,
                     vz=vz,
-                    gravity=16.0,
-                    drag=0.45,
-                    bounce=0.58,
-                    size=self._rng.uniform(0.055, 0.115),
-                    end_size=0.012,
+                    gravity=3.8,
+                    drag=0.38,
+                    bounce=0.0,
+                    size=sz,
+                    end_size=0.005,
                     r=pr,
                     g=pg,
                     b=pb,
-                    max_age=self._rng.uniform(0.45, 0.95),
+                    max_age=self._rng.uniform(0.45, 1.05),
+                    flicker_hz=self._rng.uniform(18.0, 34.0) if shape == SHAPE_GLITCH else 0.0,
+                    allow_abyss=True,
+                    base_alpha=0.58,
                 )
-            self._spawn_ring(wx, wy, max_radius=2.6, color=(r, g, b), max_age=0.40)
+            self._spawn_ring(wx, wy, max_radius=2.4, color=(r, g, b), max_age=0.38)
             return (0.95, color, 0.55)
 
         # TRAIL (padrão): chuva energética de estilhaços cubos/triângulos + faíscas
@@ -637,7 +657,9 @@ class FxSimulation:
             slot.y += slot.vy * dt
             slot.z += slot.vz * dt
 
-            if slot.z < 0.03 and slot.vz < 0.0:
+            min_x, max_x, min_y, max_y = self._bounds
+            inside_arena = (min_x <= slot.x <= max_x) and (min_y <= slot.y <= max_y)
+            if slot.z < 0.03 and slot.vz < 0.0 and (inside_arena or not slot.allow_abyss):
                 slot.z = 0.03
                 if slot.bounce > 0.0:
                     slot.vz = -slot.vz * slot.bounce
@@ -650,7 +672,7 @@ class FxSimulation:
             slot.pitch += slot.vpitch * dt
 
             t = slot.age / slot.max_age
-            base_alpha = max(0.0, 1.0 - t * t)
+            base_alpha = max(0.0, (1.0 - t * t) * 0.68)
             if slot.flicker_hz > 0.0:
                 gate = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(slot.age * slot.flicker_hz * math.tau))
                 slot.alpha = base_alpha * gate
@@ -715,10 +737,10 @@ class FxSimulation:
                 amb.y = max_y
             elif amb.y > max_y:
                 amb.y = min_y
-            if amb.z > 3.9:
-                amb.z = 0.25
-                amb.x = self._rng.uniform(min_x, max_x)
-                amb.y = self._rng.uniform(min_y, max_y)
+            if amb.z > 0.38:
+                amb.z = 0.05
+                amb.x = self._rng.uniform(min_x * 0.92, max_x * 0.92)
+                amb.y = self._rng.uniform(min_y * 0.92, max_y * 0.92)
 
 
 # Coordenadas locais dos 8 cantos de cubo unitário
@@ -854,10 +876,15 @@ class FxManager:
             self._root.attachNewNode(amb_node)
             self._sync_ambient_gpu()
 
-        # 3) Pool de anéis de choque pré-criados compartilhando o mesmo GeomNode
+        # 3) Pool de anéis de choque pré-criados compartilhando o mesmo GeomNode (ocultos do reflexo planar)
+        from panda3d.core import BitMask32
+
+        refl_mask = getattr(self.scene, "refl_mask", BitMask32.bit(REFL_CAM_BIT))
+        rings_root = self._root.attachNewNode("fx_rings_root")
+        rings_root.hide(refl_mask)
         ring_gnode = self._build_ring_geom_node()
         for i in range(self.sim.max_rings):
-            r_np = self._root.attachNewNode(ring_gnode)
+            r_np = rings_root.attachNewNode(ring_gnode)
             r_np.setName(f"fx_ring_{i}")
             r_np.hide()
             self._ring_nps.append(r_np)
@@ -1006,9 +1033,9 @@ class FxManager:
             uy_y = uz_z * ux_x - uz_x * ux_z
             uy_z = uz_x * ux_y - uz_y * ux_x
 
-            sx = scale * 0.28
-            sy = scale * 0.28
-            sz = scale * 2.5
+            sx = scale * 0.16
+            sy = scale * 0.16
+            sz = scale * 1.65
             r, g, b, a = slot.r, slot.g, slot.b, slot.alpha
             for lx, ly, lz in _CUBE_CORNERS:
                 wx = slot.x + ux_x * lx * sx + uy_x * ly * sy + uz_x * lz * sz
@@ -1019,9 +1046,9 @@ class FxManager:
             return
 
         if slot.shape == SHAPE_GLITCH:
-            sx = scale * 2.1
-            sy = scale * 0.55
-            sz = scale * 0.28
+            sx = scale * 1.15
+            sy = scale * 0.34
+            sz = scale * 0.18
             cr, sr = math.cos(slot.rot * 0.25), math.sin(slot.rot * 0.25)
             r, g, b, a = slot.r, slot.g, slot.b, slot.alpha
             for lx, ly, lz in _CUBE_CORNERS:
