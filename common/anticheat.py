@@ -375,25 +375,25 @@ class RuntimeAntiCheat:
         head_pids = []
         for pid, motivo in el_map.items():
             if motivo == "WALL":
-                # WALL válido se a NOVA posição (reconstruída a partir da direção) está fora da arena OU em obstáculo
-                # Para jogador eliminado, a posição alvo está em alvos_mv se foi movido, ou reconstruímos a partir da direção
-                nova_pos = alvos_mv.get(pid)
-                if nova_pos is None:
-                    # Reconstrói a posição alvo a partir da posição antiga e direção
-                    ox, oy = self.heads[pid]
-                    direcao = self.dirs[pid]
-                    dx, dy = DELTA[direcao]
+                # WALL válido se EXISTE alguma direção válida (não oposta à atual) a partir da posição antiga
+                # que leve a fora da arena OU a um obstáculo.
+                # O host processa o input ANTES de calcular o alvo, então a direção pode ter mudado.
+                ox, oy = self.heads[pid]
+                direcao_atual = self.dirs[pid]
+                oposto = OPOSTO[direcao_atual]
+                wall_valido = False
+                for d, (dx, dy) in DELTA.items():
+                    if d == oposto:
+                        continue  # inversão ilegal não é permitida
                     nx, ny = ox + dx, oy + dy
-                else:
-                    nx, ny = nova_pos
-                wall_valido = (
-                    not (0 <= nx < self.width and 0 <= ny < self.height) or (nx, ny) in self.obstacles
-                )
+                    if not (0 <= nx < self.width and 0 <= ny < self.height) or (nx, ny) in self.obstacles:
+                        wall_valido = True
+                        break
                 if not wall_valido:
                     return AuditResult(
                         False,
                         "ELIMINACAO_FALSA_WALL",
-                        f"Eliminação WALL impossível para jogador {pid} em ({nx},{ny}) no ciclo {n}",
+                        f"Eliminação WALL impossível para jogador {pid} em ({ox},{oy}) no ciclo {n}",
                         tick=n,
                         player_id=pid,
                     )

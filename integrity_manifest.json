@@ -1,8 +1,8 @@
 {
   "algorithm": "sha256",
-  "bundle_hash": "56192498236fe1d825f31e4297cfb98669c01ff3b8fab024631fb2837f63a67e",
+  "bundle_hash": "5dabc26572d9c381b6e49834a2f017528bdeb2c3fb6889847736ea338aef74d0",
   "files": {
-    "common/anticheat.py": "1b14c545a9dea3234463814bd209c82e59ad207fda27e271ea3a17bdd2053a12",
+    "common/anticheat.py": "7958ad6e13aefcbb47971364841f5553fd81e8f0c2dd3c1c00e6bbaf59f858bb",
     "common/config.py": "01aceb9d67b2fe33cb2da36cffd46c2d83ee3832b644a6024283f9210995e1cd",
     "common/game_logic.py": "c80ae88071bef19ed8eeda42d8795ccf6b132a144806abeff2198ce8d6735aa2",
     "common/integrity.py": "c6fea60bf0f23118d1df9edf9d7a281e031f36bbca19bf694eac6ad8183bbe62",
