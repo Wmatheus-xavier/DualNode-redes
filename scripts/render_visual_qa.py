@@ -29,7 +29,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from peer.gfx.bikes import BikeManager
-from peer.gfx.camera import CameraRig, compute_chase_pose
+from peer.gfx.camera import CameraRig
 from peer.gfx.fx import FxManager
 from peer.gfx.hud import Hud
 from peer.gfx.palette import BG_COLOR, QUALITY_LEVELS, player_color

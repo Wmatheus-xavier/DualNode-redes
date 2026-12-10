@@ -88,16 +88,16 @@ def _worker_scene_suite(queue) -> None:
         scene = ArenaScene(base, 40, 20, quality="low")
         try:
             assert scene.bounds() == (-20.0, 20.0, -10.0, 10.0, WALL_HEIGHT)
-            assert WALL_HEIGHT == 0.0
+            assert abs(WALL_HEIGHT - 0.042) < 1e-6
             assert scene.grid_to_world(0, 0) == grid_to_world(0, 0, 40, 20)
             assert scene.world_to_grid(0.0, 0.0) == world_to_grid(0.0, 0.0, 40, 20)
             assert not scene.root.find("**/arena_floor").isEmpty()
-            assert not scene.root.find("**/arena_stars").isEmpty()
+            assert not scene.root.find("**/arena_megastructure").isEmpty()
             assert scene.root.find("**/arena_skyline").isEmpty()
             assert len(scene._wall_nodes) == 4
             for wn in scene._wall_nodes:
                 bmin, bmax = wn.getTightBounds()
-                assert bmax.z <= 0.02, f"Borda deve ser rente ao piso (sem parede vertical), z={bmax.z}"
+                assert bmax.z <= 0.06, f"Borda deve ser contencao baixa rente ao piso, z={bmax.z}"
             assert set(posicoes_iniciais(40, 20).keys()) == {0, 1, 2, 3}
         finally:
             scene.destroy()
@@ -110,7 +110,7 @@ def _worker_scene_suite(queue) -> None:
                 min_x, max_x, min_y, max_y, wall_h = sc.bounds()
                 assert abs((max_x - min_x) - w * CELL_SIZE) < 1e-6
                 assert abs((max_y - min_y) - h * CELL_SIZE) < 1e-6
-                assert wall_h == 0.0
+                assert abs(wall_h - WALL_HEIGHT) < 1e-6
                 sc.update(0.016, None)
                 sc.update(0.016, _frame_sintetico(w, h, PHASE_COUNTDOWN))
                 sc.update(0.016, _frame_sintetico(w, h, PHASE_PLAYING))

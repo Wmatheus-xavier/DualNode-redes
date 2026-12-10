@@ -248,7 +248,11 @@ class TestMotionPuro(unittest.TestCase):
                 tail = _tail_from_pose(p)
                 if prev_tail is not None:
                     salto = math.hypot(tail[0] - prev_tail[0], tail[1] - prev_tail[1])
-                    self.assertLess(salto, 0.20, f"Descontinuidade no rastro no tick {tick}: {salto}")
+                    self.assertLess(
+                        salto,
+                        0.16 + 0.36 * TAIL_OFFSET,
+                        f"Descontinuidade no rastro no tick {tick}: {salto}",
+                    )
                 prev_tail = tail
 
     def test_alpha_atrasado_ou_fora_de_ordem_nao_anda_para_tras(self):

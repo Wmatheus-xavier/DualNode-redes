@@ -172,6 +172,45 @@ def _worker_bikes_offscreen(q) -> None:
             bm.destroy()
             assert bm.root.isEmpty()
 
+        # 6) V2 asset real: recoloracao cirurgica apenas em neon_emissive, ocultacao de rotulo em CHASE e fallback procedural
+        bm_real = BikeManager(base, scene, quality="medium", use_real_asset=True)
+        bm_real.spawn(0, player_color(0))
+        bm_real.spawn(1, player_color(1))
+        rv0 = bm_real._bikes[0]
+        rv1 = bm_real._bikes[1]
+        assert rv0.is_real_asset and rv1.is_real_asset
+        assert len(rv0.real_neon_nodes) > 0 and len(rv0.real_chassis_nodes) > 0
+        c0_neon = tuple(rv0.real_neon_nodes[0].getColor())
+        c1_neon = tuple(rv1.real_neon_nodes[0].getColor())
+        assert c0_neon != c1_neon
+        # Chassi glossy/matte permanece escuro neutro (sem tingir carroceria inteira com a cor do jogador)
+        c0_body = tuple(rv0.real_chassis_nodes[0].getColor())
+        c1_body = tuple(rv1.real_chassis_nodes[0].getColor())
+        assert c0_body == c1_body
+        frame_chase = _make_frame(
+            my_pid=0,
+            names={0: "Alice", 1: "Bob"},
+            bikes={
+                0: BikeState(0, (5, 5), (6, 5), "R", True),
+                1: BikeState(1, (8, 5), (9, 5), "R", True),
+            },
+        )
+        poses_chase = {
+            0: Pose(6.0, 5.0, 270.0, 0.0, 12.0, True),
+            1: Pose(9.0, 5.0, 270.0, 0.0, 12.0, True),
+        }
+        bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="CHASE")
+        assert rv0.name_np is not None and rv0.name_np.isHidden()
+        assert rv1.name_np is not None and not rv1.name_np.isHidden()
+        bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="OVERVIEW")
+        assert not rv0.name_np.isHidden()
+        bm_real.destroy()
+
+        bm_fb = BikeManager(base, scene, quality="medium", use_real_asset=False)
+        bm_fb.spawn(0, player_color(0))
+        assert bm_fb._bikes[0].is_real_asset is False
+        bm_fb.destroy()
+
         q.put(("ok",))
     except Exception as exc:
         q.put(("err", repr(exc)))
