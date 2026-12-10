@@ -291,7 +291,7 @@ A moto de cada jogador aparece com um símbolo/cor próprio (`0`–`3`); rastros
 
 ## Interface 3D
 
-O DualNode conta com uma interface gráfica 3D opcional construída sobre **Panda3D** (geometria, texturas e shaders 100% procedurais), rodando em processo separado para nunca bloquear a thread de rede.
+O DualNode conta com uma interface gráfica 3D opcional construída sobre **Panda3D** (cenário monumental, piso espelhado, rastros incandescentes, piloto articulado e shaders GLSL), utilizando o modelo 3D real da moto carregado via `panda3d-gltf` com cache `.bam` e recoloração dinâmica exclusiva dos elementos neon por jogador, rodando em processo separado para nunca bloquear a thread de rede.
 
 ### Instalação opcional
 
@@ -322,12 +322,16 @@ python3 main.py --name Bob --ui terminal       # força o modo terminal clássic
 | Tecla | Ação |
 |-------|------|
 | `W` / `A` / `S` / `D` ou Setas | Virar a moto (em `CHASE`, `A`/`D` ou `←`/`→` giram relativo à moto) |
-| `C` | Alternar câmera (`OVERVIEW` ↔ `CHASE`, ou `SPECTATE` após eliminação) |
+| `C` | Alternar câmera (`CHASE` ↔ `OVERVIEW`, ou `SPECTATE` após eliminação) |
 | `TAB` | Trocar moto observada no modo `SPECTATE` |
 | `F3` | Mostrar/ocultar painel de depuração (FPS, frame time em ms, modo e fase) |
 | `Q` / `Esc` (ou fechar a janela) | Sair da partida |
 
 Mais detalhes de arquitetura, benchmark e execução headless em [`docs/UI3D.md`](docs/UI3D.md).
+
+### Créditos e Licença de Assets 3D
+
+- **Modelo da Moto**: **TRON MOTO SDC ( FREE ) by SDC PERFORMANCE™ (Creative Commons Attribution)** — licenciado sob [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Os materiais originais de carroceria (preto glossy/fosco e aço) são preservados, com recoloração dinâmica apenas das faixas e aros emissivos por jogador.
 
 ## 8. Regras e simulação do jogo
 

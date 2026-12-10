@@ -457,7 +457,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
                     if bike_st is not None and bike_st.reason != "DISC":
                         fx.emit_wreck_sparks(pid, (wx, wy), player_color(pid))
 
-            bikes.apply(poses, frame=frame, dt=dt)
+            bikes.apply(poses, frame=frame, dt=dt, camera_mode=camera.mode)
             scene.set_bike_lights(bikes.active_bike_lights(frame))
             scene.update(dt, frame)
             trails.update(poses, frame)

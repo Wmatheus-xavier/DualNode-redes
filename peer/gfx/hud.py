@@ -143,8 +143,8 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
     badge_w = min(0.52, asp * 0.34)
     badge_x1 = asp - margin_x
     badge_x0 = badge_x1 - badge_w
-    top_z1 = 0.965
-    top_z0 = 0.820
+    top_z1 = 0.968
+    top_z0 = 0.862
 
     # Cartões do placar distribuídos da esquerda até antes do badge
     cards_left = -asp + margin_x
@@ -164,14 +164,14 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
 
     # Feed de eventos na faixa logo abaixo dos cartões, ainda acima de 0.68
     feed_positions = [
-        (-asp + margin_x, 0.768),
-        (-asp + margin_x, 0.710),
+        (-asp + margin_x, 0.805),
+        (-asp + margin_x, 0.748),
     ]
 
     # Painel F3 no canto superior direito, abaixo do badge e acima de 0.68
     dbg_w = min(0.86, asp * 0.56)
-    debug_box = (asp - margin_x - dbg_w, asp - margin_x, 0.692, 0.798)
-    debug_text_pos = (asp - margin_x - 0.02, 0.735)
+    debug_box = (asp - margin_x - dbg_w, asp - margin_x, 0.710, 0.816)
+    debug_text_pos = (asp - margin_x - 0.02, 0.753)
 
     # Barra inferior abaixo de -0.82
     status_pos = (0.0, -0.882)
@@ -420,14 +420,14 @@ class Hud:
 
         self._root = self.base.aspect2d.attachNewNode("dualnode_hud_root")
 
-        # 4 cartões de placar pré-alocados (estilo vidro escuro espacial com filete elétrico)
+        # 4 cartões de placar pré-alocados (faixas minimalistas translúcidas)
         for i in range(4):
             grp = self._root.attachNewNode(f"hud_card_{i}")
-            bg = _make_card_np(grp, f"card_bg_{i}", (0.0, 1.0, 0.0, 1.0), (0.008, 0.018, 0.048, 0.78), 10)
+            bg = _make_card_np(grp, f"card_bg_{i}", (0.0, 1.0, 0.0, 1.0), (0.006, 0.014, 0.028, 0.38), 10)
             bar = _make_card_np(grp, f"card_bar_{i}", (0.0, 0.032, 0.0, 1.0), (0.0, 0.9, 1.0, 0.96), 11)
-            border = _make_border_np(grp, f"card_bd_{i}", (0.0, 1.0, 0.0, 1.0), (0.14, 0.56, 0.96, 0.76), 1.8, 11)
-            name_tn, name_np = _make_text_node(grp, f"card_name_{i}", "left", 0.040, 12, font=hud_font)
-            state_tn, state_np = _make_text_node(grp, f"card_state_{i}", "left", 0.032, 12, font=hud_font)
+            border = _make_border_np(grp, f"card_bd_{i}", (0.0, 1.0, 0.0, 1.0), (0.14, 0.56, 0.96, 0.18), 1.2, 11)
+            name_tn, name_np = _make_text_node(grp, f"card_name_{i}", "left", 0.035, 12, font=hud_font)
+            state_tn, state_np = _make_text_node(grp, f"card_state_{i}", "left", 0.028, 12, font=hud_font)
             grp.hide()
             self._cards.append({
                 "root": grp,
@@ -444,10 +444,10 @@ class Hud:
 
         # Badge de ciclo + modo de câmera (canto superior direito)
         b_grp = self._root.attachNewNode("hud_badge")
-        b_bg = _make_card_np(b_grp, "badge_bg", (0.0, 1.0, 0.0, 1.0), (0.008, 0.018, 0.052, 0.78), 10)
-        b_bd = _make_border_np(b_grp, "badge_bd", (0.0, 1.0, 0.0, 1.0), (0.12, 0.62, 1.00, 0.86), 1.8, 11)
-        tick_tn, tick_np = _make_text_node(b_grp, "badge_tick", "center", 0.042, 12, font=hud_font)
-        cam_tn, cam_np = _make_text_node(b_grp, "badge_cam", "center", 0.032, 12, font=hud_font)
+        b_bg = _make_card_np(b_grp, "badge_bg", (0.0, 1.0, 0.0, 1.0), (0.006, 0.014, 0.028, 0.38), 10)
+        b_bd = _make_border_np(b_grp, "badge_bd", (0.0, 1.0, 0.0, 1.0), (0.12, 0.62, 1.00, 0.22), 1.2, 11)
+        tick_tn, tick_np = _make_text_node(b_grp, "badge_tick", "center", 0.036, 12, font=hud_font)
+        cam_tn, cam_np = _make_text_node(b_grp, "badge_cam", "center", 0.028, 12, font=hud_font)
         self._badge = {
             "root": b_grp,
             "bg": b_bg,
@@ -460,8 +460,8 @@ class Hud:
 
         # Feed de eventos (máx 2 linhas logo abaixo dos cartões)
         for i in range(MAX_FEED_ITEMS):
-            tn, np = _make_text_node(self._root, f"hud_feed_{i}", "left", 0.036, 12, font=hud_font)
-            tn.setCardColor(0.008, 0.016, 0.044, 0.68)
+            tn, np = _make_text_node(self._root, f"hud_feed_{i}", "left", 0.034, 12, font=hud_font)
+            tn.setCardColor(0.006, 0.014, 0.028, 0.38)
             tn.setCardAsMargin(0.18, 0.24, 0.06, 0.06)
             tn.setCardDecal(True)
             np.hide()
@@ -469,27 +469,27 @@ class Hud:
 
         # Painel de depuração (F3)
         d_grp = self._root.attachNewNode("hud_debug")
-        d_bg = _make_card_np(d_grp, "dbg_bg", (0.0, 1.0, 0.0, 1.0), (0.008, 0.018, 0.046, 0.80), 10)
-        d_bd = _make_border_np(d_grp, "dbg_bd", (0.0, 1.0, 0.0, 1.0), (0.18, 0.86, 0.60, 0.82), 1.4, 11)
-        d_tn, d_np = _make_text_node(d_grp, "dbg_txt", "right", 0.032, 12, font=hud_font)
+        d_bg = _make_card_np(d_grp, "dbg_bg", (0.0, 1.0, 0.0, 1.0), (0.006, 0.014, 0.028, 0.56), 10)
+        d_bd = _make_border_np(d_grp, "dbg_bd", (0.0, 1.0, 0.0, 1.0), (0.18, 0.86, 0.60, 0.32), 1.2, 11)
+        d_tn, d_np = _make_text_node(d_grp, "dbg_txt", "right", 0.031, 12, font=hud_font)
         d_grp.hide()
         self._debug_group = {"root": d_grp, "bg": d_bg, "border": d_bd, "tn": d_tn, "np": d_np}
 
         # Linha de status + dica de controles na faixa inferior
         s_grp = self._root.attachNewNode("hud_status")
-        s_bg = _make_card_np(s_grp, "status_bg", (-1.0, 1.0, -0.034, 0.034), (0.008, 0.018, 0.048, 0.80), 10)
-        s_bd = _make_border_np(s_grp, "status_bd", (-1.0, 1.0, -0.034, 0.034), (0.14, 0.64, 1.00, 0.84), 1.5, 11)
-        s_tn, s_np = _make_text_node(s_grp, "status_txt", "center", 0.039, 12, font=hud_font)
+        s_bg = _make_card_np(s_grp, "status_bg", (-1.0, 1.0, -0.032, 0.032), (0.008, 0.018, 0.038, 0.48), 10)
+        s_bd = _make_border_np(s_grp, "status_bd", (-1.0, 1.0, -0.032, 0.032), (0.14, 0.64, 1.00, 0.36), 1.2, 11)
+        s_tn, s_np = _make_text_node(s_grp, "status_txt", "center", 0.038, 12, font=hud_font)
         s_grp.hide()
         self._status_group = {"root": s_grp, "bg": s_bg, "border": s_bd, "tn": s_tn, "np": s_np}
 
         c_grp = self._root.attachNewNode("hud_controls_grp")
-        c_bg = _make_card_np(c_grp, "ctrl_bg", (-1.0, 1.0, -0.025, 0.025), (0.008, 0.018, 0.048, 0.78), 10)
-        c_bd = _make_border_np(c_grp, "ctrl_bd", (-1.0, 1.0, -0.025, 0.025), (0.14, 0.60, 0.96, 0.72), 1.3, 11)
+        c_bg = _make_card_np(c_grp, "ctrl_bg", (-1.0, 1.0, -0.022, 0.022), (0.006, 0.014, 0.028, 0.34), 10)
+        c_bd = _make_border_np(c_grp, "ctrl_bd", (-1.0, 1.0, -0.022, 0.022), (0.14, 0.60, 0.96, 0.18), 1.0, 11)
         self._controls_tn, self._controls_np = _make_text_node(
-            c_grp, "hud_controls", "center", 0.030, 12, font=hud_font
+            c_grp, "hud_controls", "center", 0.029, 12, font=hud_font
         )
-        self._controls_tn.setTextColor(0.80, 0.91, 1.00, 0.96)
+        self._controls_tn.setTextColor(0.76, 0.88, 0.96, 0.78)
         self._controls_group = {"root": c_grp, "bg": c_bg, "border": c_bd}
 
         # Contagem regressiva grande central
@@ -546,12 +546,12 @@ class Hud:
             c["border"].setPos(x0, 0.0, z0)
             c["border"].setScale(w, 1.0, h)
 
-            name_scale = 0.040 if w >= 0.48 else 0.035
-            state_scale = 0.032 if w >= 0.48 else 0.028
+            name_scale = 0.035 if w >= 0.48 else 0.031
+            state_scale = 0.028 if w >= 0.48 else 0.025
             c["name_np"].setScale(name_scale)
-            c["name_np"].setPos(x0 + 0.038, 0.0, z1 - 0.055)
+            c["name_np"].setPos(x0 + 0.034, 0.0, z1 - 0.042)
             c["state_np"].setScale(state_scale)
-            c["state_np"].setPos(x0 + 0.038, 0.0, z0 + 0.030)
+            c["state_np"].setPos(x0 + 0.034, 0.0, z0 + 0.022)
 
         bx0, bx1, bz0, bz1 = lay["badge"]
         bw, bh = bx1 - bx0, bz1 - bz0
@@ -560,10 +560,10 @@ class Hud:
         self._badge["border"].setPos(bx0, 0.0, bz0)
         self._badge["border"].setScale(bw, 1.0, bh)
         b_cx = 0.5 * (bx0 + bx1)
-        self._badge["tick_np"].setScale(0.042 if bw >= 0.44 else 0.036)
-        self._badge["tick_np"].setPos(b_cx, 0.0, bz1 - 0.056)
-        self._badge["cam_np"].setScale(0.032 if bw >= 0.44 else 0.027)
-        self._badge["cam_np"].setPos(b_cx, 0.0, bz0 + 0.028)
+        self._badge["tick_np"].setScale(0.036 if bw >= 0.44 else 0.031)
+        self._badge["tick_np"].setPos(b_cx, 0.0, bz1 - 0.043)
+        self._badge["cam_np"].setScale(0.028 if bw >= 0.44 else 0.024)
+        self._badge["cam_np"].setPos(b_cx, 0.0, bz0 + 0.021)
 
         for i, (fx, fz) in enumerate(lay["feed_positions"]):
             if i < len(self._feed_nodes):
@@ -644,16 +644,16 @@ class Hud:
                 card["state_tn"].setTextColor(0.32 + 0.68 * r, 0.32 + 0.68 * g, 0.32 + 0.68 * b, 1.0)
                 card["bar"].setColor(r, g, b, 0.96)
                 card["bg"].setColor(
-                    0.012 + 0.035 * r if is_me else 0.008,
-                    0.028 + 0.040 * g if is_me else 0.018,
-                    0.072 + 0.045 * b if is_me else 0.048,
-                    0.84 if is_me else 0.76,
+                    0.010 + 0.028 * r if is_me else 0.006,
+                    0.022 + 0.032 * g if is_me else 0.014,
+                    0.052 + 0.036 * b if is_me else 0.028,
+                    0.44 if is_me else 0.34,
                 )
                 card["border"].setColorScale(
                     r if is_me else r * 0.72,
                     g if is_me else g * 0.72,
                     b if is_me else b * 0.72,
-                    0.98 if is_me else 0.78,
+                    0.26 if is_me else 0.14,
                 )
             else:
                 card["name_tn"].setTextColor(0.76, 0.80, 0.88, 0.94)
@@ -661,8 +661,8 @@ class Hud:
                 card["state_tn"].setText(f"ELIM ({tag})")
                 card["state_tn"].setTextColor(1.00, 0.50, 0.50, 0.96)
                 card["bar"].setColor(r * 0.55, g * 0.55, b * 0.55, 0.88)
-                card["bg"].setColor(0.018, 0.022, 0.038, 0.82)
-                card["border"].setColorScale(0.62, 0.28, 0.34, 0.80)
+                card["bg"].setColor(0.012, 0.016, 0.028, 0.34)
+                card["border"].setColorScale(0.62, 0.28, 0.34, 0.20)
 
     def _update_badge(self, frame: FrameState) -> None:
         if frame.tick > 0:
@@ -693,7 +693,7 @@ class Hud:
             r, g, b = item.color
             tn.setText(f"> {item.text}")
             tn.setTextColor(r, g, b, alpha)
-            tn.setCardColor(0.01, 0.03, 0.08, 0.72 * alpha)
+            tn.setCardColor(0.008, 0.020, 0.045, 0.42 * alpha)
             np.show()
 
     def _update_debug_panel(self, frame: FrameState) -> None:
