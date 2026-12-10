@@ -200,8 +200,17 @@ def novo_estado(width, height, pids, max_trail_length=50, trail_fade_percent=0.1
     trails = {}
     obstacles = set()
     
+    # Adiciona bordas como obstáculos para todos os tamanhos de arena
+    for x in range(width):
+        obstacles.add((x, 0))
+        obstacles.add((x, height - 1))
+    for y in range(height):
+        obstacles.add((0, y))
+        obstacles.add((width - 1, y))
+    
     if width == 140 and height == 100:
-        obstacles, _ = gerar_mapa_21(width, height)
+        extra_obstacles, _ = gerar_mapa_21(width, height)
+        obstacles.update(extra_obstacles)
     
     for p in pids:
         x, y, d = spawns[p]
@@ -297,17 +306,14 @@ def step(estado, direcoes, desconectados, n):
     # 5) Atualiza rastros FIFO para quem sobreviveu
     trails_novos = {}
     for p in estado["alive"]:
-        if p in eliminados:
-            # Para eliminados, mantém o rastro congelado (não adiciona nova posição)
+        if not estado["alive"][p] or p in eliminados:
+            # Para mortos ou eliminados neste ciclo, mantém o rastro congelado (não adiciona nova posição)
             if p in estado.get("trails", {}):
                 trails_novos[p] = estado["trails"][p]
             continue
-        # Adiciona nova posição da cabeça ao rastro
+        # Adiciona nova posição da cabeça ao rastro (apenas a nova posição)
         trail_atual = estado.get("trails", {}).get(p, [])
-        novo_trail = trail_atual + [estado["heads"][p]]  # posição ANTIGA vira rastro
-        # Se moveu, adiciona nova posição
-        novo_x, novo_y = alvos[p]
-        novo_trail.append((novo_x, novo_y))
+        novo_trail = trail_atual + [alvos[p]]  # apenas a nova posição vira rastro
         # FIFO: remove cauda se excedeu max_trail_length
         if len(novo_trail) > estado.get("max_trail_length", 50):
             novo_trail = novo_trail[-estado["max_trail_length"]:]
@@ -332,7 +338,7 @@ def step(estado, direcoes, desconectados, n):
         if len(trail) > fade_len:
             trail_fade_info[p] = trail[-fade_len:]  # células em fade (cauda)
 
-    registro = {"n": n, "mv": mv, "el": el, "end": fim}
+    registro = {"n": n, "mv": mv, "el": el, "end": fim, "trails": trails_novos}
     if trail_fade_info:
         registro["trail_fade"] = trail_fade_info
     return registro
@@ -363,32 +369,15 @@ def aplicar_registro(estado, registro):
         heads[p] = (x, y)
         cells[(x, y)] = p
 
-    # Atualiza rastros FIFO
-    trails_novos = {}
-    for p in heads:
-        if p in registro.get("trail_fade", {}):
-            # Jogador tem fade info - reconstruir trail completo não é necessário
-            # apenas mantemos o trail existente (o host já fez a poda)
-            trail_atual = trails.get(p, [])
-            # Adiciona nova cabeça
-            trail_atual.append((x, y))
-            if len(trail_atual) > max_trail_length:
-                trail_atual = trail_atual[-max_trail_length:]
-            trails_novos[p] = trail_atual
-        elif p in trails:
-            # Sem movimento novo, mantém trail existente
-            trails_novos[p] = trails[p]
-    
-    # Quem foi eliminado: marca como morto (o rastro permanece no estado.trails)
+    # Atualiza rastros FIFO usando os trails do registro (já atualizados pelo step)
+    trails_novos = dict(registro.get("trails", {}))
+
+    # Quem foi eliminado: marca como morto (o rastro permanece congelado)
     for p, motivo in registro["el"]:
         alive[p] = False
-        if p in trails:
-            trails_novos[p] = trails[p]  # rastro congelado permanece
-
-    # Mescla trails antigos para quem não está em trails_novos
-    for p, trail in trails.items():
-        if p not in trails_novos:
-            trails_novos[p] = trail
+        # O rastro do eliminado já está no registro["trails"], apenas garante que está em trails_novos
+        if p in registro.get("trails", {}):
+            pass  # já está em trails_novos via dict(registro.get("trails", {}))
 
     return {"width": estado["width"], "height": estado["height"],
             "heads": heads, "dirs": dirs, "alive": alive, "cells": cells,

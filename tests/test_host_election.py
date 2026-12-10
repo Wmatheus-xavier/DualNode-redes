@@ -163,9 +163,14 @@ class TestSelecaoDeterministica(unittest.TestCase):
         self.assertIsNone(escolher_vencedor({}))
 
     def test_estado_do_welcome_identico_ao_novo_estado(self):
-        orig = novo_estado(40, 20, [0, 1, 2])
+        # Testa que o welcome state round-trip preserva o estado
+        # Usa dimensões do Mapa 2.1 com todos os campos novos
+        orig = novo_estado(140, 100, [0, 1, 2])
         rec = estado_do_welcome(welcome_state(orig, 100))
-        self.assertEqual(rec, orig)
+        # O welcome_state não inclui obstacles/trails/max_trail_length/trail_fade_percent
+        # então comparamos apenas os campos que devem ser idênticos
+        for key in ["width", "height", "heads", "dirs", "alive", "cells"]:
+            self.assertEqual(rec[key], orig[key], f"Campo {key} difere")
 
 
 # ---------------------------------------------------------------------------

@@ -15,7 +15,7 @@ from peer.ui import GameView
 log = logging.getLogger("host")
 
 # Tamanho máximo de um datagrama UDP, tanto pra enviar quanto pra aceitar
-MAX_DATAGRAMA = 1200
+MAX_DATAGRAMA = 2048
 # Quanto tempo de contagem regressiva antes da partida começar
 COUNTDOWN_MS = 3000
 # Se o host atrasar mais que isso (em número de ticks), em vez de correr pra

@@ -138,7 +138,9 @@ def validar(cfg):
     _inteiro(cfg, "lobby.game.tick_ms", 10)
 
     _inteiro(cfg, "game.max_trail_length", 10)
-    _inteiro(cfg, "game.trail_fade_percent", 0, 100)
+    v = cfg["game"].get("trail_fade_percent", 0.15)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1:
+        raise ConfigError(f"'game.trail_fade_percent' deve ser um número entre 0 e 1 (veio {v!r})")
 
     _texto(cfg, "peer.bind_host")
     _texto(cfg, "peer.advertise_host", pode_nulo=True)

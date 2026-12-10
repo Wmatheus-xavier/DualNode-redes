@@ -224,7 +224,7 @@ class TestLobby(unittest.TestCase):
         self.assertTrue(all(m == msgs[0] for m in msgs))
         m = msgs[0]
         self.assertEqual(m["host_slot"], 0)
-        self.assertEqual(m["config"], {"width": 40, "height": 20, "tick_ms": 100})
+        self.assertEqual(m["config"], {"width": 140, "height": 100, "tick_ms": 100})
         self.assertEqual([q["slot"] for q in m["players"]], [0, 1, 2])
         for q in m["players"]:
             ipaddress.IPv4Address(q["host"])       # IP numérico, nunca "localhost"

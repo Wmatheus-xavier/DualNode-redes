@@ -97,7 +97,7 @@ class TestEnviar(Base):
 
     def test_mensagem_grande_demais_nao_e_enviada(self):
         gigante = proto.hello("m7", 1)
-        gigante["lixo"] = "x" * 2000
+        gigante["lixo"] = "x" * 3000
         self.assertFalse(self.cli.enviar(gigante))
         self.host.settimeout(0.2)
         with self.assertRaises(socket.timeout):

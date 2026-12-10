@@ -2,7 +2,7 @@
 import json
 
 PROTOCOL_VERSION = 1
-MAX_UDP_SIZE = 1200
+MAX_UDP_SIZE = 2048
 MAX_LINE_SIZE = 4096
 VALID_DIRS = ("U", "D", "L", "R")
 
