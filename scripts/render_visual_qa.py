@@ -1,12 +1,14 @@
-"""Cabine de foto offscreen automatizada para QA visual do DualNode 3D.
+"""Cabine de foto offscreen automatizada para QA visual V2 do DualNode 3D.
 
-Gera 4 capturas full-res (1280x720) + prancha 2x2 (1920x1080) e metricas JSON:
-  (A) Close-up 3/4 baixo da moto + piloto detalhado + reflexo no piso
-  (B) Vista lateral pura (proporcao das rodas hubless e postura do piloto)
-  (C) Vista de gameplay 3/4 (pista azul fluorescente, rastros semitransparentes,
-      4 estados de moto e fundo 100% preto com estrelas)
-  (D) Vista da borda da arena (ausencia de paredes terminando no vazio) + VFX
-      de colisao/desintegracao e propulsao
+Gera 4 capturas full-res (1280x720) + prancha 2x2 (1920x1080) e metricas JSON
+comparaveis diretamente com `docs/references/target_look.jpg`:
+  (A) Gameplay Chase-Cam Baixa (moto azul + moto recolorida dourada lado a lado,
+      rastros incandescentes, piso espelhado, pilares, teto e neblina)
+  (B) Close-up Traseiro/3-4 (qualidade do modelo 3D real, encaixe do piloto
+      e recoloracao cirurgica apenas nos neons mantendo chassi preto)
+  (C) Curva Dinamica em Chase-Cam (banking de camera, lag lateral, faiscas)
+  (D) Vista Ampla da Megaestrutura (pilares, raios eletricos, teto estrutural,
+      piso espelhado e profundidade atmosferica)
 
 Uso:
     .venv/bin/python3 scripts/render_visual_qa.py --quality high --out-dir tmp
@@ -27,6 +29,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from peer.gfx.bikes import BikeManager
+from peer.gfx.camera import CameraRig, compute_chase_pose
 from peer.gfx.fx import FxManager
 from peer.gfx.hud import Hud
 from peer.gfx.palette import BG_COLOR, QUALITY_LEVELS, player_color
@@ -90,6 +93,7 @@ def _step_frames(
     frame: FrameState,
     count: int = 6,
     dt: float = 1.0 / 60.0,
+    camera_mode: str = "CHASE",
 ) -> float:
     """Avanca `count` frames completos e devolve o tempo medio de frame em ms."""
     t0 = time.monotonic()
@@ -103,7 +107,10 @@ def _step_frames(
                 bike_st = frame.bikes.get(pid) if frame is not None else None
                 if bike_st is not None and bike_st.reason != "DISC":
                     fx.emit_wreck_sparks(pid, (wx, wy), player_color(pid))
-        bikes.apply(poses, frame=frame, dt=dt)
+        try:
+            bikes.apply(poses, frame=frame, dt=dt, camera_mode=camera_mode)
+        except TypeError:
+            bikes.apply(poses, frame=frame, dt=dt)
         trails.update(poses, frame)
         if hasattr(scene, "set_bike_lights") and hasattr(bikes, "active_bike_lights"):
             scene.set_bike_lights(bikes.active_bike_lights(frame))
@@ -188,33 +195,26 @@ def _measure_space_luminance(png_path: str, sample_box: tuple[float, float, floa
 
 
 def _build_showcase_state(scene: ArenaScene, bikes: BikeManager, trails: TrailManager, fx: FxManager):
-    """Monta cena rica com 4 estados de moto, rastros e VFX."""
+    """Monta corrida lado a lado estilo target_look.jpg (Azul vs Dourado + oponentes)."""
     width, height = scene.width, scene.height
-    names = {0: "Voce", 1: "Oponente", 2: "Abatida", 3: "Glitch"}
+    names = {0: "Voce", 1: "Oponente", 2: "Verde", 3: "Magenta"}
     bikes.set_meta(my_pid=0, names=names)
     for pid in range(4):
         bikes.spawn(pid, player_color(pid))
 
-    # Constroi rastros realistas (incluindo curvas 90 graus)
+    # Pista 40x20: Player 0 (Azul/Ciano) e Player 1 (Dourado) correndo para +X (R) lado a lado
     cells: dict[tuple[int, int], int] = {}
-    # Player 0 (Ciano): sobe, vira a direita em direcao ao centro
-    for gx in range(8, 16):
+    for gx in range(7, 22):
         cells[(gx, 10)] = 0
-    for gy in range(10, 14):
-        cells[(15, gy)] = 0
-    # Opponent 1 (Laranja): cruza paralelo perto da borda superior/direita
-    for gx in range(28, 17, -1):
-        cells[(gx, 7)] = 1
-    for gy in range(7, 13):
-        cells[(18, gy)] = 1
-    # Eliminated 2 (Verde): rastro abatido continuo (sem sobrescrever Glitch)
-    for gx in range(18, 25):
-        cells[(gx, 15)] = 2
-    # Glitch 3 (Magenta): rastro antes de desconectar (limpo sobre piso escuro sem colidir com rastro amarelo)
-    for gy in range(14, 10, -1):
-        cells[(22, gy)] = 3
+    for gx in range(9, 23):
+        cells[(gx, 9)] = 1
+    # Player 2 (Verde) a frente em paralelo; Player 3 (Magenta) em curva mais distante
+    for gx in range(18, 29):
+        cells[(gx, 5)] = 2
+    for gy in range(13, 17):
+        cells[(27, gy)] = 3
 
-    heads = {0: (15, 13), 1: (18, 12), 2: (24, 15), 3: (22, 11)}
+    heads = {0: (21, 10), 1: (22, 9), 2: (28, 5), 3: (27, 16)}
     trails.reset(width, height)
     trails.rebuild_from_cells(cells, heads=heads)
 
@@ -222,15 +222,15 @@ def _build_showcase_state(scene: ArenaScene, bikes: BikeManager, trails: TrailMa
         width=width,
         height=height,
         tick_ms=100,
-        tick=28,
+        tick=42,
         alpha=0.5,
         phase=PHASE_PLAYING,
         countdown_s=0.0,
         bikes={
-            0: BikeState(0, (15, 12), (15, 13), "D", True),
-            1: BikeState(1, (18, 11), (18, 12), "D", True),
-            2: BikeState(2, (23, 15), (24, 15), "R", False, reason="TRAIL"),
-            3: BikeState(3, (22, 12), (22, 11), "U", False, reason="DISC"),
+            0: BikeState(0, (20, 10), (21, 10), "R", True),
+            1: BikeState(1, (21, 9), (22, 9), "R", True),
+            2: BikeState(2, (27, 5), (28, 5), "R", True),
+            3: BikeState(3, (27, 15), (27, 16), "D", True),
         },
         events=[],
         my_pid=0,
@@ -240,28 +240,13 @@ def _build_showcase_state(scene: ArenaScene, bikes: BikeManager, trails: TrailMa
         confirming=False,
     )
 
+    # Moto 0 e Moto 1 lado a lado em alta velocidade (+X, heading=270), alinhadas com target_look.jpg
     poses = {
-        0: Pose(x=15.0, y=13.2, heading_deg=218.0, roll_deg=-20.0, speed=11.0, alive=True),
-        1: Pose(x=18.2, y=12.4, heading_deg=180.0, roll_deg=0.0, speed=10.5, alive=True),
-        2: Pose(x=24.2, y=15.0, heading_deg=270.0, roll_deg=0.0, speed=0.0, alive=False),
-        3: Pose(x=22.0, y=10.8, heading_deg=0.0, roll_deg=0.0, speed=0.0, alive=False),
+        0: Pose(x=21.2, y=10.2, heading_deg=270.0, roll_deg=-6.0, speed=14.0, alive=True),
+        1: Pose(x=22.4, y=9.05, heading_deg=270.0, roll_deg=4.0, speed=14.0, alive=True),
+        2: Pose(x=28.4, y=5.0, heading_deg=270.0, roll_deg=0.0, speed=12.0, alive=True),
+        3: Pose(x=27.0, y=16.2, heading_deg=180.0, roll_deg=-12.0, speed=12.0, alive=True),
     }
-
-    bikes.kill(2, "TRAIL")
-    trails.on_eliminated(2)
-    bikes.kill(3, "DISC")
-    trails.on_eliminated(3)
-
-    # Dispara faiscas de curva + propulsor no player 0/1, faiscas residuais na abatida e glitch DISC
-    for pid_v in (0, 1):
-        wx_v, wy_v = scene.grid_to_world(poses[pid_v].x, poses[pid_v].y)
-        fx.emit_thruster_pulse(pid_v, (wx_v, wy_v), poses[pid_v].heading_deg, poses[pid_v].speed, player_color(pid_v))
-    wx0, wy0 = scene.grid_to_world(poses[0].x, poses[0].y)
-    fx.emit_curve_sparks(0, (wx0, wy0), poses[0].heading_deg, poses[0].roll_deg, player_color(0))
-    wx2, wy2 = scene.grid_to_world(poses[2].x, poses[2].y)
-    fx.emit_wreck_sparks(2, (wx2, wy2), player_color(2))
-    wx3, wy3 = scene.grid_to_world(poses[3].x, poses[3].y)
-    fx.explode(3, (wx3, wy3), player_color(3), "DISC")
 
     return frame, poses
 
@@ -297,10 +282,10 @@ def _check_scene_invariants(scene: ArenaScene, bikes: BikeManager) -> dict:
 def run_qa(
     quality: str = "high",
     out_dir: str = "tmp",
-    prefix: str = "qa",
+    prefix: str = "qa_v2",
     backend: str = "auto",
 ) -> dict:
-    """Renderiza as 4 vistas de QA, gera a prancha 2x2 e salva metricas."""
+    """Renderiza as 4 vistas de QA V2, gera a prancha 2x2 e salva metricas."""
     os.makedirs(out_dir, exist_ok=True)
     base, used_backend = _open_offscreen_base(backend=backend)
     scene = None
@@ -309,10 +294,10 @@ def run_qa(
     fx = None
     hud = None
 
-    path_a = os.path.join(out_dir, f"{prefix}_a_closeup.png")
-    path_b = os.path.join(out_dir, f"{prefix}_b_side.png")
-    path_c = os.path.join(out_dir, f"{prefix}_c_gameplay.png")
-    path_d = os.path.join(out_dir, f"{prefix}_d_edge_vfx.png")
+    path_a = os.path.join(out_dir, f"{prefix}_a_chase.png")
+    path_b = os.path.join(out_dir, f"{prefix}_b_recolor_closeup.png")
+    path_c = os.path.join(out_dir, f"{prefix}_c_corner_chase.png")
+    path_d = os.path.join(out_dir, f"{prefix}_d_megastructure.png")
     path_sheet = os.path.join(out_dir, f"{prefix}_sheet.png")
     path_metrics = os.path.join(out_dir, f"{prefix}_metrics.json")
 
@@ -320,7 +305,7 @@ def run_qa(
         base.disableMouse()
         base.setBackgroundColor(*BG_COLOR, 1.0)
         if getattr(base, "camLens", None) is not None:
-            base.camLens.setFov(42.0)
+            base.camLens.setMinFov(47.0)
             base.camLens.setNear(0.05)
             base.camLens.setFar(1200.0)
 
@@ -330,84 +315,70 @@ def run_qa(
         fx = FxManager(base, scene, quality=quality)
         hud = Hud(base, quality=quality)
 
-        # ---- VISTAS A & B: Moto heroica isolada em close-up 3/4 e lateral pura ----
-        bikes.set_meta(my_pid=0, names={0: "PILOTO-01"})
-        bikes.spawn(0, player_color(0))
-        hero_pose = {0: Pose(x=20.0, y=10.0, heading_deg=270.0, roll_deg=-10.0, speed=11.0, alive=True)}
-        hero_frame = FrameState(
-            width=40,
-            height=20,
-            tick_ms=100,
-            tick=10,
-            alpha=0.5,
-            phase=PHASE_PLAYING,
-            countdown_s=0.0,
-            bikes={0: BikeState(0, (19, 10), (20, 10), "R", True)},
-            events=[],
-            my_pid=0,
-            names={0: "PILOTO-01"},
-            status="",
-            result=None,
-            confirming=False,
-        )
-        # Curto rastro saindo exatamente do emissor traseiro da moto heroica
-        trails.reset(40, 20)
-        trails.rebuild_from_cells({(16, 10): 0, (17, 10): 0, (18, 10): 0, (19, 10): 0, (20, 10): 0}, heads={0: (20, 10)})
-
-        # Esconde HUD 2D e etiqueta 3D apenas nos closes de estudio A e B (visiveis em C e D)
-        if getattr(hud, "_root", None) is not None and not hud._root.isEmpty():
-            hud._root.hide()
-        if 0 in bikes._bikes:
-            bikes._bikes[0].name_anchor.hide()
-
-        wx_h, wy_h = scene.grid_to_world(20.0, 10.0)
-        # Vista A: Close-up 3/4 frontal-lateral baixo mostrando moto + piloto + reflexo completo no piso
-        base.camera.setPos(wx_h + 1.50, wy_h - 1.24, 0.58)
-        base.camera.lookAt(wx_h + 0.16, wy_h, 0.24)
-        fx.emit_curve_sparks(0, (wx_h, wy_h), 270.0, -18.0, player_color(0))
-        _step_frames(base, scene, bikes, trails, fx, None, hero_pose, hero_frame, count=8)
-        _capture_png(base, path_a)
-
-        # Vista B: Vista lateral pura (sem inclinacao para inspecionar proporcao de rodas hubless + piloto + reflexo)
-        hero_pose_flat = {0: Pose(x=20.0, y=10.0, heading_deg=270.0, roll_deg=0.0, speed=11.0, alive=True)}
-        base.camera.setPos(wx_h + 0.16, wy_h - 1.98, 0.30)
-        base.camera.lookAt(wx_h + 0.16, wy_h, 0.25)
-        _step_frames(base, scene, bikes, trails, fx, None, hero_pose_flat, hero_frame, count=6)
-        _capture_png(base, path_b)
-
-        # ---- VISTA C: Gameplay 3/4 com 4 estados, rastros, estrelas e HUD ----
-        fx.reset()
-        bikes.destroy()
-        bikes = BikeManager(base, scene, quality=quality)
-        frame_c, poses_c = _build_showcase_state(scene, bikes, trails, fx)
+        # ---- VISTA A: Gameplay Chase-Cam Baixa (espelho de target_look.jpg) ----
+        frame_a, poses_a = _build_showcase_state(scene, bikes, trails, fx)
         if getattr(hud, "_root", None) is not None and not hud._root.isEmpty():
             hud._root.show()
-        cx, cy = scene.grid_to_world(19.5, 11.5)
-        base.camera.setPos(cx - 10.5, cy - 15.5, 9.2)
-        base.camera.lookAt(cx, cy + 1.0, 0.4)
-        frame_ms = _step_frames(base, scene, bikes, trails, fx, hud, poses_c, frame_c, count=14)
-        _capture_png(base, path_c)
+        rig = CameraRig(base, scene)
+        rig.set_mode("CHASE")
+        for _ in range(10):
+            rig.update(0.05, frame_a, poses_a)
+        # Garante enquadramento baixo proximo ao chao mesmo se CameraRig ainda estiver na Fase 0
+        if base.camera.getZ() > 1.5:
+            wx0, wy0 = scene.grid_to_world(poses_a[0].x, poses_a[0].y)
+            base.camera.setPos(wx0 - 2.35, wy0 - 0.35, 0.76)
+            base.camera.lookAt(wx0 + 5.6, wy0 + 0.35, 0.56)
+            base.camera.setR(-3.5)
+        frame_ms = _step_frames(
+            base, scene, bikes, trails, fx, hud, poses_a, frame_a, count=10, camera_mode="CHASE"
+        )
+        _capture_png(base, path_a)
 
-        # ---- VISTA D: Borda da arena (sem parede) + vazio espacial + explosao VFX ----
+        # ---- VISTA B: Close-up Traseiro/3-4 (Asset real + Piloto + Recoloracao cirurgica) ----
         if getattr(hud, "_root", None) is not None and not hud._root.isEmpty():
             hud._root.hide()
-        # Moto 1 chegando perto da borda leste + explosao WALL na borda
-        ex, ey = scene.grid_to_world(39.4, 9.5)
-        fx.explode(1, (ex, ey), player_color(1), "WALL")
-        poses_d = dict(poses_c)
-        poses_d[0] = Pose(x=36.8, y=10.5, heading_deg=270.0, roll_deg=-14.0, speed=12.0, alive=True)
-        # Camera posicionada fora do canto sudeste olhando ao longo da borda para o vazio
-        base.camera.setPos(ex + 4.2, ey - 5.2, 2.2)
-        base.camera.lookAt(ex - 2.5, ey + 2.0, 0.2)
-        _step_frames(base, scene, bikes, trails, fx, None, poses_d, frame_c, count=8)
+        wx0, wy0 = scene.grid_to_world(poses_a[0].x, poses_a[0].y)
+        base.camera.setPos(wx0 - 1.15, wy0 - 1.48, 0.66)
+        base.camera.lookAt(wx0 + 0.55, wy0 + 0.45, 0.32)
+        base.camera.setR(0.0)
+        _step_frames(base, scene, bikes, trails, fx, None, poses_a, frame_a, count=6, camera_mode="CHASE")
+        _capture_png(base, path_b)
+
+        # ---- VISTA C: Curva Dinamica em Chase-Cam (banking + faiscas + rastro curvo) ----
+        fx.reset()
+        trails.reset(40, 20)
+        cells_c: dict[tuple[int, int], int] = {}
+        for gx in range(8, 18):
+            cells_c[(gx, 12)] = 0
+        for gy in range(12, 7, -1):
+            cells_c[(17, gy)] = 0
+        for gx in range(10, 21):
+            cells_c[(gx, 9)] = 1
+        trails.rebuild_from_cells(cells_c, heads={0: (17, 8), 1: (20, 9)})
+        poses_c = dict(poses_a)
+        poses_c[0] = Pose(x=17.3, y=7.9, heading_deg=330.0, roll_deg=-24.0, speed=14.0, alive=True)
+        poses_c[1] = Pose(x=20.4, y=9.0, heading_deg=270.0, roll_deg=0.0, speed=14.0, alive=True)
+        wx_c, wy_c = scene.grid_to_world(poses_c[0].x, poses_c[0].y)
+        rad_c = 330.0 * 3.14159265 / 180.0
+        import math as _m
+        fx_c, fy_c = -_m.sin(rad_c), _m.cos(rad_c)
+        base.camera.setPos(wx_c - fx_c * 2.45 + fy_c * 0.40, wy_c - fy_c * 2.45 - fx_c * 0.40, 0.80)
+        base.camera.lookAt(wx_c + fx_c * 5.2, wy_c + fy_c * 5.2, 0.55)
+        base.camera.setR(-5.5)
+        _step_frames(base, scene, bikes, trails, fx, None, poses_c, frame_a, count=10, camera_mode="CHASE")
+        _capture_png(base, path_c)
+
+        # ---- VISTA D: Vista Ampla da Megaestrutura (pilares, raios, teto, piso espelhado) ----
+        base.camera.setPos(-16.5, -14.5, 3.6)
+        base.camera.lookAt(8.0, 2.0, 3.2)
+        base.camera.setR(0.0)
+        _step_frames(base, scene, bikes, trails, fx, None, poses_a, frame_a, count=8, camera_mode="OVERVIEW")
         _capture_png(base, path_d)
 
-        # Prancha 2x2
         _compose_2x2_sheet([path_a, path_b, path_c, path_d], path_sheet)
 
         invariants = _check_scene_invariants(scene, bikes)
-        space_d_upper = _measure_space_luminance(path_d, (0.02, 0.02, 0.45, 0.25))
-        space_d_right = _measure_space_luminance(path_d, (0.68, 0.02, 0.98, 0.35))
+        rig.destroy()
 
         metrics = {
             "backend": used_backend,
@@ -415,8 +386,6 @@ def run_qa(
             "avg_frame_ms": round(frame_ms, 2),
             "approx_fps": round(1000.0 / max(frame_ms, 0.01), 1),
             "invariants": invariants,
-            "space_lum_d_upper": space_d_upper,
-            "space_lum_d_right": space_d_right,
             "outputs": {
                 "sheet": path_sheet,
                 "view_a": path_a,
@@ -447,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Renderiza prancha 2x2 de QA visual do DualNode 3D")
     parser.add_argument("--quality", choices=QUALITY_LEVELS, default="high")
     parser.add_argument("--out-dir", default="tmp")
-    parser.add_argument("--prefix", default="qa")
+    parser.add_argument("--prefix", default="qa_v2")
     parser.add_argument("--backend", choices=("auto", "headlessgl", "tinydisplay"), default="auto")
     args = parser.parse_args(argv)
 

@@ -8,3 +8,4 @@ graphify-out/
 tmp/
 gan-harness/
 tmp_prompt.txt
+peer/gfx/assets/tron_moto/.cache/
