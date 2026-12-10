@@ -15,11 +15,13 @@ Detecta:
   - Congelamento/omissão ilegal de jogador vivo
   - Eliminação falsa (WALL/TRAIL/HEAD fisicamente impossível naquele ciclo)
   - Declaração falsa de vencedor, empate ou fim prematuro/tardio
+  - Novidades Mapa 2.1: Obstáculos fixos, rastro finito (FIFO), trail fade
 """
 
 from dataclasses import dataclass
+import math
 
-from common.game_logic import DELTA, OPOSTO, posicoes_iniciais
+from common.game_logic import DELTA, OPOSTO, posicoes_iniciais, gerar_mapa_21
 
 DELTA_TO_DIR = {delta: d for d, delta in DELTA.items()}
 VALID_REASONS = ("WALL", "TRAIL", "HEAD", "DISC")
@@ -55,6 +57,8 @@ class RuntimeAntiCheat:
         self.expected_height = match_config["height"]
         self.expected_tick_ms = match_config["tick_ms"]
         self.expected_pids = sorted(expected_pids)
+        self.max_trail_length = match_config.get("game", {}).get("max_trail_length", 50)
+        self.trail_fade_percent = match_config.get("game", {}).get("trail_fade_percent", 0.15)
 
         self.initialized = False
         self.finished = False
@@ -66,6 +70,22 @@ class RuntimeAntiCheat:
         self.dirs = {}
         self.alive = {}
         self.cells = {}
+        self.obstacles = set()
+        self.trails = {}  # pid -> [(x, y), ...] FIFO (cauda no início, cabeça no final)
+
+    def _gerar_obstacles_e_spawns(self, w, h):
+        """Gera obstáculos e spawns determinísticos (replica game_logic.gerar_mapa_21)."""
+        if w == 140 and h == 100:
+            self.obstacles, _ = gerar_mapa_21(w, h)
+        else:
+            # Arena retangular simples
+            self.obstacles = set()
+            for x in range(w):
+                self.obstacles.add((x, 0))
+                self.obstacles.add((x, h - 1))
+            for y in range(h):
+                self.obstacles.add((0, y))
+                self.obstacles.add((w - 1, y))
 
     def verify_welcome(self, state):
         """Valida o estado inicial do WELCOME contra MATCH_START e game_logic.START."""
@@ -92,8 +112,12 @@ class RuntimeAntiCheat:
         if not isinstance(lista, list):
             return AuditResult(False, "WELCOME_INVALIDO", "Lista de jogadores ausente no WELCOME")
 
+        # Gera obstáculos determinísticos
+        self._gerar_obstacles_e_spawns(w, h)
+
         spawns_esperados = posicoes_iniciais(w, h)
         heads, dirs, alive, cells = {}, {}, {}, {}
+        trails = {}
         for p in lista:
             if not isinstance(p, dict):
                 return AuditResult(False, "WELCOME_INVALIDO", "Entrada de jogador mal formada no WELCOME")
@@ -124,10 +148,18 @@ class RuntimeAntiCheat:
                     f"Jogadores {cells[(x, y)]} e {pid} na mesma célula inicial ({x},{y})",
                     player_id=pid,
                 )
+            if (x, y) in self.obstacles:
+                return AuditResult(
+                    False,
+                    "SPAWN_EM_OBSTACULO",
+                    f"Posição inicial ({x},{y}) do jogador {pid} sobre obstáculo",
+                    player_id=pid,
+                )
             heads[pid] = (x, y)
             dirs[pid] = d
             alive[pid] = True
             cells[(x, y)] = pid
+            trails[pid] = [(x, y)]  # rastro inicial (célula de spawn)
 
         if sorted(heads) != self.expected_pids:
             return AuditResult(
@@ -143,6 +175,7 @@ class RuntimeAntiCheat:
         self.dirs = dirs
         self.alive = alive
         self.cells = cells
+        self.trails = trails
         self.last_tick = 0
         self.finished = False
         self.initialized = True
@@ -307,6 +340,15 @@ class RuntimeAntiCheat:
                     tick=n,
                     player_id=pid,
                 )
+            # Verifica obstáculos (paredes/pilares fixos)
+            if (nx, ny) in self.obstacles:
+                return AuditResult(
+                    False,
+                    "ATRAVESSOU_OBSTACULO",
+                    f"Jogador {pid} atravessou obstáculo em ({nx},{ny}) no ciclo {n}",
+                    tick=n,
+                    player_id=pid,
+                )
             if not (0 <= nx < self.width and 0 <= ny < self.height):
                 return AuditResult(
                     False,
@@ -340,7 +382,12 @@ class RuntimeAntiCheat:
         for pid, motivo in el_map.items():
             if motivo == "WALL":
                 alvos = self._possible_targets(pid)
-                if not any(not (0 <= tx < self.width and 0 <= ty < self.height) for tx, ty in alvos):
+                # WALL válido se alvo fora da arena OU em obstáculo
+                wall_valido = any(
+                    not (0 <= tx < self.width and 0 <= ty < self.height) or (tx, ty) in self.obstacles
+                    for tx, ty in alvos
+                )
+                if not wall_valido:
                     return AuditResult(
                         False,
                         "ELIMINACAO_FALSA_WALL",
@@ -387,13 +434,23 @@ class RuntimeAntiCheat:
                 tick=n,
             )
 
-        # 6) Tudo válido: aplica a transição ao estado espelho
+        # 6) Tudo válido: aplica a transição ao estado espelho (com FIFO trails)
         for pid, pos in mv_map.items():
             self.heads[pid] = pos
             self.dirs[pid] = novas_dirs[pid]
             self.cells[pos] = pid
+            # Atualiza rastro FIFO
+            trail_atual = self.trails.get(pid, [])
+            trail_atual.append(pos)
+            # FIFO: remove cauda se excedeu max_trail_length
+            if len(trail_atual) > self.max_trail_length:
+                trail_atual = trail_atual[-self.max_trail_length:]
+            self.trails[pid] = trail_atual
+
         for pid in el_map:
             self.alive[pid] = False
+            # Rastro de eliminados permanece congelado (não remove)
+
         self.last_tick = n
         if fim is not None:
             self.finished = True

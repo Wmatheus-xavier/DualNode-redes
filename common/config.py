@@ -13,7 +13,7 @@ DEFAULTS = {
     "lobby": {
         "host": "127.0.0.1",
         "port": 5000,
-        "game": {"width": 40, "height": 20, "tick_ms": 100},
+        "game": {"width": 140, "height": 100, "tick_ms": 100},
     },
     "peer": {
         "name": None,
@@ -37,6 +37,10 @@ DEFAULTS = {
         "verify_runtime": True,
         "strict_lobby": False,
         "manifest_path": None,
+    },
+    "game": {
+        "max_trail_length": 50,
+        "trail_fade_percent": 0.15
     },
 }
 
@@ -132,6 +136,9 @@ def validar(cfg):
     _inteiro(cfg, "lobby.game.width", 5)
     _inteiro(cfg, "lobby.game.height", 5)
     _inteiro(cfg, "lobby.game.tick_ms", 10)
+
+    _inteiro(cfg, "game.max_trail_length", 10)
+    _inteiro(cfg, "game.trail_fade_percent", 0, 100)
 
     _texto(cfg, "peer.bind_host")
     _texto(cfg, "peer.advertise_host", pode_nulo=True)
