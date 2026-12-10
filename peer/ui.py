@@ -294,11 +294,25 @@ class TerminalUI:
             pass  # escrever no canto inferior direito da erro no curses; ignorar
 
     def draw(self, view):
-        """Desenha o estado atual (arena + placar). Chame a cada ciclo."""
+        """Desenha o estado atual (arena + placar) com viewport deslizante para mapas grandes."""
         self.scr.erase()
         h, w = view.height, view.width
-        need_rows, need_cols = max(h + 3, 16), w + 2 + 2 + PANEL_WIDTH
         rows, cols = self.scr.getmaxyx()
+        
+        # Area util do terminal para a arena (reserva linhas para placar/rodape)
+        max_arena_rows = max(10, rows - 6)  # reserva ~6 linhas para UI
+        max_arena_cols = max(20, cols - PANEL_WIDTH - 6)  # reserva colunas para painel lateral
+        
+        # Calcula viewport centrado na moto do jogador local
+        my_x, my_y = view.heads.get(view.my_pid, (w // 2, h // 2))
+        vp_x = max(0, min(w - max_arena_cols, my_x - max_arena_cols // 2))
+        vp_y = max(0, min(h - max_arena_rows, my_y - max_arena_rows // 2))
+        
+        # Dimensoes reais da viewport
+        vp_w = min(max_arena_cols, w - vp_x)
+        vp_h = min(max_arena_rows, h - vp_y)
+        
+        need_rows, need_cols = vp_h + 3, vp_w + 2 + 2 + PANEL_WIDTH
         if rows < need_rows or cols < need_cols:
             aviso = (f"Terminal pequeno: precisa de {need_cols}x{need_rows},"
                      f" tem {cols}x{rows}.")
@@ -306,24 +320,26 @@ class TerminalUI:
             self.scr.refresh()
             return
 
-        # moldura da arena
-        borda = "+" + "-" * w + "+"
+        # moldura da arena (viewport)
+        borda = "+" + "-" * vp_w + "+"
         self._put(0, 0, borda)
-        self._put(h + 1, 0, borda)
-        for y in range(h):
+        self._put(vp_h + 1, 0, borda)
+        for y in range(vp_h):
             self._put(y + 1, 0, "|")
-            self._put(y + 1, w + 1, "|")
+            self._put(y + 1, vp_w + 1, "|")
 
-        # rastros: o digito e o numero do jogador
+        # rastros: so desenha celulas dentro da viewport
         for (x, y), pid in view.cells.items():
-            self._put(y + 1, x + 1, str(pid), self._attr(pid))
+            if vp_x <= x < vp_x + vp_w and vp_y <= y < vp_y + vp_h:
+                self._put(y - vp_y + 1, x - vp_x + 1, str(pid), self._attr(pid))
 
         # motos: '@' viva, 'X' eliminada
         for pid, (x, y) in view.heads.items():
-            if view.alive.get(pid):
-                self._put(y + 1, x + 1, "@", self._attr(pid) | curses.A_BOLD)
-            else:
-                self._put(y + 1, x + 1, "X", curses.A_DIM)
+            if vp_x <= x < vp_x + vp_w and vp_y <= y < vp_y + vp_h:
+                if view.alive.get(pid):
+                    self._put(y - vp_y + 1, x - vp_x + 1, "@", self._attr(pid) | curses.A_BOLD)
+                else:
+                    self._put(y - vp_y + 1, x - vp_x + 1, "X", curses.A_DIM)
 
         # placar
         px = w + 4
