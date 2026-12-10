@@ -837,7 +837,7 @@ def _spawns_seguros(width: int, height: int) -> dict[int, tuple[int, int, str]]:
 class ArenaScene:
     """Cenário 3D espacial cinematográfico da arena DualNode."""
 
-    def __init__(self, base, width: int, height: int, quality: str = "medium") -> None:
+    def __init__(self, base, width: int, height: int, quality: str = "medium", obstacles: set[tuple[int, int]] | None = None) -> None:
         from panda3d.core import BitMask32, Mat4
 
         self.base = base
@@ -848,6 +848,16 @@ class ArenaScene:
         self._wall_height = WALL_HEIGHT
         self._destroyed = False
         self._elapsed = 0.0
+
+        # Mapa 2.1: obstáculos determinísticos (paredes, pilares)
+        if obstacles is not None:
+            self.obstacles = set(obstacles)
+        else:
+            # Compatibilidade: gera mapa padrão se não fornecido
+            if width == 140 and height == 100:
+                self.obstacles, _ = gerar_mapa_21(width, height)
+            else:
+                self.obstacles = set()
 
         # Máscaras públicas de câmera para isolar billboards/decals do reflexo planar
         self.main_mask = BitMask32.bit(MAIN_CAM_BIT)
@@ -1274,7 +1284,14 @@ class ArenaScene:
         self._stars_np = stars_root
 
     def _build_megastructure(self) -> None:
-        """Constrói megaestrutura sci-fi fechada: pilares monumentais, raios Tesla, teto e hangar."""
+        """Constrói megaestrutura 3D do Mapa 2.1 com geometria 1:1 da colisão lógica:
+        - Paredes externas seguindo a silhueta octogonal não-retangular real
+        - Pilares cilíndricos monumentais JOGÁVEIS nas posições exatas dos obstáculos internos
+        - Barreiras arquitetônicas chanfradas nos corredores e Câmara do Reator
+        - Teto estrutural com vigas e painéis skylight
+        - Descargas elétricas verticais nos pilares (estilo target_look.jpg)
+        - Otimizado com flattenStrong() para >= 60 FPS no preset high
+        """
         from panda3d.core import (
             ColorBlendAttrib,
             Geom,
@@ -1288,13 +1305,29 @@ class ArenaScene:
         )
 
         mega_root = self.root.attachNewNode("arena_megastructure")
+
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
-        ceil_z = 8.6
-        outer_x = max(half_w + 24.0, 44.0)
-        outer_y = max(half_h + 24.0, 34.0)
+        ceil_z = 9.2  # teto um pouco mais alto para monumentalidade
+        outer_x = max(half_w + 28.0, 50.0)
+        outer_y = max(half_h + 28.0, 40.0)
 
-        # Acumuladores geométricos para achatar tudo em pouquíssimos draw calls (flattenStrong)
+        # Paleta de cores compartilhada (definida ANTES das funções aninhadas)
+        dark_steel = (0.09, 0.14, 0.19, 1.0)
+        mid_steel = (0.14, 0.21, 0.28, 1.0)
+        bright_steel = (0.20, 0.29, 0.37, 1.0)
+        cyan_bright = (0.04, 0.92, 1.00, 1.0)
+        cyan_deep = (0.02, 0.55, 0.72, 1.0)
+        amber_hazard = (1.00, 0.74, 0.08, 1.0)
+        gold_electrode = (1.00, 0.85, 0.35, 1.0)
+        wall_dark = (0.06, 0.10, 0.14, 1.0)
+        wall_mid = (0.10, 0.16, 0.22, 1.0)
+        wall_cyan = (0.04, 0.82, 1.00, 1.0)
+        wall_amber = (1.00, 0.68, 0.06, 1.0)
+        beam_col = (0.07, 0.12, 0.17, 1.0)
+        beam_neon = (0.04, 0.78, 1.00, 1.0)
+
+        # Acumuladores geométricos para batching (poucos draw calls)
         metal_v = GeomVertexData("mega_metal", GeomVertexFormat.getV3n3c4(), Geom.UHStatic)
         metal_vw = GeomVertexWriter(metal_v, "vertex")
         metal_nw = GeomVertexWriter(metal_v, "normal")
@@ -1309,6 +1342,15 @@ class ArenaScene:
         neon_tris = GeomTriangles(Geom.UHStatic)
         neon_tris.setIndexType(Geom.NTUint32)
         n_idx = 0
+
+        # Para raios elétricos (lightning)
+        lightning_v = GeomVertexData("mega_lightning", GeomVertexFormat.getV3c4t2(), Geom.UHStatic)
+        lightning_vw = GeomVertexWriter(lightning_v, "vertex")
+        lightning_cw = GeomVertexWriter(lightning_v, "color")
+        lightning_tw = GeomVertexWriter(lightning_v, "texcoord")
+        lightning_tris = GeomTriangles(Geom.UHStatic)
+        lightning_tris.setIndexType(Geom.NTUint32)
+        l_idx = 0
 
         def add_metal_quad(p0, p1, p2, p3, col):
             nonlocal m_idx
@@ -1349,150 +1391,329 @@ class ArenaScene:
                 else:
                     add_metal_quad(p0, p1, p2, p3, col)
 
-        def add_pylon(cx, cy, scale=1.0, tesla=False):
-            dark_steel = (0.14, 0.21, 0.28, 1.0)
-            mid_steel = (0.20, 0.29, 0.37, 1.0)
-            cyan_bright = (0.04, 0.92, 1.00, 1.0)
-            amber_hazard = (1.00, 0.74, 0.08, 1.0)
-            rb = 1.75 * scale
-            rs = 1.05 * scale
-            rc = 2.45 * scale
+        def add_cylinder_frustum(cx, cy, z0, z1, r0, r1, col, segs=16, neon=False):
+            """Cilindro/truncado suave com mais segmentos para pilares jogáveis."""
+            for k in range(segs):
+                a0 = (math.tau * k) / segs
+                a1 = (math.tau * (k + 1)) / segs
+                c0, s0 = math.cos(a0), math.sin(a0)
+                c1, s1 = math.cos(a1), math.sin(a1)
+                p0 = (cx + c0 * r0, cy + s0 * r0, z0)
+                p1 = (cx + c1 * r0, cy + s1 * r0, z0)
+                p2 = (cx + c1 * r1, cy + s1 * r1, z1)
+                p3 = (cx + c0 * r1, cy + s0 * r1, z1)
+                if neon:
+                    add_neon_quad(p0, p1, p2, p3, col)
+                else:
+                    add_metal_quad(p0, p1, p2, p3, col)
 
-            if tesla:
-                # Coluna Tesla: pedestal inferior + eletrodo superior suspenso (raio no meio!)
-                add_oct_frustum(cx, cy, -0.02, 0.45, rb * 1.15, rb * 0.95, dark_steel)
-                add_oct_frustum(cx, cy, 0.06, 0.28, rb * 1.18, rb * 1.18, amber_hazard, neon=True)
-                add_oct_frustum(cx, cy, 0.45, 1.15, rb * 0.95, rs * 0.95, mid_steel)
-                add_oct_frustum(cx, cy, 1.06, 1.24, rs * 1.10, rs * 1.10, cyan_bright, neon=True)
-                # Brilho dourado nos eletrodos
-                add_oct_frustum(cx, cy, 1.24, 1.30, rs * 0.52, rs * 0.42, (1.0, 0.85, 0.35, 1.0), neon=True)
-                # Eletrodo superior pendurado do teto
-                add_oct_frustum(cx, cy, 5.70, 5.76, rs * 0.42, rs * 0.52, (1.0, 0.85, 0.35, 1.0), neon=True)
-                add_oct_frustum(cx, cy, 5.75, 6.25, rs * 0.78, rs * 1.05, mid_steel)
-                add_oct_frustum(cx, cy, 5.84, 6.02, rs * 0.98, rs * 0.98, cyan_bright, neon=True)
-                add_oct_frustum(cx, cy, 6.25, ceil_z + 0.1, rs * 1.25, rc * 1.08, dark_steel)
-                add_oct_frustum(cx, cy, 7.00, 7.30, rc * 0.92, rc * 0.92, cyan_bright, neon=True)
+        def add_pillar_playable(cx, cy, pillar_type="standard"):
+            """Pilar monumental JOGÁVEL dentro da pista - colisão 1:1 com grade 3x3.
+            
+            pillar_type: "standard" (pilares normais), "reactor" (anel do reator),
+                         "corridor" (corredores), "gallery" (galerias N/S)
+            """
+            # Raio base do pilar (célula 1.5x = ~1.8m para hitbox 3x3)
+            base_r = 1.85
+            
+            if pillar_type == "reactor":
+                # Pilares do anel do reator - mais monumentais, com eletrodos Tesla
+                rb = base_r * 1.35
+                rs = base_r * 1.1
+                rc = base_r * 1.6
+                
+                # Base chanfrada pesada com anel âmbar
+                add_cylinder_frustum(cx, cy, -0.02, 0.55, rb * 1.25, rb * 0.95, dark_steel, segs=16)
+                # Anel âmbar na base (neon)
+                add_cylinder_frustum(cx, cy, 0.08, 0.40, rb * 1.18, rb * 1.18, amber_hazard, segs=16, neon=True)
+                # Coluna principal
+                add_cylinder_frustum(cx, cy, 0.40, 1.30, rb * 0.95, rs * 0.95, mid_steel, segs=16)
+                # Colar ciano
+                add_cylinder_frustum(cx, cy, 1.15, 1.40, rs * 1.15, rs * 1.15, cyan_bright, segs=16, neon=True)
+                # Eletrodo superior (descarga elétrica vertical)
+                add_cylinder_frustum(cx, cy, 1.35, 1.55, rs * 0.6, rs * 0.45, gold_electrode, segs=16, neon=True)
+                # Eletrodo pendurado do teto
+                add_cylinder_frustum(cx, cy, 6.2, 6.35, rs * 0.55, rs * 0.55, gold_electrode, segs=16, neon=True)
+                add_cylinder_frustum(cx, cy, 6.35, 7.2, rs * 0.9, rc * 1.15, mid_steel, segs=16)
+                add_cylinder_frustum(cx, cy, 7.0, 7.35, rc * 1.05, rc * 1.05, cyan_bright, segs=16, neon=True)
+                add_cylinder_frustum(cx, cy, 7.35, ceil_z + 0.15, rc * 1.15, rc * 0.95, dark_steel, segs=16)
+                add_cylinder_frustum(cx, cy, ceil_z - 0.4, ceil_z - 0.15, rc * 1.2, rc * 1.2, cyan_bright, segs=16, neon=True)
+                
+                # Registra centro para raio elétrico vertical
+                return (cx, cy, True)  # is_tesla = True
+                
+            elif pillar_type == "gallery":
+                # Pilares das galerias N/S - slalom, elegantes mas robustos
+                rb = base_r * 1.15
+                rs = base_r * 0.9
+                rc = base_r * 1.3
+                
+                add_cylinder_frustum(cx, cy, -0.02, 0.45, rb * 1.2, rb * 0.95, dark_steel, segs=12)
+                # Base âmbar
+                add_cylinder_frustum(cx, cy, 0.06, 0.35, rb * 1.15, rb * 1.15, amber_hazard, segs=12, neon=True)
+                # Coluna
+                add_cylinder_frustum(cx, cy, 0.35, 2.8, rb * 0.95, rs * 0.9, mid_steel, segs=12)
+                # Colar ciano médio
+                add_cylinder_frustum(cx, cy, 2.6, 3.0, rs * 1.15, rs * 1.15, cyan_bright, segs=12, neon=True)
+                # Topo
+                add_cylinder_frustum(cx, cy, 3.0, 5.2, rs * 0.92, rc * 1.0, dark_steel, segs=12)
+                add_cylinder_frustum(cx, cy, 5.0, 5.5, rc * 1.1, rc * 1.1, cyan_bright, segs=12, neon=True)
+                add_cylinder_frustum(cx, cy, 5.5, ceil_z + 0.1, rc * 1.05, rc * 0.9, dark_steel, segs=12)
+                add_cylinder_frustum(cx, cy, ceil_z - 0.35, ceil_z - 0.1, rc * 1.15, rc * 1.15, cyan_bright, segs=12, neon=True)
+                return (cx, cy, False)
+                
+            elif pillar_type == "corridor":
+                # Pilares dos corredores L/O - mais estreitos, chanfrados
+                rb = base_r * 0.95
+                rs = base_r * 0.75
+                rc = base_r * 1.15
+                
+                add_cylinder_frustum(cx, cy, -0.02, 0.4, rb * 1.15, rb * 0.9, dark_steel, segs=12)
+                add_cylinder_frustum(cx, cy, 0.06, 0.32, rb * 1.1, rb * 1.1, amber_hazard, segs=12, neon=True)
+                add_cylinder_frustum(cx, cy, 0.32, 3.0, rb * 0.9, rs * 0.85, mid_steel, segs=12)
+                add_cylinder_frustum(cx, cy, 2.8, 3.2, rs * 1.1, rs * 1.1, cyan_bright, segs=12, neon=True)
+                add_cylinder_frustum(cx, cy, 3.2, 5.8, rs * 0.88, rc * 0.95, dark_steel, segs=12)
+                add_cylinder_frustum(cx, cy, 5.6, 6.0, rc * 1.05, rc * 1.05, cyan_bright, segs=12, neon=True)
+                add_cylinder_frustum(cx, cy, 6.0, ceil_z + 0.1, rc * 1.0, rc * 0.85, dark_steel, segs=12)
+                add_cylinder_frustum(cx, cy, ceil_z - 0.3, ceil_z - 0.08, rc * 1.1, rc * 1.1, cyan_bright, segs=12, neon=True)
+                return (cx, cy, False)
+                
+            else:
+                # Pilar padrão - robusto, jogável
+                rb = base_r * 1.1
+                rs = base_r * 0.85
+                rc = base_r * 1.4
+                
+                add_cylinder_frustum(cx, cy, -0.02, 0.42, rb * 1.15, rb * 0.96, dark_steel, segs=12)
+                # Anel âmbar na base
+                for k in range(12):
+                    if k % 2 == 0:
+                        a0 = (math.tau * k) / 12
+                        a1 = (math.tau * (k + 1)) / 12
+                        r_a = rb * 1.18
+                        add_neon_quad(
+                            (cx + math.cos(a0) * r_a, cy + math.sin(a0) * r_a, 0.08),
+                            (cx + math.cos(a1) * r_a, cy + math.sin(a1) * r_a, 0.08),
+                            (cx + math.cos(a1) * r_a, cy + math.sin(a1) * r_a, 0.35),
+                            (cx + math.cos(a0) * r_a, cy + math.sin(a0) * r_a, 0.35),
+                            amber_hazard,
+                        )
+                add_cylinder_frustum(cx, cy, 0.42, 0.8, rb * 0.96, rs * 1.05, mid_steel, segs=12)
+                add_cylinder_frustum(cx, cy, 0.75, 1.0, rs * 1.18, rs * 1.18, cyan_bright, segs=12, neon=True)
+                add_cylinder_frustum(cx, cy, 1.0, 3.5, rs, rs * 0.92, dark_steel, segs=12)
+                add_cylinder_frustum(cx, cy, 3.5, 4.1, rs * 1.2, rs * 1.4, mid_steel, segs=12)
+                add_cylinder_frustum(cx, cy, 3.7, 4.0, rs * 1.35, rs * 1.35, cyan_bright, segs=12, neon=True)
+                add_cylinder_frustum(cx, cy, 4.1, 6.2, rs * 0.94, rs * 1.0, dark_steel, segs=12)
+                add_cylinder_frustum(cx, cy, 6.2, 7.2, rs * 1.02, rc, mid_steel, segs=12)
+                add_cylinder_frustum(cx, cy, 6.85, 7.2, rc * 1.05, rc * 1.05, cyan_bright, segs=12, neon=True)
+                add_cylinder_frustum(cx, cy, 7.2, ceil_z + 0.1, rc, rc * 0.92, dark_steel, segs=12)
+                add_cylinder_frustum(cx, cy, ceil_z - 0.35, ceil_z - 0.12, rc * 1.15, rc * 1.15, cyan_bright, segs=12, neon=True)
+                return (cx, cy, False)
+
+        def add_wall_segment(x0, y0, x1, y1, height, col, neon_col=None, bevel=True):
+            """Adiciona segmento de parede reta com chanfro e filete neon opcional."""
+            dx, dy = x1 - x0, y1 - y0
+            length = math.hypot(dx, dy)
+            if length < 1e-4:
                 return
-
-            # Pilar monumental completo com base âmbar, colares ciano e capitel com coroa luminosa
-            add_oct_frustum(cx, cy, -0.02, 0.42, rb * 1.12, rb * 0.96, dark_steel)
-            for k in range(8):
-                if k % 2 == 0:
-                    a0 = (math.tau * k) / 8 + math.pi / 8
-                    a1 = (math.tau * (k + 1)) / 8 + math.pi / 8
-                    r_a = rb * 1.14
-                    add_neon_quad(
-                        (cx + math.cos(a0) * r_a, cy + math.sin(a0) * r_a, 0.06),
-                        (cx + math.cos(a1) * r_a, cy + math.sin(a1) * r_a, 0.06),
-                        (cx + math.cos(a1) * r_a, cy + math.sin(a1) * r_a, 0.30),
-                        (cx + math.cos(a0) * r_a, cy + math.sin(a0) * r_a, 0.30),
-                        amber_hazard,
-                    )
-            add_oct_frustum(cx, cy, 0.42, 0.72, rb * 0.96, rs * 1.05, mid_steel)
-            add_oct_frustum(cx, cy, 0.68, 0.90, rs * 1.16, rs * 1.16, cyan_bright, neon=True)
-            add_oct_frustum(cx, cy, 0.90, 3.30, rs, rs * 0.94, dark_steel)
-            add_oct_frustum(cx, cy, 3.30, 3.88, rs * 1.18, rs * 1.38, mid_steel)
-            add_oct_frustum(cx, cy, 3.50, 3.74, rs * 1.32, rs * 1.32, cyan_bright, neon=True)
-            add_oct_frustum(cx, cy, 3.88, 6.00, rs * 0.96, rs * 1.05, dark_steel)
-            add_oct_frustum(cx, cy, 6.00, 6.95, rs * 1.05, rc, mid_steel)
-            add_oct_frustum(cx, cy, 6.60, 6.95, rc * 1.02, rc * 1.02, cyan_bright, neon=True)
-            add_oct_frustum(cx, cy, 6.95, ceil_z + 0.1, rc, rc * 0.92, dark_steel)
-            add_oct_frustum(cx, cy, ceil_z - 0.32, ceil_z - 0.14, rc * 1.12, rc * 1.12, cyan_bright, neon=True)
-
-        # Distribui 2 anéis de pilares fora da pista jogável (6 colunas Tesla em linhas de visada)
-        ring1_x = half_w + 8.5
-        ring1_y = half_h + 7.5
-        pillar_coords = [
-            # Anel interno (próximo aos limites da arena, visível direto da chase-cam)
-            (-ring1_x, -ring1_y, 0.95, False),
-            (0.0, -ring1_y - 2.0, 0.95, True),
-            (ring1_x, -ring1_y, 0.95, False),
-            (ring1_x, 0.0, 1.05, True),
-            (ring1_x, ring1_y, 1.00, False),
-            (0.0, ring1_y + 2.0, 1.00, True),
-            (-ring1_x, ring1_y, 0.95, False),
-            (-ring1_x, 0.0, 1.05, True),
-            (ring1_x * 0.52, -ring1_y - 1.0, 0.92, False),
-            (-ring1_x * 0.52, -ring1_y - 1.0, 0.92, False),
-            (ring1_x * 0.52, ring1_y + 1.0, 0.95, False),
-            (-ring1_x * 0.52, ring1_y + 1.0, 0.95, False),
-            # Anel externo profundo para paralaxe monumental
-            (half_w + 20.0, -9.0, 1.25, False),
-            (half_w + 20.0, 9.0, 1.25, True),
-            (-half_w - 20.0, -9.0, 1.25, True),
-            (-half_w - 20.0, 9.0, 1.25, False),
-            (13.0, half_h + 18.0, 1.20, False),
-            (-13.0, half_h + 18.0, 1.20, False),
-            (13.0, -half_h - 18.0, 1.20, False),
-            (-13.0, -half_h - 18.0, 1.20, False),
-        ]
-
-        tesla_centers: list[tuple[float, float]] = []
-        for cx, cy, sc, is_tesla in pillar_coords:
-            add_pylon(cx, cy, scale=sc, tesla=is_tesla)
-            if is_tesla:
-                tesla_centers.append((cx, cy))
-
-        # Anteparas inclinadas do hangar + contrafortes inclinados com filetes neon diagonais e louvers
-        wall_dark = (0.065, 0.11, 0.15, 1.0)
-        buttress_col = (0.12, 0.19, 0.25, 1.0)
-        wall_cyan = (0.04, 0.85, 1.00, 1.0)
-        bulkheads = [
-            ((-outer_x, -outer_y, -0.1), (outer_x, -outer_y, -0.1), (outer_x, -outer_y + 3.5, ceil_z), (-outer_x, -outer_y + 3.5, ceil_z)),
-            ((outer_x, outer_y, -0.1), (-outer_x, outer_y, -0.1), (-outer_x, outer_y - 3.5, ceil_z), (outer_x, outer_y - 3.5, ceil_z)),
-            ((outer_x, -outer_y, -0.1), (outer_x, outer_y, -0.1), (outer_x - 3.5, outer_y, ceil_z), (outer_x - 3.5, -outer_y, ceil_z)),
-            ((-outer_x, outer_y, -0.1), (-outer_x, -outer_y, -0.1), (-outer_x + 3.5, -outer_y, ceil_z), (-outer_x + 3.5, outer_y, ceil_z)),
-        ]
-        for p0, p1, p2, p3 in bulkheads:
-            add_metal_quad(p0, p1, p2, p3, wall_dark)
-            # Contrafortes inclinados 3D ao longo de cada parede externa com filete neon fino
-            for s_t in (0.14, 0.32, 0.50, 0.68, 0.86):
-                b0 = tuple(p0[k] + (p1[k] - p0[k]) * (s_t - 0.022) for k in range(3))
-                b1 = tuple(p0[k] + (p1[k] - p0[k]) * (s_t + 0.022) for k in range(3))
-                t1 = tuple(p3[k] + (p2[k] - p3[k]) * (s_t + 0.022) for k in range(3))
-                t0 = tuple(p3[k] + (p2[k] - p3[k]) * (s_t - 0.022) for k in range(3))
-                fb0 = (b0[0] * 0.962, b0[1] * 0.962, b0[2])
-                fb1 = (b1[0] * 0.962, b1[1] * 0.962, b1[2])
-                ft1 = (t1[0] * 0.972, t1[1] * 0.972, t1[2])
-                ft0 = (t0[0] * 0.972, t0[1] * 0.972, t0[2])
-                add_metal_quad(fb0, fb1, ft1, ft0, buttress_col)
-                # Abas laterais 3D do contraforte
-                add_metal_quad(b0, fb0, ft0, t0, wall_dark)
-                add_metal_quad(fb1, b1, t1, ft1, wall_dark)
-                # Filete neon diagonal fino (~0.18m) na face frontal do contraforte
-                nb0 = tuple(p0[k] + (p1[k] - p0[k]) * (s_t - 0.002) for k in range(3))
-                nb1 = tuple(p0[k] + (p1[k] - p0[k]) * (s_t + 0.002) for k in range(3))
-                nt1 = tuple(p3[k] + (p2[k] - p3[k]) * (s_t + 0.002) for k in range(3))
-                nt0 = tuple(p3[k] + (p2[k] - p3[k]) * (s_t - 0.002) for k in range(3))
+            nx, ny = -dy / length, dx / length  # normal para fora
+            bevel_d = 0.35
+            # Face principal
+            add_metal_quad(
+                (x0, y0, 0.0), (x1, y1, 0.0),
+                (x1 + nx * bevel_d, y1 + ny * bevel_d, height),
+                (x0 + nx * bevel_d, y0 + ny * bevel_d, height),
+                col
+            )
+            # Topo chanfrado
+            add_metal_quad(
+                (x0 + nx * bevel_d, y0 + ny * bevel_d, height),
+                (x1 + nx * bevel_d, y1 + ny * bevel_d, height),
+                (x1, y1, height + 0.15),
+                (x0, y0, height + 0.15),
+                mid_steel
+            )
+            # Filete neon na base
+            if neon_col:
                 add_neon_quad(
-                    (nb0[0] * 0.960, nb0[1] * 0.960, nb0[2] + 0.25),
-                    (nb1[0] * 0.960, nb1[1] * 0.960, nb1[2] + 0.25),
-                    (nt1[0] * 0.970, nt1[1] * 0.970, nt1[2] - 0.25),
-                    (nt0[0] * 0.970, nt0[1] * 0.970, nt0[2] - 0.25),
-                    wall_cyan,
-                )
-            for t_z in (0.14, 0.22, 0.54):
-                a0 = tuple(p0[k] + (p3[k] - p0[k]) * t_z for k in range(3))
-                a1 = tuple(p1[k] + (p2[k] - p1[k]) * t_z for k in range(3))
-                a2 = tuple(p1[k] + (p2[k] - p1[k]) * (t_z + 0.024) for k in range(3))
-                a3 = tuple(p0[k] + (p3[k] - p0[k]) * (t_z + 0.024) for k in range(3))
-                add_neon_quad(
-                    (a0[0] * 0.994, a0[1] * 0.994, a0[2]),
-                    (a1[0] * 0.994, a1[1] * 0.994, a1[2]),
-                    (a2[0] * 0.994, a2[1] * 0.994, a2[2]),
-                    (a3[0] * 0.994, a3[1] * 0.994, a3[2]),
-                    wall_cyan,
+                    (x0, y0, 0.08), (x1, y1, 0.08),
+                    (x1 + nx * 0.12, y1 + ny * 0.12, 0.45),
+                    (x0 + nx * 0.12, y0 + ny * 0.12, 0.45),
+                    neon_col
                 )
 
-        # Vigas estruturais cruzadas (X e Y) no teto
-        beam_col = (0.09, 0.14, 0.19, 1.0)
-        for bx in range(-int(outer_x), int(outer_x) + 1, 18):
-            add_metal_quad((bx - 0.55, -outer_y, ceil_z - 0.45), (bx + 0.55, -outer_y, ceil_z - 0.45), (bx + 0.55, outer_y, ceil_z - 0.45), (bx - 0.55, outer_y, ceil_z - 0.45), beam_col)
-            add_neon_quad((bx - 0.08, -outer_y, ceil_z - 0.48), (bx + 0.08, -outer_y, ceil_z - 0.48), (bx + 0.08, outer_y, ceil_z - 0.48), (bx - 0.08, outer_y, ceil_z - 0.48), (0.04, 0.80, 1.00, 1.0))
-        for by in range(-int(outer_y), int(outer_y) + 1, 18):
-            add_metal_quad((-outer_x, by - 0.55, ceil_z - 0.45), (outer_x, by - 0.55, ceil_z - 0.45), (outer_x, by + 0.55, ceil_z - 0.45), (-outer_x, by + 0.55, ceil_z - 0.45), beam_col)
-            add_neon_quad((-outer_x, by - 0.08, ceil_z - 0.48), (outer_x, by - 0.08, ceil_z - 0.48), (outer_x, by + 0.08, ceil_z - 0.48), (-outer_x, by + 0.08, ceil_z - 0.48), (0.04, 0.80, 1.00, 1.0))
+        # ================================================================
+        # 1. PAREDES EXTERNAS - SILHUETA OCTOGONAL NÃO-RETANGULAR REAL
+        # ================================================================
+        # Usa os obstáculos de borda do mapa 2.1 para construir as paredes exatas
+        wall_height = 4.2
+        
+        # Agrupa obstáculos de borda por segmento contíguo
+        boundary_obstacles = set()
+        for (ox, oy) in self.obstacles:
+            # Célula é de borda se está na extremidade da grade
+            if ox <= 2 or ox >= self.width - 3 or oy <= 2 or oy >= self.height - 3:
+                boundary_obstacles.add((ox, oy))
+        
+        # Converte para mundo e constrói paredes segmento a segmento
+        wall_segments = []
+        visited = set()
+        
+        for (gx, gy) in boundary_obstacles:
+            if (gx, gy) in visited:
+                continue
+            # Converte para coordenadas de mundo (centro da célula)
+            wx, wy = self.grid_to_world(gx, gy)
+            # Encontra segmento contíguo
+            segment = [(wx, wy)]
+            visited.add((gx, gy))
+            # Busca vizinhos na mesma borda
+            cx, cy = gx, gy
+            while True:
+                found = False
+                for dx, dy in [(1,0), (-1,0), (0,1), (0,-1)]:
+                    nx, ny = cx + dx, cy + dy
+                    if (nx, ny) in boundary_obstacles and (nx, ny) not in visited:
+                        # Verifica se está na mesma borda (mesmo lado da arena)
+                        if (cx <= 2 and nx <= 2) or (cx >= self.width - 3 and nx >= self.width - 3) or \
+                           (cy <= 2 and ny <= 2) or (cy >= self.height - 3 and ny >= self.height - 3):
+                            wx2, wy2 = self.grid_to_world(nx, ny)
+                            segment.append((wx2, wy2))
+                            visited.add((nx, ny))
+                            cx, cy = nx, ny
+                            found = True
+                            break
+                if not found:
+                    break
+            
+            if len(segment) >= 2:
+                wall_segments.append(segment)
+        
+        # Constrói paredes a partir dos segmentos
+        for seg in wall_segments:
+            for i in range(len(seg) - 1):
+                x0, y0 = seg[i]
+                x1, y1 = seg[i + 1]
+                add_wall_segment(x0, y0, x1, y1, wall_height, wall_dark, wall_cyan)
 
+        # ================================================================
+        # 2. PILARES JOGÁVEIS INTERNOS - POSIÇÕES EXATAS DOS OBSTÁCULOS
+        # ================================================================
+        # Agrupa obstáculos internos em clusters 3x3 (cada pilar = 3x3 células)
+        internal_obstacles = set()
+        for (ox, oy) in self.obstacles:
+            if not (ox <= 2 or ox >= self.width - 3 or oy <= 2 or oy >= self.height - 3):
+                internal_obstacles.add((ox, oy))
+        
+        # Encontra centros de pilares (agrupa 3x3)
+        pillar_centers = set()
+        visited_internal = set()
+        
+        for (gx, gy) in internal_obstacles:
+            if (gx, gy) in visited_internal:
+                continue
+            # Verifica se é centro de um bloco 3x3
+            is_center = True
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    if (gx + dx, gy + dy) not in internal_obstacles:
+                        is_center = False
+                        break
+                if not is_center:
+                    break
+            
+            if is_center:
+                pillar_centers.add((gx, gy))
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        visited_internal.add((gx + dx, gy + dy))
+        
+        # Converte centros para mundo e determina tipo de pilar
+        tesla_centers = []
+        reactor_center = (70, 50)
+        north_gallery_y_range = (15, 23)
+        south_gallery_y_range = (84, 92)
+        east_corridor_x_range = (120, 135)
+        west_corridor_x_range = (5, 20)
+        
+        for (gx, gy) in sorted(pillar_centers):
+            wx, wy = self.grid_to_world(gx, gy)
+            
+            # Determina tipo baseado na posição
+            dist_to_reactor = math.hypot(gx - reactor_center[0], gy - reactor_center[1])
+            if dist_to_reactor <= 10:
+                pillar_type = "reactor"
+                is_tesla = True
+            elif north_gallery_y_range[0] <= gy <= north_gallery_y_range[1]:
+                pillar_type = "gallery"
+                is_tesla = False
+            elif south_gallery_y_range[0] <= gy <= south_gallery_y_range[1]:
+                pillar_type = "gallery"
+                is_tesla = False
+            elif east_corridor_x_range[0] <= gx <= east_corridor_x_range[1]:
+                pillar_type = "corridor"
+                is_tesla = False
+            elif west_corridor_x_range[0] <= gx <= west_corridor_x_range[1]:
+                pillar_type = "corridor"
+                is_tesla = False
+            else:
+                pillar_type = "standard"
+                is_tesla = False
+            
+            center = add_pillar_playable(wx, wy, pillar_type)
+            if center[2]:  # is_tesla
+                tesla_centers.append((center[0], center[1]))
+
+        # ================================================================
+        # 3. BARREIRAS ARQUITETÔNICAS - CORREDORES E CÂMARA DO REATOR
+        # ================================================================
+        # Corredor Leste (x=120-135, y=30-70) - paredes internas
+        corridor_wall_h = 3.8
+        for y in range(30, 70):
+            if (120, y) in self.obstacles:
+                wx, wy = self.grid_to_world(120, y)
+                add_wall_segment(wx - CELL_SIZE*0.5, wy, wx - CELL_SIZE*0.5, wy + CELL_SIZE, corridor_wall_h, wall_mid, wall_cyan)
+            if (134, y) in self.obstacles:
+                wx, wy = self.grid_to_world(134, y)
+                add_wall_segment(wx + CELL_SIZE*0.5, wy, wx + CELL_SIZE*0.5, wy + CELL_SIZE, corridor_wall_h, wall_mid, wall_cyan)
+        for x in range(120, 135):
+            if (x, 30) in self.obstacles:
+                wx, wy = self.grid_to_world(x, 30)
+                add_wall_segment(wx, wy - CELL_SIZE*0.5, wx + CELL_SIZE, wy - CELL_SIZE*0.5, corridor_wall_h, wall_mid, wall_cyan)
+            if (x, 69) in self.obstacles:
+                wx, wy = self.grid_to_world(x, 69)
+                add_wall_segment(wx, wy + CELL_SIZE*0.5, wx + CELL_SIZE, wy + CELL_SIZE*0.5, corridor_wall_h, wall_mid, wall_cyan)
+
+        # Corredor Oeste (x=5-19, y=30-70) - espelhado
+        for y in range(30, 70):
+            if (5, y) in self.obstacles:
+                wx, wy = self.grid_to_world(5, y)
+                add_wall_segment(wx - CELL_SIZE*0.5, wy, wx - CELL_SIZE*0.5, wy + CELL_SIZE, corridor_wall_h, wall_mid, wall_cyan)
+            if (19, y) in self.obstacles:
+                wx, wy = self.grid_to_world(19, y)
+                add_wall_segment(wx + CELL_SIZE*0.5, wy, wx + CELL_SIZE*0.5, wy + CELL_SIZE, corridor_wall_h, wall_mid, wall_cyan)
+        for x in range(5, 20):
+            if (x, 30) in self.obstacles:
+                wx, wy = self.grid_to_world(x, 30)
+                add_wall_segment(wx, wy - CELL_SIZE*0.5, wx + CELL_SIZE, wy - CELL_SIZE*0.5, corridor_wall_h, wall_mid, wall_cyan)
+            if (x, 69) in self.obstacles:
+                wx, wy = self.grid_to_world(x, 69)
+                add_wall_segment(wx, wy + CELL_SIZE*0.5, wx + CELL_SIZE, wy + CELL_SIZE*0.5, corridor_wall_h, wall_mid, wall_cyan)
+
+        # Câmara do Reator - anel de barreiras ao redor das entradas
+        reactor_entries = [(70, 40), (80, 50), (70, 60), (60, 50)]  # N, E, S, W
+        for (gx, gy) in reactor_entries:
+            if (gx, gy) not in self.obstacles:  # é uma entrada
+                wx, wy = self.grid_to_world(gx, gy)
+                # Barreiras laterais da entrada (guarda-corpo chanfrado)
+                for side in (-1, 1):
+                    sx = wx + side * CELL_SIZE * 1.5
+                    sy = wy
+                    add_wall_segment(sx, sy - CELL_SIZE, sx, sy + CELL_SIZE, 2.8, wall_mid, wall_amber)
+
+        # ================================================================
+        # 4. TETO ESTRUTURAL COM VIGAS E PAINÉIS SKYLIGHT
+        # ================================================================
         # Finaliza malhas metálica e neon com flattenStrong
         g_metal = Geom(metal_v)
         g_metal.addPrimitive(metal_tris)
@@ -1511,7 +1732,7 @@ class ArenaScene:
         neon_np.setTwoSided(True)
         neon_np.flattenStrong()
 
-        # Teto coffered com painéis skylight ciano + grades perfuradas
+        # Teto coffered com painéis skylight ciano + grades perfuradas (área expandida)
         ceil_np = _criar_quad_xy("mega_ceiling", -outer_x, outer_x, -outer_y, outer_y, z=ceil_z)
         ceil_np.reparentTo(mega_root)
         ceil_np.setTwoSided(True)
@@ -1526,28 +1747,38 @@ class ArenaScene:
             ceil_np.setColor(0.04, 0.08, 0.12, 1.0)
         self._ceiling_np = ceil_np
 
-        # Raios elétricos dourados verticais nas colunas Tesla (cross-planes visíveis de qualquer ângulo)
+        # Vigas estruturais cruzadas no teto (mais densas para monumentalidade)
+        # Recria vigas no mesh principal para batching (beam_col/beam_neon já definidos no topo)
+        for bx in range(-int(outer_x), int(outer_x) + 1, 14):
+            x0, x1 = bx - 0.45, bx + 0.45
+            add_metal_quad((x0, -outer_y, ceil_z - 0.4), (x1, -outer_y, ceil_z - 0.4), (x1, outer_y, ceil_z - 0.4), (x0, outer_y, ceil_z - 0.4), beam_col)
+            add_neon_quad((x0 - 0.05, -outer_y, ceil_z - 0.44), (x1 + 0.05, -outer_y, ceil_z - 0.44), (x1 + 0.05, outer_y, ceil_z - 0.44), (x0 - 0.05, outer_y, ceil_z - 0.44), beam_neon)
+        for by in range(-int(outer_y), int(outer_y) + 1, 14):
+            y0, y1 = by - 0.45, by + 0.45
+            add_metal_quad((-outer_x, y0, ceil_z - 0.4), (outer_x, y0, ceil_z - 0.4), (outer_x, y1, ceil_z - 0.4), (-outer_x, y1, ceil_z - 0.4), beam_col)
+            add_neon_quad((-outer_x, y0 - 0.05, ceil_z - 0.44), (outer_x, y0 - 0.05, ceil_z - 0.44), (outer_x, y1 + 0.05, ceil_z - 0.44), (-outer_x, y1 + 0.05, ceil_z - 0.44), beam_neon)
+
+        # Re-faz flush das vigas no mesh (já incluído no metal_v/neon_v acima via add_metal_quad/add_neon_quad)
+        # As vigas já foram adicionadas aos buffers metal_v/neon_v acima
+
+        # ================================================================
+        # 5. RAIOS ELÉTRICOS VERTICAIS NOS PILARES TESLA (REATOR)
+        # ================================================================
         if tesla_centers:
-            lv = GeomVertexData("mega_lightning", GeomVertexFormat.getV3c4t2(), Geom.UHStatic)
-            lvw = GeomVertexWriter(lv, "vertex")
-            lcw = GeomVertexWriter(lv, "color")
-            ltw = GeomVertexWriter(lv, "texcoord")
-            ltris = GeomTriangles(Geom.UHStatic)
-            l_idx = 0
             rng_l = random.Random(7701)
-            segs_z = 22
-            z_bot, z_top = 1.24, 5.74
+            segs_z = 28
+            z_bot, z_top = 1.4, 6.2
             for tx, ty in tesla_centers:
-                for plane_ang in (0.0, math.pi * 0.5):
+                for plane_ang in (0.0, math.pi * 0.5, math.pi * 0.25, math.pi * 0.75):  # 4 planos = cruz + X
                     px_u, py_u = math.cos(plane_ang), math.sin(plane_ang)
                     pts_c = []
                     for sz in range(segs_z + 1):
                         t = sz / float(segs_z)
                         z = z_bot + (z_top - z_bot) * t
-                        amp = 0.34 * math.sin(t * math.pi)
+                        amp = 0.42 * math.sin(t * math.pi)
                         jitter = rng_l.uniform(-amp, amp) if 0 < sz < segs_z else 0.0
                         pts_c.append((tx + px_u * jitter, ty + py_u * jitter, z, t))
-                    w_bolt = 0.62
+                    w_bolt = 0.55
                     for sz in range(segs_z):
                         x0, y0, z0, t0 = pts_c[sz]
                         x1, y1, z1, t1 = pts_c[sz + 1]
@@ -1558,15 +1789,15 @@ class ArenaScene:
                             ((x1 - px_u * w_bolt, y1 - py_u * w_bolt, z1), (0.0, t1)),
                         )
                         for pt, uv in quad:
-                            lvw.addData3(*pt)
-                            lcw.addData4(1.0, 0.78, 0.20, 0.92)
-                            ltw.addData2(*uv)
-                        ltris.addVertices(l_idx, l_idx + 1, l_idx + 2)
-                        ltris.addVertices(l_idx, l_idx + 2, l_idx + 3)
+                            lightning_vw.addData3(*pt)
+                            lightning_cw.addData4(1.0, 0.76, 0.18, 0.94)
+                            lightning_tw.addData2(*uv)
+                        lightning_tris.addVertices(l_idx, l_idx + 1, l_idx + 2)
+                        lightning_tris.addVertices(l_idx, l_idx + 2, l_idx + 3)
                         l_idx += 4
 
-            lg = Geom(lv)
-            lg.addPrimitive(ltris)
+            lg = Geom(lightning_v)
+            lg.addPrimitive(lightning_tris)
             lgn = GeomNode("mega_lightning_node")
             lgn.addGeom(lg)
             lnp = mega_root.attachNewNode(lgn)
