@@ -799,6 +799,8 @@ class _BikeVisual:
     front_rim: NodePath
     rear_rim: NodePath
     name_anchor: NodePath
+    front_tire: NodePath | None = None
+    rear_tire: NodePath | None = None
     thruster: NodePath | None = None
     pilot: PilotVisual | None = None
     name_np: NodePath | None = None
@@ -1086,6 +1088,8 @@ class BikeManager:
             front_rim=front_rim,
             rear_rim=rear_rim,
             name_anchor=name_anchor,
+            front_tire=front_tire if not front_tire.isEmpty() else None,
+            rear_tire=rear_tire if not rear_tire.isEmpty() else None,
             thruster=thruster,
             pilot=pilot,
         )
@@ -1240,9 +1244,8 @@ class BikeManager:
         vis.chassis.setColorScale(0.58, 0.60, 0.66, 1.0)
         if self._bike_shader is not None:
             vis.chassis.setShaderInput("u_damage", 1.0)
-            for wheel in (vis.front_wheel, vis.rear_wheel):
-                tire = wheel.find("**/*_tire")
-                if not tire.isEmpty():
+            for tire in (vis.front_tire, vis.rear_tire):
+                if tire is not None and not tire.isEmpty():
                     tire.setShaderInput("u_damage", 1.0)
         vis.canopy.setColor(0.10, 0.12, 0.16, 0.28)
 
@@ -1298,9 +1301,8 @@ class BikeManager:
         if self._bike_shader is not None:
             vis.chassis.setShaderInput("u_glitch", glitch_val)
             vis.chassis.setShaderInput("u_time", self._anim_t)
-            for wheel in (vis.front_wheel, vis.rear_wheel):
-                tire = wheel.find("**/*_tire")
-                if not tire.isEmpty():
+            for tire in (vis.front_tire, vis.rear_tire):
+                if tire is not None and not tire.isEmpty():
                     tire.setShaderInput("u_glitch", glitch_val)
                     tire.setShaderInput("u_time", self._anim_t)
         alpha = max(0.32, 0.86 * (1.0 - p * 0.55))

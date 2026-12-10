@@ -587,7 +587,7 @@ class FxSimulation:
         """Emite fluxo contínuo de micro-faíscas de plasma do propulsor traseiro."""
         if self.quality == "low" or float(speed) < 3.5:
             return 0
-        cooldown = 0.018 if self.quality == "high" else 0.032
+        cooldown = 0.025 if self.quality == "high" else 0.036
         last_t = self._thruster_last_emit.get(pid, -999.0)
         if (self._sim_time - last_t) < cooldown:
             return 0
@@ -901,8 +901,8 @@ class FxManager:
             try:
                 b = scene.bounds()
                 return (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Falha ao ler bounds da cena; usando padrao: %s", exc)
         return (-20.0, 20.0, -10.0, 10.0)
 
     def _init_panda(self, base) -> None:

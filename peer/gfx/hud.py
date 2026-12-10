@@ -366,6 +366,7 @@ class Hud:
         self._controls_group: dict = {}
         self._controls_tn = None
         self._controls_np = None
+        self._last_controls_txt: str = ""
         self._countdown_tn = None
         self._countdown_np = None
         self._end_group: dict = {}
@@ -390,16 +391,16 @@ class Hud:
                 asp = float(self.base.getAspectRatio())
                 if asp > 0.1:
                     return asp
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("getAspectRatio indisponível no base; tentando janela: %s", exc)
         try:
             win = getattr(self.base, "win", None)
             if win is not None and hasattr(win, "getXSize") and hasattr(win, "getYSize"):
                 h = win.getYSize()
                 if h > 0:
                     return float(win.getXSize()) / float(h)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("Fallback de aspect ratio via janela falhou: %s", exc)
         return DEFAULT_ASPECT
 
     def _build_nodes(self) -> None:
@@ -726,8 +727,11 @@ class Hud:
         my_alive = True
         if frame.my_pid is not None and frame.my_pid in frame.bikes:
             my_alive = bool(frame.bikes[frame.my_pid].alive)
-        self._controls_tn.setText(controls_hint_text(frame.phase, self.camera_mode, my_alive=my_alive))
-        self._sync_controls_pill_width(self._last_aspect or DEFAULT_ASPECT)
+        ctrl_txt = controls_hint_text(frame.phase, self.camera_mode, my_alive=my_alive)
+        if ctrl_txt != self._last_controls_txt:
+            self._last_controls_txt = ctrl_txt
+            self._controls_tn.setText(ctrl_txt)
+            self._sync_controls_pill_width(self._last_aspect or DEFAULT_ASPECT)
 
     def _sync_controls_pill_width(self, aspect: float) -> None:
         if not self._controls_group or self._controls_tn is None:
