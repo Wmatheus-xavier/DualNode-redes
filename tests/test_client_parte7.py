@@ -32,8 +32,7 @@ try:
 except ImportError:
     TEM_HOST = False
 
-STATE = {"width": 40, "height": 20, "tick_ms": 100, "players": [
-    {"pid": 0, "x": 5, "y": 5, "dir": "R"},
+STATE = {"width": 200, "height": 140, "tick_ms": 100, "players": [{"pid": 0, "x": 15, "y": 20, "dir": "R"},
     {"pid": 1, "x": 34, "y": 14, "dir": "L"},
     {"pid": 2, "x": 20, "y": 1, "dir": "D"},
 ]}
@@ -83,7 +82,7 @@ class TelaFalsa:
 
 def montar_ms(host_port, peer_port=None):
     return {"v": 1, "t": "MATCH_START", "match_id": "m7", "host_slot": 0,
-            "config": {"width": 40, "height": 20, "tick_ms": 100},
+            "config": {"width": 200, "height": 140, "tick_ms": 100},
             "players": [
                 {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": host_port},
                 {"slot": 1, "name": "Bob", "host": "127.0.0.1",
@@ -420,7 +419,7 @@ class TestPontaAPontaComHostReal(unittest.TestCase):
     def test_host_encerra_logo_porque_o_cliente_confirmou(self):
         porta_host, porta_peer = porta_livre(), porta_livre()
         ms = {"v": 1, "t": "MATCH_START", "match_id": "m7", "host_slot": 0,
-              "config": {"width": 40, "height": 20, "tick_ms": 20},
+              "config": {"width": 200, "height": 140, "tick_ms": 20},
               "players": [
                   {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": porta_host},
                   {"slot": 1, "name": "Bob", "host": "127.0.0.1", "port": porta_peer}]}

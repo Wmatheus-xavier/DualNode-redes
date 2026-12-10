@@ -34,5 +34,5 @@ while True:
             conn.sendall(p.encode_line(p.player_joined(2, "Bob")))
         elif t == "START_MATCH":
             conn.sendall(p.encode_line(p.match_start(
-                "m1", 0, {"width": 40, "height": 20, "tick_ms": 100},
+                "m1", 0, {"width": 200, "height": 140, "tick_ms": 100},
                 [{"slot": 0, "name": "Ana", "host": "127.0.0.1", "port": 6001}])))

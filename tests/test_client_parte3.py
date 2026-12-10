@@ -15,8 +15,7 @@ import unittest
 from common import protocol as proto
 from peer.client import Client
 
-STATE = {"width": 40, "height": 20, "tick_ms": 100, "players": [
-    {"pid": 0, "x": 5, "y": 5, "dir": "R"},
+STATE = {"width": 200, "height": 140, "tick_ms": 100, "players": [{"pid": 0, "x": 15, "y": 20, "dir": "R"},
     {"pid": 1, "x": 34, "y": 14, "dir": "L"},
     {"pid": 2, "x": 20, "y": 1, "dir": "D"},
 ]}
@@ -69,7 +68,7 @@ class Base(unittest.TestCase):
         self.host_sock.bind(("127.0.0.1", 0))
         host_port = self.host_sock.getsockname()[1]
         ms = {"v": 1, "t": "MATCH_START", "match_id": "m7", "host_slot": 0,
-              "config": {"width": 40, "height": 20, "tick_ms": 100},
+              "config": {"width": 200, "height": 140, "tick_ms": 100},
               "players": [
                   {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": host_port},
                   {"slot": 1, "name": "Bob", "host": "127.0.0.1", "port": porta_livre()},
@@ -150,7 +149,7 @@ class TestHandshake(Base):
         self.assertEqual(r["welcome"]["t"], "WELCOME")
 
     def test_welcome_invalido_e_ignorado(self):
-        ruim = proto.welcome("m7", {"width": 40, "height": 20, "players": []}, 3000)
+        ruim = proto.welcome("m7", {"width": 200, "height": 140, "players": []}, 3000)
         self.iniciar_host(lambda n: [ruim] if n == 1 else [WELCOME])
         r = self.cli.handshake()
         self.assertTrue(r["ok"])
@@ -178,7 +177,7 @@ class TestEstadoGuardado(Base):
         self.iniciar_host(lambda n: [WELCOME])
         antes = time.monotonic()
         self.cli.handshake()
-        self.assertEqual(self.cli.state["width"], 40)
+        self.assertEqual(self.cli.state["width"], 200)
         self.assertEqual(self.cli.countdown_ms, 3000)
         self.assertEqual(self.cli.dir_desejada, "L")    # direcao do pid 1 no WELCOME
         self.assertEqual(self.cli.tick_ms, 100)
@@ -199,7 +198,7 @@ class TestEstadoGuardado(Base):
 
 class TestPrazos(unittest.TestCase):
     MS = {"v": 1, "t": "MATCH_START", "match_id": "m7", "host_slot": 0,
-          "config": {"width": 40, "height": 20, "tick_ms": 100},
+          "config": {"width": 200, "height": 140, "tick_ms": 100},
           "players": [
               {"slot": 0, "name": "A", "host": "192.168.0.21", "port": 6001},
               {"slot": 1, "name": "B", "host": "192.168.0.22", "port": 6002}]}

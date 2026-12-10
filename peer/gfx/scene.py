@@ -896,6 +896,13 @@ class ArenaScene:
         self._setup_fallback_flashes()
         self._register_sync_task()
 
+        # Mapa 2.0 features (obstacles, boost pads, portals)
+        self._mapa2_obstacles_np = None
+        self._mapa2_boost_pads_np = None
+        self._mapa2_portals_np = None
+        if self.width == 200 and self.height == 140:
+            self._build_mapa2_features()
+
         self._identity_mat4 = Mat4.identMat()
         self._sync_frame_state(dt=0.0, frame=None)
 
@@ -1915,6 +1922,363 @@ class ArenaScene:
             np.hide()
             self._fallback_flash_nodes.append(np)
 
+    def _build_mapa2_features(self) -> None:
+        """Constrói os elementos visuais do Mapa 2.0: obstáculos, boost pads, portais."""
+        from panda3d.core import (
+            ColorBlendAttrib,
+            Geom,
+            GeomNode,
+            GeomTriangles,
+            GeomVertexData,
+            GeomVertexFormat,
+            GeomVertexWriter,
+            NodePath,
+            Shader,
+            TransparencyAttrib,
+        )
+
+        # Usa os mesmos geradores determinísticos da lógica do jogo
+        from common.game_logic import (
+            gerar_obstaculos_mapa2,
+            gerar_boost_pads_mapa2,
+            gerar_portais_mapa2,
+        )
+
+        obstacles = gerar_obstaculos_mapa2(self.width, self.height)
+        boost_pads = gerar_boost_pads_mapa2(self.width, self.height)
+        portals = gerar_portais_mapa2(self.width, self.height)
+
+        half_w = self.width * CELL_SIZE * 0.5
+        half_h = self.height * CELL_SIZE * 0.5
+
+        # --- OBSTÁCULOS: Pilares sólidos (mesma geometria dos pilares da megaestrutura) ---
+        obs_root = self.root.attachNewNode("mapa2_obstacles")
+        obs_v = GeomVertexData("mapa2_obs", GeomVertexFormat.getV3n3c4(), Geom.UHStatic)
+        obs_vw = GeomVertexWriter(obs_v, "vertex")
+        obs_nw = GeomVertexWriter(obs_v, "normal")
+        obs_cw = GeomVertexWriter(obs_v, "color")
+        obs_tris = GeomTriangles(Geom.UHStatic)
+        obs_tris.setIndexType(Geom.NTUint32)
+        o_idx = 0
+
+        def add_obs_quad(p0, p1, p2, p3, col):
+            nonlocal o_idx
+            ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            mag = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+            nx, ny, nz = nx / mag, ny / mag, nz / mag
+            for pt in (p0, p1, p2, p3):
+                obs_vw.addData3(*pt)
+                obs_nw.addData3(nx, ny, nz)
+                obs_cw.addData4(*col)
+            obs_tris.addVertices(o_idx, o_idx + 1, o_idx + 2)
+            obs_tris.addVertices(o_idx, o_idx + 2, o_idx + 3)
+            o_idx += 4
+
+        def add_oct_pillar(cx, cy, z0, z1, r, col):
+            segs = 8
+            for k in range(segs):
+                a0 = (math.tau * k) / segs + math.pi / segs
+                a1 = (math.tau * (k + 1)) / segs + math.pi / segs
+                c0, s0 = math.cos(a0), math.sin(a0)
+                c1, s1 = math.cos(a1), math.sin(a1)
+                p0 = (cx + c0 * r, cy + s0 * r, z0)
+                p1 = (cx + c1 * r, cy + s1 * r, z0)
+                p2 = (cx + c1 * r, cy + s1 * r, z1)
+                p3 = (cx + c0 * r, cy + s0 * r, z1)
+                add_obs_quad(p0, p1, p2, p3, col)
+
+        # Cor dos obstáculos: aço escuro com detalhes âmbar
+        dark_steel = (0.10, 0.16, 0.22, 1.0)
+        mid_steel = (0.16, 0.24, 0.32, 1.0)
+        amber_accent = (0.95, 0.65, 0.15, 1.0)
+
+        # Agrupa células de obstáculos por pilar (aproximação: cada grupo contíguo é um pilar)
+        # Para simplicidade, renderiza cada célula como um pilar fino (1x1 célula = 1x1 unidade)
+        # Pilares do núcleo (raio 2) - 4 pilares maiores
+        nucleo_pilares = [(85, 55), (114, 55), (85, 84), (114, 84)]
+        for gx, gy in nucleo_pilares:
+            wx, wy = self.grid_to_world(gx, gy)
+            add_oct_pillar(wx, wy, -0.02, 3.5, 2.2, dark_steel)
+            add_oct_pillar(wx, wy, 3.5, 3.8, 2.5, amber_accent)
+            add_oct_pillar(wx, wy, 3.8, 7.5, 1.8, mid_steel)
+            add_oct_pillar(wx, wy, 7.5, 8.0, 2.0, amber_accent)
+
+        # Pilares dos corredores (raio 1) - grade 6x10 cada lado
+        cols_oeste = [24, 32, 40, 48, 56, 64]
+        rows = [24, 32, 40, 48, 56, 64, 72, 80, 88, 96]
+        for gx in cols_oeste:
+            for gy in rows:
+                wx, wy = self.grid_to_world(gx, gy)
+                add_oct_pillar(wx, wy, -0.02, 2.0, 1.1, dark_steel)
+                add_oct_pillar(wx, wy, 2.0, 2.2, 1.3, amber_accent)
+        # Leste espelhado
+        for gx in cols_oeste:
+            for gy in rows:
+                wx, wy = self.grid_to_world(199 - gx, gy)
+                add_oct_pillar(wx, wy, -0.02, 2.0, 1.1, dark_steel)
+                add_oct_pillar(wx, wy, 2.0, 2.2, 1.3, amber_accent)
+
+        # Bases das pontes (raio 3)
+        bases_pontes = [
+            (100, 35), (100, 45),  # Ponte NS Norte
+            (100, 95), (100, 105), # Ponte NS Sul
+            (40, 70), (50, 70),    # Ponte EO Oeste
+            (160, 70), (150, 70),  # Ponte EO Leste
+        ]
+        for gx, gy in bases_pontes:
+            wx, wy = self.grid_to_world(gx, gy)
+            add_oct_pillar(wx, wy, -0.02, 1.5, 3.2, dark_steel)
+            add_oct_pillar(wx, wy, 1.5, 1.8, 3.5, amber_accent)
+
+        g_obs = Geom(obs_v)
+        g_obs.addPrimitive(obs_tris)
+        gn_obs = GeomNode("mapa2_obs_node")
+        gn_obs.addGeom(g_obs)
+        self._mapa2_obstacles_np = obs_root.attachNewNode(gn_obs)
+        self._mapa2_obstacles_np.flattenStrong()
+
+        # --- BOOST PADS: Áreas 3x3 brilhantes no piso com shader emissivo ---
+        boost_root = self.root.attachNewNode("mapa2_boost_pads")
+        boost_pads_np_list = []
+
+        # Shader para boost pads (emissivo pulsante)
+        boost_vert = """#version 120
+        uniform mat4 p3d_ModelViewProjectionMatrix;
+        uniform mat4 p3d_ModelMatrix;
+        attribute vec4 p3d_Vertex;
+        attribute vec4 p3d_Color;
+        varying vec4 v_color;
+        varying vec2 v_world_xy;
+        void main() {
+            vec4 wp = p3d_ModelMatrix * p3d_Vertex;
+            gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+            v_color = p3d_Color;
+            v_world_xy = wp.xy;
+        }
+        """
+
+        boost_frag = """#version 120
+        uniform float u_time;
+        uniform vec3 u_boost_color;
+        varying vec4 v_color;
+        varying vec2 v_world_xy;
+        void main() {
+            float pulse = 0.6 + 0.4 * sin(u_time * 6.0 + v_world_xy.x * 0.5 + v_world_xy.y * 0.5);
+            float dist = length(v_world_xy - vec2(0.0));
+            float falloff = smoothstep(1.8, 0.2, dist);
+            vec3 col = u_boost_color * pulse * falloff;
+            float alpha = 0.45 * pulse * falloff;
+            gl_FragColor = vec4(col, alpha);
+        }
+        """
+
+        boost_shader = None
+        if self._use_glsl:
+            boost_shader = Shader.make(Shader.SL_GLSL, boost_vert, boost_frag)
+
+        for bx, by in boost_pads:
+            wx, wy = self.grid_to_world(bx, by)
+            pad_np = boost_root.attachNewNode(f"boost_pad_{bx}_{by}")
+            # Cria quad 3x3 células centrado no pad
+            cell_size = CELL_SIZE
+            half_extent = 1.5 * cell_size
+            vdata = GeomVertexData(f"boost_{bx}_{by}", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+            vdata.setNumRows(4)
+            vw = GeomVertexWriter(vdata, "vertex")
+            cw = GeomVertexWriter(vdata, "color")
+            # Cor base do boost (ciano brilhante)
+            boost_color = (0.0, 0.95, 1.0, 1.0)
+            corners = [
+                (wx - half_extent, wy - half_extent, 0.006),
+                (wx + half_extent, wy - half_extent, 0.006),
+                (wx + half_extent, wy + half_extent, 0.006),
+                (wx - half_extent, wy + half_extent, 0.006),
+            ]
+            for pt in corners:
+                vw.addData3(*pt)
+                cw.addData4(*boost_color)
+            tris = GeomTriangles(Geom.UHStatic)
+            tris.addVertices(0, 1, 2)
+            tris.addVertices(0, 2, 3)
+            geom = Geom(vdata)
+            geom.addPrimitive(tris)
+            gnode = GeomNode(f"boost_geom_{bx}_{by}")
+            gnode.addGeom(geom)
+            pad_geom_np = pad_np.attachNewNode(gnode)
+            pad_geom_np.setTransparency(TransparencyAttrib.M_alpha)
+            pad_geom_np.setDepthWrite(False)
+            pad_geom_np.setBin("transparent", 8)
+            pad_geom_np.setLightOff()
+            pad_geom_np.hide(self.refl_mask)
+            if boost_shader is not None:
+                pad_geom_np.setShader(boost_shader)
+                pad_geom_np.setShaderInput("u_boost_color", (0.0, 0.95, 1.0))
+                pad_geom_np.setShaderInput("u_time", 0.0)
+            boost_pads_np_list.append(pad_np)
+
+        self._mapa2_boost_pads_np = boost_root
+        self._mapa2_boost_shader = boost_shader
+
+        # --- PORTAIS: Pares de gates neon com VFX ---
+        portal_root = self.root.attachNewNode("mapa2_portals")
+
+        portal_vert = """#version 120
+        uniform mat4 p3d_ModelViewProjectionMatrix;
+        uniform mat4 p3d_ModelMatrix;
+        attribute vec4 p3d_Vertex;
+        attribute vec4 p3d_Color;
+        attribute vec2 p3d_MultiTexCoord0;
+        varying vec4 v_color;
+        varying vec2 v_uv;
+        varying vec3 v_world_pos;
+        void main() {
+            vec4 wp = p3d_ModelMatrix * p3d_Vertex;
+            gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+            v_color = p3d_Color;
+            v_uv = p3d_MultiTexCoord0;
+            v_world_pos = wp.xyz;
+        }
+        """
+
+        portal_frag = """#version 120
+        uniform float u_time;
+        uniform vec3 u_portal_color_a;
+        uniform vec3 u_portal_color_b;
+        uniform float u_portal_phase;  // 0.0 ou 1.0 para distinguir pares
+        varying vec4 v_color;
+        varying vec2 v_uv;
+        varying vec3 v_world_pos;
+        void main() {
+            float h = v_uv.y;
+            float ring = exp(-pow((h - 0.5) / 0.15, 2.0));
+            float swirl = sin(v_uv.x * 12.0 - u_time * 8.0 + h * 20.0) * 0.15;
+            float pulse = 0.7 + 0.3 * sin(u_time * 4.0 + u_portal_phase * 3.14);
+            vec3 base = mix(u_portal_color_a, u_portal_color_b, h);
+            vec3 col = base * (ring * 2.0 + swirl + 0.5) * pulse;
+            float alpha = clamp((ring * 1.5 + 0.3) * pulse, 0.0, 0.85);
+            gl_FragColor = vec4(col, alpha);
+        }
+        """
+
+        portal_shader = None
+        if self._use_glsl:
+            portal_shader = Shader.make(Shader.SL_GLSL, portal_vert, portal_frag)
+
+        # Processa portais em pares (evita duplicatas)
+        processed = set()
+        pair_idx = 0
+        for (px, py), (tx, ty) in sorted(portals.items()):
+            if (px, py) in processed or (tx, ty) in processed:
+                continue
+            processed.add((px, py))
+            processed.add((tx, ty))
+
+            p1_wx, p1_wy = self.grid_to_world(px, py)
+            p2_wx, p2_wy = self.grid_to_world(tx, ty)
+
+            # Cores do par (cada par tem identidade visual única)
+            pair_colors = [
+                ((0.0, 0.9, 1.0), (1.0, 0.3, 0.8)),   # Ciano-Magenta
+                ((0.2, 1.0, 0.1), (1.0, 0.7, 0.0)),   # Verde-Amarelo
+                ((1.0, 0.2, 0.6), (0.0, 0.8, 1.0)),   # Rosa-Ciano
+                ((1.0, 0.5, 0.0), (0.5, 0.0, 1.0)),   # Laranja-Roxo
+            ]
+            col_a, col_b = pair_colors[pair_idx % len(pair_colors)]
+            pair_idx += 1
+
+            for (gx, gy, wx, wy, col_main, col_accent, phase) in [
+                (px, py, p1_wx, p1_wy, col_a, col_b, 0.0),
+                (tx, ty, p2_wx, p2_wy, col_b, col_a, 1.0),
+            ]:
+                portal_np = portal_root.attachNewNode(f"portal_{gx}_{gy}")
+                # Anel vertical (gate) - 2 planos cruzados para visibilidade 360°
+                ring_h = 3.0
+                ring_w = 1.8 * CELL_SIZE
+                ring_z = 0.0
+
+                for plane_ang in (0.0, math.pi * 0.5):
+                    px_u, py_u = math.cos(plane_ang), math.sin(plane_ang)
+                    vdata = GeomVertexData(f"portal_ring_{gx}_{gy}_{plane_ang}", GeomVertexFormat.getV3c4t2(), Geom.UHStatic)
+                    vdata.setNumRows(4)
+                    vw = GeomVertexWriter(vdata, "vertex")
+                    cw = GeomVertexWriter(vdata, "color")
+                    tw = GeomVertexWriter(vdata, "texcoord")
+                    # Quad vertical centrado no portal
+                    corners = [
+                        (wx - px_u * ring_w, wy - py_u * ring_w, ring_z),
+                        (wx + px_u * ring_w, wy + py_u * ring_w, ring_z),
+                        (wx + px_u * ring_w, wy + py_u * ring_w, ring_z + ring_h),
+                        (wx - px_u * ring_w, wy - py_u * ring_w, ring_z + ring_h),
+                    ]
+                    for i, (vx, vy, vz) in enumerate(corners):
+                        vw.addData3(vx, vy, vz)
+                        cw.addData4(*col_main, 1.0)
+                        tw.addData2(i % 2, i // 2)
+                    tris = GeomTriangles(Geom.UHStatic)
+                    tris.addVertices(0, 1, 2)
+                    tris.addVertices(0, 2, 3)
+                    geom = Geom(vdata)
+                    geom.addPrimitive(tris)
+                    gnode = GeomNode(f"portal_ring_geom")
+                    gnode.addGeom(geom)
+                    ring_geom_np = portal_np.attachNewNode(gnode)
+                    ring_geom_np.setTransparency(TransparencyAttrib.M_alpha)
+                    ring_geom_np.setDepthWrite(False)
+                    ring_geom_np.setBin("transparent", 12)
+                    ring_geom_np.setLightOff()
+                    ring_geom_np.setTwoSided(True)
+                    ring_geom_np.hide(self.refl_mask)
+                    if portal_shader is not None:
+                        ring_geom_np.setShader(portal_shader)
+                        ring_geom_np.setShaderInput("u_portal_color_a", col_main)
+                        ring_geom_np.setShaderInput("u_portal_color_b", col_accent)
+                        ring_geom_np.setShaderInput("u_portal_phase", phase)
+                        ring_geom_np.setShaderInput("u_time", 0.0)
+
+                # Partículas orbitais ao redor do portal (fallback sem shader)
+                if not self._use_glsl:
+                    from panda3d.core import ColorBlendAttrib
+                    part_v = GeomVertexData(f"portal_parts_{gx}_{gy}", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+                    part_vw = GeomVertexWriter(part_v, "vertex")
+                    part_cw = GeomVertexWriter(part_v, "color")
+                    part_tris = GeomTriangles(Geom.UHStatic)
+                    p_idx = 0
+                    for i in range(12):
+                        ang = (math.tau * i) / 12
+                        r = ring_w * 1.1
+                        x = wx + math.cos(ang) * r
+                        y = wy + math.sin(ang) * r
+                        z = ring_h * 0.5
+                        # Quadrado pequeno
+                        s = 0.25
+                        part_vw.addData3(x - s, y - s, z)
+                        part_vw.addData3(x + s, y - s, z)
+                        part_vw.addData3(x + s, y + s, z)
+                        part_vw.addData3(x - s, y + s, z)
+                        for _ in range(4):
+                            part_cw.addData4(*col_main, 0.7)
+                        part_tris.addVertices(p_idx, p_idx + 1, p_idx + 2)
+                        part_tris.addVertices(p_idx, p_idx + 2, p_idx + 3)
+                        p_idx += 4
+                    part_geom = Geom(part_v)
+                    part_geom.addPrimitive(part_tris)
+                    part_gn = GeomNode(f"portal_parts")
+                    part_gn.addGeom(part_geom)
+                    part_np = portal_np.attachNewNode(part_gn)
+                    part_np.setTransparency(TransparencyAttrib.M_alpha)
+                    part_np.setDepthWrite(False)
+                    part_np.setBin("transparent", 12)
+                    part_np.setLightOff()
+                    part_np.setAttrib(ColorBlendAttrib.make(
+                        ColorBlendAttrib.M_add, ColorBlendAttrib.O_incoming_alpha, ColorBlendAttrib.O_one
+                    ))
+                    part_np.hide(self.refl_mask)
+
+        self._mapa2_portals_np = portal_root
+        self._mapa2_portal_shader = portal_shader
+
     def _register_sync_task(self) -> None:
         task_mgr = getattr(self.base, "taskMgr", None)
         if task_mgr is not None:
@@ -2031,6 +2395,27 @@ class ArenaScene:
             for enp in self._wall_nodes:
                 if not enp.isEmpty():
                     enp.setShaderInput("u_time", self._elapsed)
+
+            # Mapa 2.0: Atualiza shaders de boost pads e portais
+            if self._use_glsl:
+                if (self._mapa2_boost_pads_np is not None and
+                    not self._mapa2_boost_pads_np.isEmpty() and
+                    self._mapa2_boost_shader is not None):
+                    # Atualiza u_time para todos os boost pads
+                    for child in self._mapa2_boost_pads_np.getChildren():
+                        if not child.isEmpty():
+                            child.setShaderInput("u_time", self._elapsed)
+
+                if (self._mapa2_portals_np is not None and
+                    not self._mapa2_portals_np.isEmpty() and
+                    self._mapa2_portal_shader is not None):
+                    # Atualiza u_time para todos os portais
+                    for child in self._mapa2_portals_np.getChildren():
+                        if not child.isEmpty():
+                            for subchild in child.getChildren():
+                                if not subchild.isEmpty():
+                                    subchild.setShaderInput("u_time", self._elapsed)
+
         else:
             for i, node in enumerate(self._fallback_flash_nodes):
                 if node.isEmpty():
@@ -2204,6 +2589,18 @@ class ArenaScene:
         self._fallback_flash_nodes.clear()
         self._flash_slots = [None] * MAX_FLASHES
         self._bike_lights.clear()
+
+        # Mapa 2.0 cleanup
+        for attr in ('_mapa2_obstacles_np', '_mapa2_boost_pads_np', '_mapa2_portals_np'):
+            np = getattr(self, attr, None)
+            if np is not None and not np.isEmpty():
+                try:
+                    np.removeNode()
+                except Exception as exc:
+                    log.debug("Erro ao remover %s: %s", attr, exc)
+            setattr(self, attr, None)
+        self._mapa2_boost_shader = None
+        self._mapa2_portal_shader = None
 
         if self.root is not None and not self.root.isEmpty():
             try:

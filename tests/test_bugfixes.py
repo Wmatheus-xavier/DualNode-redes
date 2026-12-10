@@ -201,7 +201,7 @@ class TestBugfixesPeerUI(unittest.TestCase):
         p0, p1 = _porta_livre(), _porta_livre()
         ms = {
             "v": 1, "t": "MATCH_START", "match_id": "msim", "host_slot": 0,
-            "config": {"width": 40, "height": 20, "tick_ms": 100},
+            "config": {"width": 200, "height": 140, "tick_ms": 100},
             "players": [
                 {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": p0},
                 {"slot": 1, "name": "Bob", "host": "127.0.0.1", "port": p1},
@@ -233,7 +233,7 @@ class TestBugfixesPeerUI(unittest.TestCase):
     def test_bug23_ler_match_start_valida_config(self):
         ms = {
             "v": 1, "t": "MATCH_START", "match_id": "m1", "host_slot": 0,
-            "config": {"width": 40, "height": 20, "tick_ms": 0},
+            "config": {"width": 200, "height": 140, "tick_ms": 0},
             "players": [
                 {"slot": 0, "name": "A", "host": "127.0.0.1", "port": 6001},
                 {"slot": 1, "name": "B", "host": "127.0.0.1", "port": 6002},
@@ -246,7 +246,7 @@ class TestBugfixesPeerUI(unittest.TestCase):
         p0, p1 = _porta_livre(), _porta_livre()
         ms = {
             "v": 1, "t": "MATCH_START", "match_id": "mflood", "host_slot": 0,
-            "config": {"width": 40, "height": 20, "tick_ms": 100},
+            "config": {"width": 200, "height": 140, "tick_ms": 100},
             "players": [
                 {"slot": 0, "name": "A", "host": "127.0.0.1", "port": p0},
                 {"slot": 1, "name": "B", "host": "127.0.0.1", "port": p1},

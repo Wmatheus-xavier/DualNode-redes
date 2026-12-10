@@ -921,6 +921,12 @@ class TrailManager:
 
         bikes = frame.bikes if frame is not None else {}
 
+        # Mapa 2.0: conjunto de pids que usaram portal neste frame
+        portal_pids = set()
+        if frame is not None and hasattr(frame, 'portals_used'):
+            for p_data in frame.portals_used:
+                portal_pids.add(int(p_data[0]))
+
         for pid, pose in poses.items():
             track = self._ensure_track(pid)
             if track is None:
@@ -945,6 +951,10 @@ class TrailManager:
                         track.builder.reverse_current_polyline()
                     track.builder.snap_tip_to_tail(twx, twy)
                     track.sync_gpu()
+
+            # Mapa 2.0: se usou portal neste frame, inicia nova polilinha (corte limpo do rastro)
+            if pid in portal_pids:
+                track.builder.start_polyline()
 
             if pose.alive:
                 tail_gx, tail_gy = emission_point_grid(pose, TAIL_OFFSET)
