@@ -344,7 +344,7 @@ def run_qa(
         _step_frames(base, scene, bikes, trails, fx, None, poses_a, frame_a, count=6, camera_mode="CHASE")
         _capture_png(base, path_b)
 
-        # ---- VISTA C: Curva Dinamica em Chase-Cam (banking + faiscas + rastro curvo) ----
+        # ---- VISTA C: Curva Dinamica dirigida pelo CameraRig real ----
         fx.reset()
         trails.reset(40, 20)
         cells_c: dict[tuple[int, int], int] = {}
@@ -358,14 +358,14 @@ def run_qa(
         poses_c = dict(poses_a)
         poses_c[0] = Pose(x=17.3, y=7.9, heading_deg=330.0, roll_deg=-24.0, speed=14.0, alive=True)
         poses_c[1] = Pose(x=20.4, y=9.0, heading_deg=270.0, roll_deg=0.0, speed=14.0, alive=True)
-        wx_c, wy_c = scene.grid_to_world(poses_c[0].x, poses_c[0].y)
-        rad_c = 330.0 * 3.14159265 / 180.0
-        import math as _m
-        fx_c, fy_c = -_m.sin(rad_c), _m.cos(rad_c)
-        base.camera.setPos(wx_c - fx_c * 2.45 + fy_c * 0.40, wy_c - fy_c * 2.45 - fx_c * 0.40, 0.80)
-        base.camera.lookAt(wx_c + fx_c * 5.2, wy_c + fy_c * 5.2, 0.55)
-        base.camera.setR(-5.5)
+        rig_c = CameraRig(base, scene)
+        rig_c.set_mode("CHASE")
+        # Pré-aquece com reta anterior para gerar lag lateral e banking reais na curva
+        rig_c.update(0.05, frame_a, {0: Pose(x=17.0, y=9.5, heading_deg=285.0, roll_deg=-10.0, speed=14.0, alive=True)})
+        for _ in range(8):
+            rig_c.update(0.025, frame_a, poses_c)
         _step_frames(base, scene, bikes, trails, fx, None, poses_c, frame_a, count=10, camera_mode="CHASE")
+        rig_c.destroy()
         _capture_png(base, path_c)
 
         # ---- VISTA D: Vista Ampla da Megaestrutura (pilares, raios, teto, piso espelhado) ----

@@ -25,6 +25,10 @@ log = logging.getLogger("dualnode.gfx.camera")
 HUD_SAFE_NDC: tuple[float, float, float, float] = (-0.90, 0.90, -0.78, 0.64)
 
 DEFAULT_VFOV_DEG = 42.0
+CHASE_VFOV_DEG = 47.0
+CHASE_DEFAULT_BACK = 2.82
+CHASE_DEFAULT_HEIGHT = 0.80
+CHASE_DEFAULT_LOOK_AHEAD = 6.2
 OVERVIEW_PITCH_DEG = 48.0
 DEFAULT_ASPECT = 16.0 / 9.0
 
@@ -264,18 +268,28 @@ def compute_chase_pose(
     bike_world_xy: tuple[float, float],
     heading_deg: float,
     bounds: tuple[float, float, float, float, float],
-    back_dist: float = 7.2,
-    height: float = 3.8,
-    look_ahead: float = 3.8,
+    back_dist: float = CHASE_DEFAULT_BACK,
+    height: float = CHASE_DEFAULT_HEIGHT,
+    look_ahead: float = CHASE_DEFAULT_LOOK_AHEAD,
+    lat_offset: float = 0.0,
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """Calcula `(cam_pos, look_target)` atrás da moto com look-ahead à frente."""
-    _, _, _, _, wall_h = _normalize_bounds(bounds)
+    """Calcula `(cam_pos, look_target)` baixa e colada atrás da moto (estilo target_look.jpg)."""
+    _normalize_bounds(bounds)
     fx, fy = heading_to_forward_xy(heading_deg)
+    rx, ry = fy, -fx
     bx, by = float(bike_world_xy[0]), float(bike_world_xy[1])
 
-    cam_z = max(float(height), wall_h + 1.8)
-    cam_pos = (bx - fx * back_dist, by - fy * back_dist, cam_z)
-    look_target = (bx + fx * look_ahead, by + fy * look_ahead, 0.55)
+    cam_z = max(0.35, float(height))
+    cam_pos = (
+        bx - fx * back_dist + rx * lat_offset,
+        by - fy * back_dist + ry * lat_offset,
+        cam_z,
+    )
+    look_target = (
+        bx + fx * look_ahead + rx * (lat_offset * 0.25),
+        by + fy * look_ahead + ry * (lat_offset * 0.25),
+        0.56,
+    )
     return (cam_pos, look_target)
 
 
@@ -358,7 +372,7 @@ class CameraRig:
     def __init__(self, base, scene) -> None:
         self.base = base
         self.scene = scene
-        self.mode = "OVERVIEW"
+        self.mode = "CHASE"
 
         self._manual_mode = False
         self._was_alive: bool | None = None
@@ -367,10 +381,13 @@ class CameraRig:
         self._clock_s = 0.0
         self._shake_trauma = 0.0
         self._last_aspect: float | None = None
+        self._last_vfov: float | None = None
 
         self._cam_pos: tuple[float, float, float] | None = None
         self._look_target: tuple[float, float, float] | None = None
         self._smooth_heading: float | None = None
+        self._smooth_roll: float = 0.0
+        self._smooth_lat: float = 0.0
         self._last_frame: FrameState | None = None
 
         self._sync_lens(self._get_aspect_ratio())
@@ -385,8 +402,10 @@ class CameraRig:
         self._countdown_total_s = 3.0
         self._shake_trauma = 0.0
         self._smooth_heading = None
-        if self.mode in ("CHASE", "SPECTATE"):
-            self.mode = "OVERVIEW"
+        self._smooth_roll = 0.0
+        self._smooth_lat = 0.0
+        if self.mode in ("OVERVIEW", "SPECTATE", "CINEMATIC"):
+            self.mode = "CHASE"
         self._snap_to_overview()
 
     def set_mode(self, mode: str) -> None:
@@ -459,21 +478,33 @@ class CameraRig:
             pass
         return DEFAULT_ASPECT
 
-    def _sync_lens(self, aspect: float) -> None:
+    def _sync_lens(self, aspect: float, vfov_deg: float | None = None) -> None:
         cam_lens = getattr(self.base, "camLens", None)
+        target_vfov = float(
+            vfov_deg
+            if vfov_deg is not None
+            else (CHASE_VFOV_DEG if self.mode in ("CHASE", "SPECTATE") else DEFAULT_VFOV_DEG)
+        )
         if cam_lens is None:
             self._last_aspect = aspect
+            self._last_vfov = target_vfov
             return
-        if self._last_aspect is not None and abs(aspect - self._last_aspect) < 1e-4:
+        if (
+            self._last_aspect is not None
+            and self._last_vfov is not None
+            and abs(aspect - self._last_aspect) < 1e-4
+            and abs(target_vfov - self._last_vfov) < 1e-2
+        ):
             return
         self._last_aspect = aspect
+        self._last_vfov = target_vfov
         try:
             if hasattr(cam_lens, "setAspectRatio"):
                 cam_lens.setAspectRatio(aspect)
             if hasattr(cam_lens, "setMinFov"):
-                cam_lens.setMinFov(DEFAULT_VFOV_DEG)
+                cam_lens.setMinFov(target_vfov)
             elif hasattr(cam_lens, "setFov"):
-                hfov, vfov = effective_fov_deg(aspect, DEFAULT_VFOV_DEG)
+                hfov, vfov = effective_fov_deg(aspect, target_vfov)
                 cam_lens.setFov(hfov, vfov)
         except Exception:
             pass
@@ -551,10 +582,10 @@ class CameraRig:
 
         if frame.phase == PHASE_COUNTDOWN:
             self._countdown_total_s = max(self._countdown_total_s, float(frame.countdown_s or 0.0), 0.5)
-            if not self._manual_mode and self.mode == "OVERVIEW" and frame.countdown_s > 0.05:
+            if not self._manual_mode and self.mode in ("OVERVIEW", "CHASE") and frame.countdown_s > 0.05:
                 self.mode = "CINEMATIC"
         elif frame.phase == PHASE_PLAYING and self.mode == "CINEMATIC":
-            self.mode = "OVERVIEW"
+            self.mode = "CHASE" if not self._manual_mode else "OVERVIEW"
 
         if frame.my_pid is not None and frame.my_pid in frame.bikes:
             my_alive = bool(frame.bikes[frame.my_pid].alive)
@@ -618,26 +649,43 @@ class CameraRig:
                     desired_pos, desired_tgt = compute_overview_framing(bounds, aspect)
                 pos_rate = 4.5
                 tgt_rate = 6.0
+                self._smooth_roll = _lerp(self._smooth_roll, 0.0, _exp_alpha(6.0, step_dt))
             else:
                 target_pid = (
                     frame.my_pid
                     if self.mode == "CHASE"
                     else self._pick_alive_pid(frame, preferred=self._spectate_pid)
                 )
-                # Se estava em CHASE e morreu ou ficou sem alvo vivo, faz fallback para OVERVIEW
                 info = self._resolve_pose(target_pid, frame, poses)
                 if info is not None and (info[2] or self.mode == "CHASE"):
                     world_xy, heading_deg, _ = info
                     self._smooth_heading = self._smooth_angle_deg(
-                        self._smooth_heading, heading_deg, rate=9.0, dt=step_dt
+                        self._smooth_heading, heading_deg, rate=8.5, dt=step_dt
                     )
+                    ang_diff = ((heading_deg - self._smooth_heading + 180.0) % 360.0) - 180.0
+                    pose_obj = poses.get(target_pid) if poses else None
+                    bike_roll = float(pose_obj.roll_deg) if pose_obj is not None else 0.0
+                    speed = float(pose_obj.speed) if pose_obj is not None else 10.0
+
+                    target_lat = _clamp(ang_diff * 0.014, -0.45, 0.45)
+                    target_roll = _clamp(bike_roll * 0.24 - ang_diff * 0.14, -6.5, 6.5)
+                    self._smooth_lat = _lerp(self._smooth_lat, target_lat, _exp_alpha(7.0, step_dt))
+                    self._smooth_roll = _lerp(self._smooth_roll, target_roll, _exp_alpha(7.5, step_dt))
+
+                    dyn_vfov = CHASE_VFOV_DEG + _clamp((speed - 10.0) * 0.35, 0.0, 2.5)
+                    self._sync_lens(aspect, vfov_deg=dyn_vfov)
+
                     desired_pos, desired_tgt = compute_chase_pose(
-                        world_xy, self._smooth_heading, bounds
+                        world_xy,
+                        self._smooth_heading,
+                        bounds,
+                        lat_offset=self._smooth_lat,
                     )
-                    pos_rate = 10.0
-                    tgt_rate = 12.0
+                    pos_rate = 11.5
+                    tgt_rate = 14.0
                 else:
                     desired_pos, desired_tgt = compute_overview_framing(bounds, aspect)
+                    self._smooth_roll = _lerp(self._smooth_roll, 0.0, _exp_alpha(6.0, step_dt))
 
         else:
             # OVERVIEW (padrão)
@@ -676,7 +724,8 @@ class CameraRig:
             self._look_target[1] + shake_xyz[1] * 0.4,
             self._look_target[2] + shake_xyz[2] * 0.4,
         )
-        self._apply_camera_transform(final_pos, final_tgt, shake_roll)
+        cam_roll = (self._smooth_roll if self.mode in ("CHASE", "SPECTATE") else 0.0) + shake_roll
+        self._apply_camera_transform(final_pos, final_tgt, cam_roll)
 
     def destroy(self) -> None:
         """Libera referências internas da câmera."""
@@ -685,6 +734,10 @@ class CameraRig:
 
 
 __all__ = [
+    "CHASE_DEFAULT_BACK",
+    "CHASE_DEFAULT_HEIGHT",
+    "CHASE_DEFAULT_LOOK_AHEAD",
+    "CHASE_VFOV_DEG",
     "CameraRig",
     "DEFAULT_ASPECT",
     "DEFAULT_VFOV_DEG",

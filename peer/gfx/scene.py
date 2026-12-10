@@ -34,8 +34,8 @@ from peer.gfx.state import FrameState
 
 log = logging.getLogger("dualnode.gfx.scene")
 
-# Arena sem paredes verticais: borda termina rente ao plano do piso no vazio espacial
-WALL_HEIGHT = 0.0
+# Contenção baixa rente ao piso (sem muros bloqueando a megaestrutura)
+WALL_HEIGHT = 0.042
 MAX_FLASHES = 8
 MAX_BIKE_LIGHTS = 4
 FLASH_DURATION = 0.40
@@ -69,22 +69,22 @@ _QUALITY_PRESETS: dict[str, _QualityConfig] = {
     "medium": _QualityConfig(
         use_glsl=True,
         use_bloom=True,
-        bloom_intensity=0.54,
-        bloom_threshold=0.76,
+        bloom_intensity=0.68,
+        bloom_threshold=0.72,
         use_reflection=True,
         refl_size=512,
-        refl_strength=0.54,
-        star_counts=(3200, 1700, 620, 120),
+        refl_strength=0.74,
+        star_counts=(0, 0, 0, 0),
     ),
     "high": _QualityConfig(
         use_glsl=True,
         use_bloom=True,
-        bloom_intensity=0.62,
-        bloom_threshold=0.72,
+        bloom_intensity=0.86,
+        bloom_threshold=0.68,
         use_reflection=True,
         refl_size=1024,
-        refl_strength=0.68,
-        star_counts=(6400, 3600, 1300, 240),
+        refl_strength=0.88,
+        star_counts=(0, 0, 0, 0),
     ),
 }
 
@@ -231,45 +231,42 @@ void main() {
     float major_core = max(maj_core_v.x, maj_core_v.y);
     float major_halo = max(maj_halo_v.x, maj_halo_v.y);
 
-    // Base obsidiana escura de altíssimo contraste (sem névoa lavada)
+    // Piso escuro espelhado contínuo de obsidiana/ardósia (mesma leitura na pista e ao redor dos pilares)
     float cam_dist = length(vec3(v_world_xy - u_cam_pos.xy, u_cam_pos.z));
     float view_z = clamp(u_cam_pos.z / max(cam_dist, 0.01), 0.0, 1.0);
     float grazing_damp = mix(0.45, 1.0, smoothstep(0.04, 0.24, view_z));
     float moire_fade = (1.0 / (1.0 + cam_dist * 0.008)) * grazing_damp;
     float r_center = length(v_world_xy);
-    float pulse = 0.90 + 0.10 * sin(u_time * 1.65 - r_center * 0.19);
+    float pulse = 0.95 + 0.05 * sin(u_time * 1.45 - r_center * 0.16);
 
     vec2 cell_sub = abs(fract(cell_coord) - 0.5);
-    float tile_micro = 1.0 - 0.22 * smoothstep(0.32, 0.49, max(cell_sub.x, cell_sub.y));
+    float tile_micro = 1.0 - 0.15 * smoothstep(0.32, 0.49, max(cell_sub.x, cell_sub.y));
     vec3 base_col = u_floor_color * tile_micro;
 
-    // Acabamento luminoso rente à borda da pista (leitura clara do limite abissal)
-    vec2 edge_d = max(half_wh - abs(v_world_xy), vec2(0.0));
+    // Borda discreta sob o meio-fio físico da pista jogável (sem retângulo neon berrante)
+    vec2 edge_d = abs(abs(v_world_xy) - half_wh);
+    float on_perimeter = step(abs(v_world_xy.x), half_wh.x + 0.18) * step(abs(v_world_xy.y), half_wh.y + 0.18);
     float min_edge = min(edge_d.x, edge_d.y);
-    float edge_razor = exp(-min_edge * 26.0);
-    float edge_aura = exp(-min_edge * 4.2);
-    vec3 border_col = mix(u_grid_color, u_wall_color, 0.72) * (edge_aura * 0.42)
-                    + vec3(0.42, 0.92, 1.0) * (edge_razor * 0.95);
+    float edge_razor = exp(-min_edge * 28.0) * on_perimeter;
+    vec3 border_col = mix(u_grid_color, u_wall_color, 0.65) * (edge_razor * 0.26);
 
-    // Reflexão planar limpa (com Fresnel físico e oclusão de silhueta via alfa do buffer)
+    // Reflexão planar calibrada (< 72% para nunca superar o brilho do objeto e evitar ampulheta flutuante)
     float refl_occ = 0.0;
     if (u_has_refl > 0.5) {
         vec2 ndc = v_refl_clip.xy / max(0.0001, v_refl_clip.w);
         vec2 uv_norm = clamp(ndc * 0.5 + 0.5, 0.001, 0.999);
         vec2 ruv = uv_norm * u_refl_scale;
         vec2 max_uv = max(u_refl_scale - u_refl_texel * 0.5, vec2(0.001));
-        vec2 off = u_refl_texel * (0.45 + min(cam_dist * 0.015, 0.85));
-        vec4 refl4 = texture2D(u_refl_tex, clamp(ruv, vec2(0.0), max_uv)) * 0.52;
-        refl4 += texture2D(u_refl_tex, clamp(ruv + vec2(off.x, 0.0), vec2(0.0), max_uv)) * 0.12;
-        refl4 += texture2D(u_refl_tex, clamp(ruv - vec2(off.x, 0.0), vec2(0.0), max_uv)) * 0.12;
-        refl4 += texture2D(u_refl_tex, clamp(ruv + vec2(0.0, off.y), vec2(0.0), max_uv)) * 0.12;
-        refl4 += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y), vec2(0.0), max_uv)) * 0.12;
+        vec2 off = u_refl_texel * (0.85 + min(cam_dist * 0.022, 1.25));
+        vec4 refl4 = texture2D(u_refl_tex, clamp(ruv, vec2(0.0), max_uv)) * 0.48;
+        refl4 += texture2D(u_refl_tex, clamp(ruv + vec2(0.0, off.y * 1.3), vec2(0.0), max_uv)) * 0.26;
+        refl4 += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y * 1.3), vec2(0.0), max_uv)) * 0.26;
 
         vec3 view_dir = normalize(u_cam_pos - vec3(v_world_xy, 0.0));
-        float fresnel = 0.20 + 0.80 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.1);
-        float refl_mix = fresnel * u_refl_strength * (1.0 - 0.45 * minor_core);
-        refl_occ = clamp(refl4.a * refl_mix * 1.25, 0.0, 0.82);
-        base_col = mix(base_col, refl4.rgb, refl_occ) + refl4.rgb * (refl_mix * 0.42);
+        float fresnel = 0.22 + 0.50 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.2);
+        float refl_mix = clamp(fresnel * u_refl_strength * 0.78, 0.0, 0.68);
+        refl_occ = clamp(refl4.a * refl_mix, 0.0, 0.68);
+        base_col = mix(base_col, refl4.rgb * 0.86, refl_mix);
     }
 
     // Iluminação integrada no piso sob cada moto (substitui anéis chapados)
@@ -280,11 +277,11 @@ void main() {
             float d = length(v_world_xy - u_bike_pos[i].xy);
             float rad = max(u_bike_pos[i].z, 0.5);
             float soft = exp(-(d * d) / (rad * rad * 0.55));
-            float wide = exp(-d / (rad * 1.15));
+            float wide = exp(-d / (rad * 1.20));
             vec3 bcol = u_bike_col[i].rgb;
-            float local_boost = mix(1.0, 1.32, u_bike_col[i].a);
-            bike_floor += bcol * (soft * 0.14 + wide * 0.04) * local_boost;
-            bike_grid += bcol * (soft * 0.85 + wide * 0.30) * local_boost;
+            float local_boost = mix(1.0, 1.35, u_bike_col[i].a);
+            bike_floor += bcol * (soft * 0.22 + wide * 0.06) * local_boost;
+            bike_grid += bcol * (soft * 0.45 + wide * 0.16) * local_boost;
         }
     }
 
@@ -303,20 +300,114 @@ void main() {
             float core = exp(-d * 0.62) * (1.0 - age * 0.65);
             vec3 fcol = u_flash_col[i].rgb;
             flash_floor += fcol * (core * 0.45 + ring * 0.72) * decay;
-            flash_grid += fcol * (ring * 1.55 + core * 1.10) * decay;
+            flash_grid += fcol * (ring * 1.25 + core * 0.90) * decay;
         }
     }
 
-    // Grade azul elétrica quase fluorescente
-    vec3 electric_minor = u_grid_color * vec3(1.15, 1.25, 1.45);
-    vec3 electric_major = mix(u_grid_color, u_wall_color, 0.68) * 1.65;
-    vec3 lines_col = electric_minor * (minor_core * 1.15 + minor_halo * 0.28)
-                   + electric_major * (major_core * 0.95 + major_halo * 0.24);
-    lines_col *= moire_fade * pulse * (1.0 - refl_occ * 0.75);
-    lines_col += (flash_grid + bike_grid) * (minor_core * 1.10 + major_core * 0.55 + minor_halo * 0.24);
+    // Painéis arquitetônicos sutis no vidro escuro (uniformes em toda a arena até os pilares)
+    vec3 subtle_minor = u_grid_color * 0.58;
+    vec3 subtle_major = mix(u_grid_color, u_wall_color, 0.22) * 0.64;
+    vec3 lines_col = subtle_minor * (minor_core * 0.36 + minor_halo * 0.08)
+                   + subtle_major * (major_core * 0.56 + major_halo * 0.14);
+    lines_col *= moire_fade * pulse * (1.0 - refl_occ * 0.50);
+    lines_col += (flash_grid + bike_grid) * (minor_core * 0.22 + major_core * 0.28);
 
     vec3 color = base_col + border_col + bike_floor + flash_floor + lines_col;
+    float fog_f = 1.0 - exp(-pow(cam_dist * 0.0165, 1.35));
+    color = mix(color, vec3(0.072, 0.148, 0.198), clamp(fog_f, 0.0, 0.90));
     gl_FragColor = vec4(color, 1.0);
+}
+"""
+
+_CEILING_VERT = """#version 120
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform mat4 p3d_ModelMatrix;
+attribute vec4 p3d_Vertex;
+varying vec3 v_world_pos;
+
+void main() {
+    vec4 wp = p3d_ModelMatrix * p3d_Vertex;
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    v_world_pos = wp.xyz;
+}
+"""
+
+_CEILING_FRAG = """#version 120
+uniform vec3 u_cam_pos;
+uniform vec3 u_fog_color;
+varying vec3 v_world_pos;
+
+void main() {
+    // Teto industrial coffered com paineis skylight ciano e grades perfuradas com filtro AA
+    vec2 cell = v_world_pos.xy / 9.0;
+    vec2 idx = floor(cell);
+    vec2 f = fract(cell);
+    float edge_beam = smoothstep(0.055, 0.015, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
+    float hash = fract(sin(dot(idx, vec2(127.1, 311.7))) * 43758.5453);
+
+    vec3 metal = vec3(0.042, 0.072, 0.098);
+    vec3 col = metal;
+
+    if (hash > 0.68 && abs(f.x - 0.5) < 0.34 && abs(f.y - 0.5) < 0.34) {
+        float inner = smoothstep(0.35, 0.24, max(abs(f.x - 0.5), abs(f.y - 0.5)));
+        col = mix(vec3(0.05, 0.32, 0.46), vec3(0.68, 0.97, 1.00), inner);
+    } else if (hash > 0.24) {
+        vec2 dot_coord = v_world_pos.xy * 1.45;
+        vec2 fw_dot = max(fwidth(dot_coord), vec2(0.001));
+        float aa_dot = clamp(1.0 - smoothstep(0.22, 0.52, max(fw_dot.x, fw_dot.y)), 0.0, 1.0);
+        vec2 dot_uv = fract(dot_coord) - 0.5;
+        float dot_mask = smoothstep(0.24, 0.11, length(dot_uv)) * aa_dot;
+        col += vec3(0.06, 0.26, 0.35) * dot_mask * 0.78;
+    }
+
+    float trim = smoothstep(0.075, 0.052, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y))) * (1.0 - edge_beam);
+    col = mix(col, vec3(0.024, 0.042, 0.060), edge_beam * 0.85);
+    col += vec3(0.0, 0.76, 0.98) * trim * 0.82;
+
+    float d = length(v_world_pos - u_cam_pos);
+    float fog_f = 1.0 - exp(-pow(d * 0.0165, 1.35));
+    col = mix(col, u_fog_color, clamp(fog_f, 0.0, 0.92));
+    gl_FragColor = vec4(col, 1.0);
+}
+"""
+
+_LIGHTNING_VERT = """#version 120
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform mat4 p3d_ModelMatrix;
+attribute vec4 p3d_Vertex;
+attribute vec4 p3d_Color;
+attribute vec2 p3d_MultiTexCoord0;
+varying vec4 v_color;
+varying vec2 v_uv;
+varying vec3 v_world_pos;
+
+void main() {
+    vec4 wp = p3d_ModelMatrix * p3d_Vertex;
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    v_color = p3d_Color;
+    v_uv = p3d_MultiTexCoord0;
+    v_world_pos = wp.xyz;
+}
+"""
+
+_LIGHTNING_FRAG = """#version 120
+uniform float u_time;
+uniform vec3 u_cam_pos;
+uniform vec3 u_fog_color;
+varying vec4 v_color;
+varying vec2 v_uv;
+varying vec3 v_world_pos;
+
+void main() {
+    float core = exp(-abs(v_uv.x - 0.5) * 9.5);
+    float aura = exp(-abs(v_uv.x - 0.5) * 3.0);
+    float pulse = 0.78 + 0.22 * sin(u_time * 18.0 + v_uv.y * 12.0);
+    vec3 col = mix(vec3(1.0, 0.58, 0.08), vec3(1.0, 0.96, 0.80), core) * (core * 1.55 + aura * 0.65) * pulse;
+    float alpha = clamp((core * 0.96 + aura * 0.45) * pulse, 0.0, 1.0);
+    float d = length(v_world_pos - u_cam_pos);
+    float fog_f = 1.0 - exp(-pow(d * 0.0145, 1.40));
+    col = mix(col, u_fog_color * alpha, clamp(fog_f * 0.72, 0.0, 0.85));
+    gl_FragColor = vec4(col, alpha);
 }
 """
 
@@ -782,6 +873,9 @@ class ArenaScene:
         self._spawn_pads_np = None
         self._stars_np = None
         self._star_layers: list = []
+        self._mega_root = None
+        self._ceiling_np = None
+        self._lightning_np = None
         self._skyline_np = None
         self._flash_slots: list[dict | None] = [None] * MAX_FLASHES
         self._bike_lights: list[tuple[float, float, float, float, float, float, float]] = []
@@ -795,7 +889,6 @@ class ArenaScene:
         self._setup_reflection()
         self._build_backdrop()
         self._build_floor()
-        self._build_spawn_pads()
         self._build_perimeter_edge()
         self._setup_bloom()
         self._setup_fallback_flashes()
@@ -822,16 +915,21 @@ class ArenaScene:
         return max(self.width, self.height) * CELL_SIZE
 
     def _setup_background(self) -> None:
+        from panda3d.core import Fog
+
         if hasattr(self.base, "setBackgroundColor"):
             self.base.setBackgroundColor(BG_COLOR[0], BG_COLOR[1], BG_COLOR[2], 1.0)
-        # Sem Fog no espaço profundo (mantém preto #000000 nítido)
         render = getattr(self.base, "render", None)
         if render is not None:
             try:
-                render.clearFog()
+                fog = Fog("arena_depth_fog")
+                fog.setColor(BG_COLOR[0], BG_COLOR[1], BG_COLOR[2])
+                fog.setExpDensity(0.0165)
+                render.setFog(fog)
+                self._has_fog = True
             except Exception as exc:
-                log.debug("Aviso ao limpar fog: %s", exc)
-        self._has_fog = False
+                log.debug("Aviso ao configurar fog atmosferico: %s", exc)
+                self._has_fog = False
 
     def _setup_lights(self) -> None:
         from panda3d.core import AmbientLight, DirectionalLight
@@ -994,8 +1092,7 @@ class ArenaScene:
             self._filters = None
 
     def _build_backdrop(self) -> None:
-        self._build_sky_dome()
-        self._build_stars()
+        self._build_megastructure()
 
     def _build_sky_dome(self) -> None:
         """Cúpula espacial 100% preta `#000000` (sem gradiente azulado ou névoa)."""
@@ -1174,19 +1271,338 @@ class ArenaScene:
 
         self._stars_np = stars_root
 
+    def _build_megastructure(self) -> None:
+        """Constrói megaestrutura sci-fi fechada: pilares monumentais, raios Tesla, teto e hangar."""
+        from panda3d.core import (
+            ColorBlendAttrib,
+            Geom,
+            GeomNode,
+            GeomTriangles,
+            GeomVertexData,
+            GeomVertexFormat,
+            GeomVertexWriter,
+            NodePath,
+            Shader,
+        )
+
+        mega_root = self.root.attachNewNode("arena_megastructure")
+        half_w = self.width * CELL_SIZE * 0.5
+        half_h = self.height * CELL_SIZE * 0.5
+        ceil_z = 8.6
+        outer_x = max(half_w + 24.0, 44.0)
+        outer_y = max(half_h + 24.0, 34.0)
+
+        # Acumuladores geométricos para achatar tudo em pouquíssimos draw calls (flattenStrong)
+        metal_v = GeomVertexData("mega_metal", GeomVertexFormat.getV3n3c4(), Geom.UHStatic)
+        metal_vw = GeomVertexWriter(metal_v, "vertex")
+        metal_nw = GeomVertexWriter(metal_v, "normal")
+        metal_cw = GeomVertexWriter(metal_v, "color")
+        metal_tris = GeomTriangles(Geom.UHStatic)
+        metal_tris.setIndexType(Geom.NTUint32)
+        m_idx = 0
+
+        neon_v = GeomVertexData("mega_neon", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+        neon_vw = GeomVertexWriter(neon_v, "vertex")
+        neon_cw = GeomVertexWriter(neon_v, "color")
+        neon_tris = GeomTriangles(Geom.UHStatic)
+        neon_tris.setIndexType(Geom.NTUint32)
+        n_idx = 0
+
+        def add_metal_quad(p0, p1, p2, p3, col):
+            nonlocal m_idx
+            ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            mag = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+            nx, ny, nz = nx / mag, ny / mag, nz / mag
+            for pt in (p0, p1, p2, p3):
+                metal_vw.addData3(*pt)
+                metal_nw.addData3(nx, ny, nz)
+                metal_cw.addData4(*col)
+            metal_tris.addVertices(m_idx, m_idx + 1, m_idx + 2)
+            metal_tris.addVertices(m_idx, m_idx + 2, m_idx + 3)
+            m_idx += 4
+
+        def add_neon_quad(p0, p1, p2, p3, col):
+            nonlocal n_idx
+            for pt in (p0, p1, p2, p3):
+                neon_vw.addData3(*pt)
+                neon_cw.addData4(*col)
+            neon_tris.addVertices(n_idx, n_idx + 1, n_idx + 2)
+            neon_tris.addVertices(n_idx, n_idx + 2, n_idx + 3)
+            n_idx += 4
+
+        def add_oct_frustum(cx, cy, z0, z1, r0, r1, col, segs=8, neon=False):
+            for k in range(segs):
+                a0 = (math.tau * k) / segs + math.pi / segs
+                a1 = (math.tau * (k + 1)) / segs + math.pi / segs
+                c0, s0 = math.cos(a0), math.sin(a0)
+                c1, s1 = math.cos(a1), math.sin(a1)
+                p0 = (cx + c0 * r0, cy + s0 * r0, z0)
+                p1 = (cx + c1 * r0, cy + s1 * r0, z0)
+                p2 = (cx + c1 * r1, cy + s1 * r1, z1)
+                p3 = (cx + c0 * r1, cy + s0 * r1, z1)
+                if neon:
+                    add_neon_quad(p0, p1, p2, p3, col)
+                else:
+                    add_metal_quad(p0, p1, p2, p3, col)
+
+        def add_pylon(cx, cy, scale=1.0, tesla=False):
+            dark_steel = (0.14, 0.21, 0.28, 1.0)
+            mid_steel = (0.20, 0.29, 0.37, 1.0)
+            cyan_bright = (0.04, 0.92, 1.00, 1.0)
+            amber_hazard = (1.00, 0.74, 0.08, 1.0)
+            rb = 1.75 * scale
+            rs = 1.05 * scale
+            rc = 2.45 * scale
+
+            if tesla:
+                # Coluna Tesla: pedestal inferior + eletrodo superior suspenso (raio no meio!)
+                add_oct_frustum(cx, cy, -0.02, 0.45, rb * 1.15, rb * 0.95, dark_steel)
+                add_oct_frustum(cx, cy, 0.06, 0.28, rb * 1.18, rb * 1.18, amber_hazard, neon=True)
+                add_oct_frustum(cx, cy, 0.45, 1.15, rb * 0.95, rs * 0.95, mid_steel)
+                add_oct_frustum(cx, cy, 1.06, 1.24, rs * 1.10, rs * 1.10, cyan_bright, neon=True)
+                # Brilho dourado nos eletrodos
+                add_oct_frustum(cx, cy, 1.24, 1.30, rs * 0.52, rs * 0.42, (1.0, 0.85, 0.35, 1.0), neon=True)
+                # Eletrodo superior pendurado do teto
+                add_oct_frustum(cx, cy, 5.70, 5.76, rs * 0.42, rs * 0.52, (1.0, 0.85, 0.35, 1.0), neon=True)
+                add_oct_frustum(cx, cy, 5.75, 6.25, rs * 0.78, rs * 1.05, mid_steel)
+                add_oct_frustum(cx, cy, 5.84, 6.02, rs * 0.98, rs * 0.98, cyan_bright, neon=True)
+                add_oct_frustum(cx, cy, 6.25, ceil_z + 0.1, rs * 1.25, rc * 1.08, dark_steel)
+                add_oct_frustum(cx, cy, 7.00, 7.30, rc * 0.92, rc * 0.92, cyan_bright, neon=True)
+                return
+
+            # Pilar monumental completo com base âmbar, colares ciano e capitel com coroa luminosa
+            add_oct_frustum(cx, cy, -0.02, 0.42, rb * 1.12, rb * 0.96, dark_steel)
+            for k in range(8):
+                if k % 2 == 0:
+                    a0 = (math.tau * k) / 8 + math.pi / 8
+                    a1 = (math.tau * (k + 1)) / 8 + math.pi / 8
+                    r_a = rb * 1.14
+                    add_neon_quad(
+                        (cx + math.cos(a0) * r_a, cy + math.sin(a0) * r_a, 0.06),
+                        (cx + math.cos(a1) * r_a, cy + math.sin(a1) * r_a, 0.06),
+                        (cx + math.cos(a1) * r_a, cy + math.sin(a1) * r_a, 0.30),
+                        (cx + math.cos(a0) * r_a, cy + math.sin(a0) * r_a, 0.30),
+                        amber_hazard,
+                    )
+            add_oct_frustum(cx, cy, 0.42, 0.72, rb * 0.96, rs * 1.05, mid_steel)
+            add_oct_frustum(cx, cy, 0.68, 0.90, rs * 1.16, rs * 1.16, cyan_bright, neon=True)
+            add_oct_frustum(cx, cy, 0.90, 3.30, rs, rs * 0.94, dark_steel)
+            add_oct_frustum(cx, cy, 3.30, 3.88, rs * 1.18, rs * 1.38, mid_steel)
+            add_oct_frustum(cx, cy, 3.50, 3.74, rs * 1.32, rs * 1.32, cyan_bright, neon=True)
+            add_oct_frustum(cx, cy, 3.88, 6.00, rs * 0.96, rs * 1.05, dark_steel)
+            add_oct_frustum(cx, cy, 6.00, 6.95, rs * 1.05, rc, mid_steel)
+            add_oct_frustum(cx, cy, 6.60, 6.95, rc * 1.02, rc * 1.02, cyan_bright, neon=True)
+            add_oct_frustum(cx, cy, 6.95, ceil_z + 0.1, rc, rc * 0.92, dark_steel)
+            add_oct_frustum(cx, cy, ceil_z - 0.32, ceil_z - 0.14, rc * 1.12, rc * 1.12, cyan_bright, neon=True)
+
+        # Distribui 2 anéis de pilares fora da pista jogável (6 colunas Tesla em linhas de visada)
+        ring1_x = half_w + 8.5
+        ring1_y = half_h + 7.5
+        pillar_coords = [
+            # Anel interno (próximo aos limites da arena, visível direto da chase-cam)
+            (-ring1_x, -ring1_y, 0.95, False),
+            (0.0, -ring1_y - 2.0, 0.95, True),
+            (ring1_x, -ring1_y, 0.95, False),
+            (ring1_x, 0.0, 1.05, True),
+            (ring1_x, ring1_y, 1.00, False),
+            (0.0, ring1_y + 2.0, 1.00, True),
+            (-ring1_x, ring1_y, 0.95, False),
+            (-ring1_x, 0.0, 1.05, True),
+            (ring1_x * 0.52, -ring1_y - 1.0, 0.92, False),
+            (-ring1_x * 0.52, -ring1_y - 1.0, 0.92, False),
+            (ring1_x * 0.52, ring1_y + 1.0, 0.95, False),
+            (-ring1_x * 0.52, ring1_y + 1.0, 0.95, False),
+            # Anel externo profundo para paralaxe monumental
+            (half_w + 20.0, -9.0, 1.25, False),
+            (half_w + 20.0, 9.0, 1.25, True),
+            (-half_w - 20.0, -9.0, 1.25, True),
+            (-half_w - 20.0, 9.0, 1.25, False),
+            (13.0, half_h + 18.0, 1.20, False),
+            (-13.0, half_h + 18.0, 1.20, False),
+            (13.0, -half_h - 18.0, 1.20, False),
+            (-13.0, -half_h - 18.0, 1.20, False),
+        ]
+
+        tesla_centers: list[tuple[float, float]] = []
+        for cx, cy, sc, is_tesla in pillar_coords:
+            add_pylon(cx, cy, scale=sc, tesla=is_tesla)
+            if is_tesla:
+                tesla_centers.append((cx, cy))
+
+        # Anteparas inclinadas do hangar + contrafortes inclinados com filetes neon diagonais e louvers
+        wall_dark = (0.065, 0.11, 0.15, 1.0)
+        buttress_col = (0.12, 0.19, 0.25, 1.0)
+        wall_cyan = (0.04, 0.85, 1.00, 1.0)
+        bulkheads = [
+            ((-outer_x, -outer_y, -0.1), (outer_x, -outer_y, -0.1), (outer_x, -outer_y + 3.5, ceil_z), (-outer_x, -outer_y + 3.5, ceil_z)),
+            ((outer_x, outer_y, -0.1), (-outer_x, outer_y, -0.1), (-outer_x, outer_y - 3.5, ceil_z), (outer_x, outer_y - 3.5, ceil_z)),
+            ((outer_x, -outer_y, -0.1), (outer_x, outer_y, -0.1), (outer_x - 3.5, outer_y, ceil_z), (outer_x - 3.5, -outer_y, ceil_z)),
+            ((-outer_x, outer_y, -0.1), (-outer_x, -outer_y, -0.1), (-outer_x + 3.5, -outer_y, ceil_z), (-outer_x + 3.5, outer_y, ceil_z)),
+        ]
+        for p0, p1, p2, p3 in bulkheads:
+            add_metal_quad(p0, p1, p2, p3, wall_dark)
+            # Contrafortes inclinados 3D ao longo de cada parede externa com filete neon fino
+            for s_t in (0.14, 0.32, 0.50, 0.68, 0.86):
+                b0 = tuple(p0[k] + (p1[k] - p0[k]) * (s_t - 0.022) for k in range(3))
+                b1 = tuple(p0[k] + (p1[k] - p0[k]) * (s_t + 0.022) for k in range(3))
+                t1 = tuple(p3[k] + (p2[k] - p3[k]) * (s_t + 0.022) for k in range(3))
+                t0 = tuple(p3[k] + (p2[k] - p3[k]) * (s_t - 0.022) for k in range(3))
+                fb0 = (b0[0] * 0.962, b0[1] * 0.962, b0[2])
+                fb1 = (b1[0] * 0.962, b1[1] * 0.962, b1[2])
+                ft1 = (t1[0] * 0.972, t1[1] * 0.972, t1[2])
+                ft0 = (t0[0] * 0.972, t0[1] * 0.972, t0[2])
+                add_metal_quad(fb0, fb1, ft1, ft0, buttress_col)
+                # Abas laterais 3D do contraforte
+                add_metal_quad(b0, fb0, ft0, t0, wall_dark)
+                add_metal_quad(fb1, b1, t1, ft1, wall_dark)
+                # Filete neon diagonal fino (~0.18m) na face frontal do contraforte
+                nb0 = tuple(p0[k] + (p1[k] - p0[k]) * (s_t - 0.002) for k in range(3))
+                nb1 = tuple(p0[k] + (p1[k] - p0[k]) * (s_t + 0.002) for k in range(3))
+                nt1 = tuple(p3[k] + (p2[k] - p3[k]) * (s_t + 0.002) for k in range(3))
+                nt0 = tuple(p3[k] + (p2[k] - p3[k]) * (s_t - 0.002) for k in range(3))
+                add_neon_quad(
+                    (nb0[0] * 0.960, nb0[1] * 0.960, nb0[2] + 0.25),
+                    (nb1[0] * 0.960, nb1[1] * 0.960, nb1[2] + 0.25),
+                    (nt1[0] * 0.970, nt1[1] * 0.970, nt1[2] - 0.25),
+                    (nt0[0] * 0.970, nt0[1] * 0.970, nt0[2] - 0.25),
+                    wall_cyan,
+                )
+            for t_z in (0.14, 0.22, 0.54):
+                a0 = tuple(p0[k] + (p3[k] - p0[k]) * t_z for k in range(3))
+                a1 = tuple(p1[k] + (p2[k] - p1[k]) * t_z for k in range(3))
+                a2 = tuple(p1[k] + (p2[k] - p1[k]) * (t_z + 0.024) for k in range(3))
+                a3 = tuple(p0[k] + (p3[k] - p0[k]) * (t_z + 0.024) for k in range(3))
+                add_neon_quad(
+                    (a0[0] * 0.994, a0[1] * 0.994, a0[2]),
+                    (a1[0] * 0.994, a1[1] * 0.994, a1[2]),
+                    (a2[0] * 0.994, a2[1] * 0.994, a2[2]),
+                    (a3[0] * 0.994, a3[1] * 0.994, a3[2]),
+                    wall_cyan,
+                )
+
+        # Vigas estruturais cruzadas (X e Y) no teto
+        beam_col = (0.09, 0.14, 0.19, 1.0)
+        for bx in range(-int(outer_x), int(outer_x) + 1, 18):
+            add_metal_quad((bx - 0.55, -outer_y, ceil_z - 0.45), (bx + 0.55, -outer_y, ceil_z - 0.45), (bx + 0.55, outer_y, ceil_z - 0.45), (bx - 0.55, outer_y, ceil_z - 0.45), beam_col)
+            add_neon_quad((bx - 0.08, -outer_y, ceil_z - 0.48), (bx + 0.08, -outer_y, ceil_z - 0.48), (bx + 0.08, outer_y, ceil_z - 0.48), (bx - 0.08, outer_y, ceil_z - 0.48), (0.04, 0.80, 1.00, 1.0))
+        for by in range(-int(outer_y), int(outer_y) + 1, 18):
+            add_metal_quad((-outer_x, by - 0.55, ceil_z - 0.45), (outer_x, by - 0.55, ceil_z - 0.45), (outer_x, by + 0.55, ceil_z - 0.45), (-outer_x, by + 0.55, ceil_z - 0.45), beam_col)
+            add_neon_quad((-outer_x, by - 0.08, ceil_z - 0.48), (outer_x, by - 0.08, ceil_z - 0.48), (outer_x, by + 0.08, ceil_z - 0.48), (-outer_x, by + 0.08, ceil_z - 0.48), (0.04, 0.80, 1.00, 1.0))
+
+        # Finaliza malhas metálica e neon com flattenStrong
+        g_metal = Geom(metal_v)
+        g_metal.addPrimitive(metal_tris)
+        gn_metal = GeomNode("mega_metal_node")
+        gn_metal.addGeom(g_metal)
+        metal_np = mega_root.attachNewNode(gn_metal)
+        metal_np.setTwoSided(True)
+        metal_np.flattenStrong()
+
+        g_neon = Geom(neon_v)
+        g_neon.addPrimitive(neon_tris)
+        gn_neon = GeomNode("mega_neon_node")
+        gn_neon.addGeom(g_neon)
+        neon_np = mega_root.attachNewNode(gn_neon)
+        neon_np.setLightOff()
+        neon_np.setTwoSided(True)
+        neon_np.flattenStrong()
+
+        # Teto coffered com painéis skylight ciano + grades perfuradas
+        ceil_np = _criar_quad_xy("mega_ceiling", -outer_x, outer_x, -outer_y, outer_y, z=ceil_z)
+        ceil_np.reparentTo(mega_root)
+        ceil_np.setTwoSided(True)
+        ceil_np.setLightOff()
+        if self._use_glsl:
+            sh_ceil = Shader.make(Shader.SL_GLSL, _CEILING_VERT, _CEILING_FRAG)
+            if sh_ceil is not None:
+                ceil_np.setShader(sh_ceil)
+                ceil_np.setShaderInput("u_cam_pos", (0.0, -10.0, 2.0))
+                ceil_np.setShaderInput("u_fog_color", BG_COLOR)
+        else:
+            ceil_np.setColor(0.04, 0.08, 0.12, 1.0)
+        self._ceiling_np = ceil_np
+
+        # Raios elétricos dourados verticais nas colunas Tesla (cross-planes visíveis de qualquer ângulo)
+        if tesla_centers:
+            lv = GeomVertexData("mega_lightning", GeomVertexFormat.getV3c4t2(), Geom.UHStatic)
+            lvw = GeomVertexWriter(lv, "vertex")
+            lcw = GeomVertexWriter(lv, "color")
+            ltw = GeomVertexWriter(lv, "texcoord")
+            ltris = GeomTriangles(Geom.UHStatic)
+            l_idx = 0
+            rng_l = random.Random(7701)
+            segs_z = 22
+            z_bot, z_top = 1.24, 5.74
+            for tx, ty in tesla_centers:
+                for plane_ang in (0.0, math.pi * 0.5):
+                    px_u, py_u = math.cos(plane_ang), math.sin(plane_ang)
+                    pts_c = []
+                    for sz in range(segs_z + 1):
+                        t = sz / float(segs_z)
+                        z = z_bot + (z_top - z_bot) * t
+                        amp = 0.34 * math.sin(t * math.pi)
+                        jitter = rng_l.uniform(-amp, amp) if 0 < sz < segs_z else 0.0
+                        pts_c.append((tx + px_u * jitter, ty + py_u * jitter, z, t))
+                    w_bolt = 0.62
+                    for sz in range(segs_z):
+                        x0, y0, z0, t0 = pts_c[sz]
+                        x1, y1, z1, t1 = pts_c[sz + 1]
+                        quad = (
+                            ((x0 - px_u * w_bolt, y0 - py_u * w_bolt, z0), (0.0, t0)),
+                            ((x0 + px_u * w_bolt, y0 + py_u * w_bolt, z0), (1.0, t0)),
+                            ((x1 + px_u * w_bolt, y1 + py_u * w_bolt, z1), (1.0, t1)),
+                            ((x1 - px_u * w_bolt, y1 - py_u * w_bolt, z1), (0.0, t1)),
+                        )
+                        for pt, uv in quad:
+                            lvw.addData3(*pt)
+                            lcw.addData4(1.0, 0.78, 0.20, 0.92)
+                            ltw.addData2(*uv)
+                        ltris.addVertices(l_idx, l_idx + 1, l_idx + 2)
+                        ltris.addVertices(l_idx, l_idx + 2, l_idx + 3)
+                        l_idx += 4
+
+            lg = Geom(lv)
+            lg.addPrimitive(ltris)
+            lgn = GeomNode("mega_lightning_node")
+            lgn.addGeom(lg)
+            lnp = mega_root.attachNewNode(lgn)
+            lnp.setLightOff()
+            lnp.setTwoSided(True)
+            lnp.setDepthWrite(False)
+            lnp.setBin("transparent", 14)
+            lnp.setAttrib(
+                ColorBlendAttrib.make(
+                    ColorBlendAttrib.M_add,
+                    ColorBlendAttrib.O_incoming_alpha,
+                    ColorBlendAttrib.O_one,
+                )
+            )
+            if self._use_glsl:
+                sh_lt = Shader.make(Shader.SL_GLSL, _LIGHTNING_VERT, _LIGHTNING_FRAG)
+                if sh_lt is not None:
+                    lnp.setShader(sh_lt)
+                    lnp.setShaderInput("u_time", 0.0)
+                    lnp.setShaderInput("u_cam_pos", (0.0, -10.0, 2.0))
+                    lnp.setShaderInput("u_fog_color", BG_COLOR)
+            self._lightning_np = lnp
+
+        self._mega_root = mega_root
+
     def _build_floor(self) -> None:
         from panda3d.core import LVecBase4f, Mat4, PTA_LVecBase4f, Shader
 
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
+        outer_x = max(half_w + 24.0, 44.0)
+        outer_y = max(half_h + 24.0, 34.0)
 
-        floor_np = _criar_quad_xy("arena_floor", -half_w, half_w, -half_h, half_h, z=0.0)
+        # Piso espelhado único contínuo (área jogável + deck até os pilares sem faixa preta)
+        floor_np = _criar_quad_xy("arena_floor", -outer_x, outer_x, -outer_y, outer_y, z=0.0)
         floor_np.reparentTo(self.root)
         floor_np.setLightOff()
         floor_np.hide(self.refl_mask)
-
-        # Chanfro inferior escuro da plataforma (estritamente abaixo de z=0) para dar solidez flutuando no espaço
-        self._build_platform_bevel(half_w, half_h)
 
         floor_shader_ok = False
         if self._use_glsl:
@@ -1467,7 +1883,7 @@ class ArenaScene:
                 enp.setShaderInput("u_time", 0.0)
                 enp.setShaderInput("u_edge_len", float(length))
             else:
-                enp.setColor(WALL_COLOR[0], WALL_COLOR[1], WALL_COLOR[2], 0.72)
+                enp.setColor(WALL_COLOR[0], WALL_COLOR[1], WALL_COLOR[2], 0.32)
 
             self._wall_nodes.append(enp)
 
@@ -1527,6 +1943,10 @@ class ArenaScene:
 
         if self._use_glsl and self._floor_np is not None and not self._floor_np.isEmpty():
             self._floor_np.setShaderInput("u_cam_pos", cam_pos)
+        if self._use_glsl and self._ceiling_np is not None and not self._ceiling_np.isEmpty():
+            self._ceiling_np.setShaderInput("u_cam_pos", cam_pos)
+        if self._use_glsl and self._lightning_np is not None and not self._lightning_np.isEmpty():
+            self._lightning_np.setShaderInput("u_cam_pos", cam_pos)
 
         if self._refl_cam is not None and cam is not None and not cam.isEmpty():
             try:
@@ -1560,6 +1980,8 @@ class ArenaScene:
             for lnp in self._star_layers:
                 if not lnp.isEmpty():
                     lnp.setShaderInput("u_time", self._elapsed)
+            if self._lightning_np is not None and not self._lightning_np.isEmpty():
+                self._lightning_np.setShaderInput("u_time", self._elapsed)
 
         # Atualiza e expira pulsos de flash (decai em ~0,4 s)
         for i in range(MAX_FLASHES):
@@ -1768,7 +2190,7 @@ class ArenaScene:
                 self._has_fog = False
         self._lights.clear()
 
-        for np in (self._floor_np, *self._wall_nodes, *self._star_layers):
+        for np in (self._floor_np, self._ceiling_np, self._lightning_np, *self._wall_nodes, *self._star_layers):
             if np is not None and not np.isEmpty():
                 try:
                     np.clearShader()
@@ -1791,4 +2213,7 @@ class ArenaScene:
         self._outer_floor_np = None
         self._spawn_pads_np = None
         self._stars_np = None
+        self._mega_root = None
+        self._ceiling_np = None
+        self._lightning_np = None
         self._skyline_np = None
