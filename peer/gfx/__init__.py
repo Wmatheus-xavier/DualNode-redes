@@ -94,6 +94,8 @@ def criar_ui(
         return TerminalUI()
 
     if not panda3d_disponivel():
+        if not fallback:
+            raise RuntimeError("Panda3D nao esta instalado")
         aviso = "[AVISO UI 3D] Panda3D nao esta instalado; usando TerminalUI."
         log.warning("Panda3D indisponivel; voltando para TerminalUI")
         print(aviso, file=sys.stderr)

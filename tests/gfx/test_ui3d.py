@@ -24,7 +24,6 @@ from peer.gfx.bridge import (
     BridgeParent,
     make_closed,
     make_key,
-    make_meta,
     make_ready,
     make_record,
     make_reset,
@@ -231,7 +230,6 @@ class TestBridgeENaoBloqueio(unittest.TestCase):
 
 class TestGraphicalUILifecycle(unittest.TestCase):
     def test_observers_gameview_antes_do_primeiro_draw_e_migracao(self):
-        ctx = multiprocessing.get_context("spawn")
         # Usa process_factory em memoria com Pipe real para inspecionar mensagens enviadas
         pipes = {}
 
@@ -467,6 +465,47 @@ class TestGraphicalUILifecycle(unittest.TestCase):
         finally:
             if "child" in pipes:
                 pipes["child"].close()
+
+    def test_criar_ui_sem_panda3d_respeita_fallback_false(self):
+        with unittest.mock.patch("peer.gfx.panda3d_disponivel", return_value=False):
+            with self.assertRaises(RuntimeError):
+                criar_ui(modo="3d", fallback=False)
+
+    def test_bridge_payload_nao_serializavel_marca_fechado_com_seguranca(self):
+        ctx = multiprocessing.get_context("spawn")
+        parent_conn, child_conn = ctx.Pipe(duplex=True)
+        bridge = BridgeParent(parent_conn, max_pending=8)
+        try:
+            with self.assertLogs("dualnode.gfx.bridge", level="ERROR"):
+                bridge.send_reset({"t": MSG_RESET, "bad": lambda x: x})
+                limite = time.monotonic() + 1.0
+                while not bridge.closed and time.monotonic() < limite:
+                    time.sleep(0.01)
+            self.assertTrue(bridge.closed)
+        finally:
+            bridge.close()
+            child_conn.close()
+
+    def test_gameview_notify_registra_log_quando_observador_falha(self):
+        view = GameView(0, {0: "A"})
+
+        def _quebrado(_kind, _payload):
+            raise RuntimeError("falha simulada")
+
+        view.observers.append(_quebrado)
+        with self.assertLogs("dualnode.ui", level="ERROR"):
+            view.load_welcome({"width": 10, "height": 10, "players": [{"pid": 0, "x": 1, "y": 1, "dir": "R"}]})
+
+    def test_parse_int_opt_rejeita_bool_negativos_e_texto_invalido(self):
+        import logging
+        from peer.gfx.renderer import _parse_int_opt
+
+        lg = logging.getLogger("dualnode.gfx.renderer.test")
+        self.assertEqual(_parse_int_opt("25", 18, "F", lg, min_val=1), 25)
+        self.assertEqual(_parse_int_opt("0", None, "T", lg, min_val=0), 0)
+        self.assertEqual(_parse_int_opt(True, 18, "F", lg, min_val=1), 18)
+        self.assertEqual(_parse_int_opt(-5, 18, "F", lg, min_val=1), 18)
+        self.assertIsNone(_parse_int_opt("abc", None, "T", lg, min_val=0))
 
 
 if __name__ == "__main__":

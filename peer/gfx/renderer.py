@@ -90,13 +90,17 @@ def _abrir_showbase(offscreen: bool, logger: logging.Logger):
     loadPrcFileData("dualnode-base", f"notify-output {panda_log}")
     loadPrcFileData("dualnode-base", "notify-level warning")
 
+    from direct.showbase.ShowBase import ShowBase
+    from panda3d.core import unloadPrcFile
+
     if offscreen:
         loadPrcFileData("dualnode-offscreen", "window-type offscreen")
-        loadPrcFileData("dualnode-offscreen", "load-display p3headlessgl")
-        from direct.showbase.ShowBase import ShowBase
+        page = loadPrcFileData("dualnode-offscreen-disp", "load-display p3headlessgl")
 
         try:
             base = ShowBase()
+            if getattr(base, "win", None) is None:
+                raise RuntimeError("ShowBase abriu sem janela em p3headlessgl")
             logger.info("ShowBase aberto em offscreen via p3headlessgl")
             return base
         except Exception as e:
@@ -105,16 +109,22 @@ def _abrir_showbase(offscreen: bool, logger: logging.Logger):
             if base_ant is not None:
                 try:
                     base_ant.destroy()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Erro ao limpar ShowBase parcial: %s", exc)
+            try:
+                unloadPrcFile(page)
+            except Exception as exc:
+                logger.debug("Erro ao descarregar pagina PRC: %s", exc)
             loadPrcFileData("dualnode-offscreen-fallback", "load-display p3tinydisplay")
             base = ShowBase()
+            if getattr(base, "win", None) is None:
+                raise RuntimeError("ShowBase abriu sem janela em p3tinydisplay")
             logger.info("ShowBase aberto em offscreen via p3tinydisplay")
             return base
 
-    from direct.showbase.ShowBase import ShowBase
-
     base = ShowBase()
+    if getattr(base, "win", None) is None:
+        raise RuntimeError("ShowBase onscreen abriu sem janela")
     logger.info("ShowBase aberto em janela onscreen")
     return base
 
@@ -122,11 +132,42 @@ def _abrir_showbase(offscreen: bool, logger: logging.Logger):
 def _salvar_screenshot(base, caminho: str, logger: logging.Logger, frame_count: int) -> None:
     from panda3d.core import Filename
 
+    if getattr(base, "win", None) is None:
+        logger.warning("Janela indisponivel para screenshot em %s", caminho)
+        return
     parent_dir = os.path.dirname(os.path.abspath(caminho))
     if parent_dir:
         os.makedirs(parent_dir, exist_ok=True)
-    base.win.saveScreenshot(Filename.fromOsSpecific(os.path.abspath(caminho)))
-    logger.info("Captura offscreen salva em %s (frame=%d)", caminho, frame_count)
+    ok = base.win.saveScreenshot(Filename.fromOsSpecific(os.path.abspath(caminho)))
+    if ok:
+        logger.info("Captura offscreen salva em %s (frame=%d)", caminho, frame_count)
+    else:
+        logger.warning("Falha ao salvar captura offscreen em %s (frame=%d)", caminho, frame_count)
+
+
+def _parse_int_opt(
+    valor,
+    default: int | None,
+    nome: str,
+    logger: logging.Logger,
+    *,
+    min_val: int = 0,
+) -> int | None:
+    """Converte opção/variável de ambiente inteira com fallback seguro em caso de erro."""
+    if valor is None or valor == "":
+        return default
+    if isinstance(valor, (bool, float)):
+        logger.warning("Valor nao inteiro para %s (%r); usando %r", nome, valor, default)
+        return default
+    try:
+        parsed = int(valor)
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("Valor inteiro invalido para %s (%r); usando %r", nome, valor, default)
+        return default
+    if parsed < min_val:
+        logger.warning("Valor negativo/abaixo do minimo para %s (%r); usando %r", nome, valor, default)
+        return default
+    return parsed
 
 
 def run_renderer(conn, options: dict | None = None) -> None:
@@ -136,11 +177,19 @@ def run_renderer(conn, options: dict | None = None) -> None:
     quality = str(opts.get("quality", "medium")).lower()
     offscreen = bool(opts.get("offscreen")) or _env_flag("DUALNODE_OFFSCREEN")
     screenshot_path = opts.get("screenshot_path") or os.environ.get("DUALNODE_SCREENSHOT")
-    screenshot_frames = int(
-        opts.get("screenshot_frames") or os.environ.get("DUALNODE_SCREENSHOT_FRAMES") or 18
+    screenshot_frames_raw = opts.get("screenshot_frames")
+    if screenshot_frames_raw is None or screenshot_frames_raw == "":
+        screenshot_frames_raw = os.environ.get("DUALNODE_SCREENSHOT_FRAMES")
+    parsed_frames = _parse_int_opt(
+        screenshot_frames_raw, 18, "DUALNODE_SCREENSHOT_FRAMES", logger, min_val=1
     )
-    screenshot_tick_raw = opts.get("screenshot_tick") or os.environ.get("DUALNODE_SCREENSHOT_TICK")
-    screenshot_tick = int(screenshot_tick_raw) if screenshot_tick_raw is not None else None
+    screenshot_frames = 18 if parsed_frames is None else parsed_frames
+    screenshot_tick_raw = opts.get("screenshot_tick")
+    if screenshot_tick_raw is None or screenshot_tick_raw == "":
+        screenshot_tick_raw = os.environ.get("DUALNODE_SCREENSHOT_TICK")
+    screenshot_tick = _parse_int_opt(
+        screenshot_tick_raw, None, "DUALNODE_SCREENSHOT_TICK", logger, min_val=0
+    )
     screenshot_phase = opts.get("screenshot_phase") or os.environ.get("DUALNODE_SCREENSHOT_PHASE")
 
     base = None
@@ -234,12 +283,23 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 if cmd == "QUIT":
                     running = False
 
+        def on_window_event(win) -> None:
+            if win is None or win != base.win:
+                return
+            try:
+                props = win.getProperties()
+                if props is not None and not props.getForeground():
+                    input_filter.reset()
+            except (AttributeError, RuntimeError):
+                pass
+
         if getattr(base, "buttonThrowers", None):
             bt_node = base.buttonThrowers[0].node()
             bt_node.setButtonDownEvent("dualnode-btn-down")
             bt_node.setButtonUpEvent("dualnode-btn-up")
             base.accept("dualnode-btn-down", on_button_down)
             base.accept("dualnode-btn-up", input_filter.on_button_up)
+        base.accept("window-event", on_window_event)
 
         enviar_seguro(make_ready({"offscreen": offscreen, "quality": quality}))
 
@@ -374,10 +434,10 @@ def run_renderer(conn, options: dict | None = None) -> None:
                     else:
                         fx.celebrate(None, (0.0, 0.0), WALL_COLOR)
 
-            # Faíscas em curvas acentuadas para motos vivas
+            # Faíscas em curvas, pulso de propulsor e faíscas residuais em carcaças abatidas
             for pid, pose in poses.items():
+                wx, wy = scene.grid_to_world(pose.x, pose.y)
                 if pose.alive:
-                    wx, wy = scene.grid_to_world(pose.x, pose.y)
                     fx.emit_curve_sparks(
                         pid,
                         (wx, wy),
@@ -385,9 +445,21 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         pose.roll_deg,
                         player_color(pid),
                     )
+                    fx.emit_thruster_pulse(
+                        pid,
+                        (wx, wy),
+                        pose.heading_deg,
+                        pose.speed,
+                        player_color(pid),
+                    )
+                else:
+                    bike_st = frame.bikes.get(pid) if frame is not None else None
+                    if bike_st is not None and bike_st.reason != "DISC":
+                        fx.emit_wreck_sparks(pid, (wx, wy), player_color(pid))
 
+            bikes.apply(poses, frame=frame, dt=dt, camera_mode=camera.mode)
+            scene.set_bike_lights(bikes.active_bike_lights(frame))
             scene.update(dt, frame)
-            bikes.apply(poses, frame=frame, dt=dt)
             trails.update(poses, frame)
             fx.update(dt)
             camera.update(dt, frame, poses)

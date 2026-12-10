@@ -11,7 +11,7 @@ import logging
 import math
 import random
 
-from peer.gfx.palette import CELL_SIZE, TAIL_OFFSET
+from peer.gfx.palette import CELL_SIZE, REFL_CAM_BIT
 
 log = logging.getLogger("dualnode.gfx.fx")
 
@@ -81,6 +81,7 @@ class ParticleSlot:
         "age",
         "max_age",
         "flicker_hz",
+        "allow_abyss",
     )
 
     def __init__(self) -> None:
@@ -109,6 +110,7 @@ class ParticleSlot:
         self.age = 0.0
         self.max_age = 1.0
         self.flicker_hz = 0.0
+        self.allow_abyss = False
 
 
 class ShockwaveSlot:
@@ -212,6 +214,8 @@ class FxSimulation:
         self._r_cursor = 0
         self._sim_time = 0.0
         self._curve_last_emit: dict[int, float] = {}
+        self._wreck_last_emit: dict[int, float] = {}
+        self._thruster_last_emit: dict[int, float] = {}
 
         self._init_ambient()
 
@@ -221,14 +225,14 @@ class FxSimulation:
     def _init_ambient(self) -> None:
         min_x, max_x, min_y, max_y = self._bounds
         for slot in self.ambient:
-            slot.x = self._rng.uniform(min_x, max_x)
-            slot.y = self._rng.uniform(min_y, max_y)
-            slot.z = self._rng.uniform(0.3, 3.6)
-            slot.vx = self._rng.uniform(-0.22, 0.22)
-            slot.vy = self._rng.uniform(-0.22, 0.22)
-            slot.vz = self._rng.uniform(0.06, 0.24)
-            slot.size = self._rng.uniform(0.03, 0.055)
-            slot.alpha = self._rng.uniform(0.10, 0.20)
+            slot.x = self._rng.uniform(min_x * 0.92, max_x * 0.92)
+            slot.y = self._rng.uniform(min_y * 0.92, max_y * 0.92)
+            slot.z = self._rng.uniform(0.05, 0.32)
+            slot.vx = self._rng.uniform(-0.14, 0.14)
+            slot.vy = self._rng.uniform(-0.14, 0.14)
+            slot.vz = self._rng.uniform(0.02, 0.08)
+            slot.size = self._rng.uniform(0.006, 0.011)
+            slot.alpha = self._rng.uniform(0.04, 0.08)
             slot.phase = self._rng.uniform(0.0, math.tau)
 
     def _alloc_particle(self) -> ParticleSlot:
@@ -275,6 +279,8 @@ class FxSimulation:
         b: float,
         max_age: float,
         flicker_hz: float = 0.0,
+        allow_abyss: bool = False,
+        base_alpha: float = 0.82,
     ) -> ParticleSlot:
         slot = self._alloc_particle()
         slot.active = True
@@ -298,10 +304,11 @@ class FxSimulation:
         slot.r = r
         slot.g = g
         slot.b = b
-        slot.alpha = 1.0
+        slot.alpha = base_alpha
         slot.age = 0.0
         slot.max_age = max(0.05, max_age)
         slot.flicker_hz = flicker_hz
+        slot.allow_abyss = allow_abyss
         return slot
 
     def _spawn_ring(
@@ -355,53 +362,56 @@ class FxSimulation:
         motivo = (reason or "TRAIL").upper()
 
         if motivo == "DISC":
-            # Glitch digital: fatias horizontais subindo e piscando, sem explosão
-            count = max(8, int(round(26 * self.burst_scale)))
+            # Glitch digital: micro-filamentos holográficos finos em torno da moto (preserva 100% da silhueta)
+            count = max(8, int(round(12 * self.burst_scale)))
             for i in range(count):
-                ox = self._rng.uniform(-0.38, 0.38)
-                oy = self._rng.uniform(-0.38, 0.38)
-                oz = self._rng.uniform(0.06, 0.55)
-                mix_w = 0.65 if i % 3 == 0 else 0.2
-                pr = min(1.0, r * (1.0 - mix_w) + 0.75 * mix_w)
-                pg = min(1.0, g * (1.0 - mix_w) + 0.98 * mix_w)
-                pb = min(1.0, b * (1.0 - mix_w) + 1.0 * mix_w)
+                ang = (math.tau * i) / float(count) + self._rng.uniform(-0.2, 0.2)
+                rad = self._rng.uniform(0.36, 0.72)
+                ox = math.cos(ang) * rad
+                oy = math.sin(ang) * rad
+                oz = self._rng.uniform(0.10, 0.44)
+                mix_w = 0.42 if i % 3 == 0 else 0.18
+                pr = min(1.0, r * (1.0 - mix_w) + 0.50 * mix_w) * 0.80
+                pg = min(1.0, g * (1.0 - mix_w) + 0.96 * mix_w) * 0.80
+                pb = min(1.0, b * (1.0 - mix_w) + 1.00 * mix_w) * 0.80
                 self._spawn_particle(
                     shape=SHAPE_GLITCH,
                     x=wx + ox,
                     y=wy + oy,
                     z=oz,
-                    vx=self._rng.uniform(-0.45, 0.45),
-                    vy=self._rng.uniform(-0.45, 0.45),
-                    vz=self._rng.uniform(0.9, 2.8),
-                    gravity=-0.35,
-                    drag=1.4,
+                    vx=math.cos(ang) * self._rng.uniform(0.22, 0.75),
+                    vy=math.sin(ang) * self._rng.uniform(0.22, 0.75),
+                    vz=self._rng.uniform(0.35, 1.25),
+                    gravity=-0.18,
+                    drag=1.5,
                     bounce=0.0,
-                    size=self._rng.uniform(0.08, 0.16),
-                    end_size=0.015,
+                    size=self._rng.uniform(0.018, 0.036),
+                    end_size=0.005,
                     r=pr,
                     g=pg,
                     b=pb,
-                    max_age=self._rng.uniform(0.45, 0.90),
+                    max_age=self._rng.uniform(0.45, 0.85),
                     flicker_hz=self._rng.uniform(22.0, 42.0),
+                    base_alpha=0.40,
                 )
             return (0.0, color, 0.0)
 
         if motivo == "HEAD":
-            # Maior e mais branca: colisão frontal
-            count = max(18, int(round(56 * self.burst_scale)))
+            # Maior e mais brilhante: colisão frontal em micro-estilhaços 3D e agulhas de plasma
+            count = max(24, int(round(68 * self.burst_scale)))
             for i in range(count):
                 ang = self._rng.uniform(0.0, math.tau)
                 spd = self._rng.uniform(3.2, 12.5)
                 vz = self._rng.uniform(2.5, 10.5)
                 is_white = (i % 3 != 0)
-                mix_w = self._rng.uniform(0.65, 0.98) if is_white else 0.25
+                mix_w = self._rng.uniform(0.60, 0.94) if is_white else 0.25
                 pr = min(1.0, r * (1.0 - mix_w) + mix_w)
                 pg = min(1.0, g * (1.0 - mix_w) + mix_w)
                 pb = min(1.0, b * (1.0 - mix_w) + mix_w)
                 shape = (
-                    SHAPE_SPARK if i % 3 == 0 else (SHAPE_CUBE if i % 2 == 0 else SHAPE_TRI)
+                    SHAPE_SPARK if i % 2 == 0 else (SHAPE_CUBE if i % 4 == 1 else SHAPE_TRI)
                 )
-                sz = self._rng.uniform(0.09, 0.19) if shape != SHAPE_SPARK else self._rng.uniform(0.06, 0.11)
+                sz = self._rng.uniform(0.022, 0.044) if shape == SHAPE_SPARK else self._rng.uniform(0.012, 0.024)
                 self._spawn_particle(
                     shape=shape,
                     x=wx + self._rng.uniform(-0.18, 0.18),
@@ -414,88 +424,101 @@ class FxSimulation:
                     drag=0.55,
                     bounce=0.45,
                     size=sz,
-                    end_size=0.015,
+                    end_size=0.005,
                     r=pr,
                     g=pg,
                     b=pb,
                     max_age=self._rng.uniform(0.55, 1.15),
                 )
-            self._spawn_ring(wx, wy, max_radius=4.8, color=(1.0, 0.98, 0.95), max_age=0.52)
-            self._spawn_ring(wx, wy, max_radius=3.5, color=(r, g, b), max_age=0.62)
             return (1.5, (1.0, 0.97, 0.92), 1.0)
 
         if motivo == "WALL":
-            # Faíscas intensas espirrando ao longo da parede e ricocheteando para dentro
+            # Saída de borda sem parede: micro-voxels 3D facetados + agulhas de plasma lançadas ao vazio
             wnx, wny = self._wall_normal_at(wx, wy)
+            out_x, out_y = -wnx, -wny
             wtx, wty = -wny, wnx
-            count = max(14, int(round(38 * self.burst_scale)))
+            count = max(28, int(round(62 * self.burst_scale)))
             for i in range(count):
-                side = self._rng.choice((-1.0, 1.0))
-                tang_spd = side * self._rng.uniform(2.5, 10.5)
-                in_spd = self._rng.uniform(0.8, 5.2)
-                vx = wtx * tang_spd + wnx * in_spd
-                vy = wty * tang_spd + wny * in_spd
-                vz = self._rng.uniform(1.8, 7.8)
-                if i % 4 == 0:
-                    shape = SHAPE_CUBE if i % 8 == 0 else SHAPE_TRI
-                    mix_w = 0.25
+                tang_spd = self._rng.uniform(-4.6, 4.6)
+                out_spd = self._rng.uniform(5.8, 15.2)
+                vx = wtx * tang_spd + out_x * out_spd
+                vy = wty * tang_spd + out_y * out_spd
+                vz = self._rng.uniform(-1.8, 4.4)
+                if i % 7 == 0:
+                    shape = SHAPE_CUBE
+                    mix_w = 0.08
+                    sz = self._rng.uniform(0.009, 0.018)
+                elif i % 5 == 0:
+                    shape = SHAPE_TRI
+                    mix_w = 0.18
+                    sz = self._rng.uniform(0.009, 0.018)
+                elif i % 6 == 0:
+                    shape = SHAPE_GLITCH
+                    mix_w = 0.28
+                    sz = self._rng.uniform(0.014, 0.026)
                 else:
                     shape = SHAPE_SPARK
-                    mix_w = 0.60
-                pr = min(1.0, r * (1.0 - mix_w) + 1.0 * mix_w)
-                pg = min(1.0, g * (1.0 - mix_w) + 0.92 * mix_w)
-                pb = min(1.0, b * (1.0 - mix_w) + 0.72 * mix_w)
+                    mix_w = 0.36 if i % 2 == 0 else 0.14
+                    sz = self._rng.uniform(0.020, 0.044)
+                # Estritamente na paleta da moto (núcleo quente -> cor saturada, sem confete aleatório)
+                pr = min(1.0, r * (1.0 - mix_w) + 1.00 * mix_w) * 0.88
+                pg = min(1.0, g * (1.0 - mix_w) + 0.94 * mix_w) * 0.88
+                pb = min(1.0, b * (1.0 - mix_w) + 0.84 * mix_w) * 0.88
+                spawn_off = self._rng.uniform(0.18, 0.58)
                 self._spawn_particle(
                     shape=shape,
-                    x=wx + wnx * 0.08,
-                    y=wy + wny * 0.08,
-                    z=self._rng.uniform(0.10, 0.38),
+                    x=wx + out_x * spawn_off + wtx * self._rng.uniform(-0.24, 0.24),
+                    y=wy + out_y * spawn_off + wty * self._rng.uniform(-0.24, 0.24),
+                    z=self._rng.uniform(0.06, 0.42),
                     vx=vx,
                     vy=vy,
                     vz=vz,
-                    gravity=16.0,
-                    drag=0.45,
-                    bounce=0.58,
-                    size=self._rng.uniform(0.055, 0.115),
-                    end_size=0.012,
+                    gravity=3.6,
+                    drag=0.36,
+                    bounce=0.0,
+                    size=sz,
+                    end_size=0.003,
                     r=pr,
                     g=pg,
                     b=pb,
-                    max_age=self._rng.uniform(0.45, 0.95),
+                    max_age=self._rng.uniform(0.45, 1.05),
+                    flicker_hz=self._rng.uniform(18.0, 34.0) if shape == SHAPE_GLITCH else 0.0,
+                    allow_abyss=True,
+                    base_alpha=0.68,
                 )
-            self._spawn_ring(wx, wy, max_radius=2.6, color=(r, g, b), max_age=0.40)
-            return (0.95, color, 0.55)
+            return (0.80, color, 0.55)
 
-        # TRAIL (padrão): chuva energética de estilhaços cubos/triângulos + faíscas
-        count = max(14, int(round(36 * self.burst_scale)))
+        # TRAIL (padrão): chuva energética de micro-estilhaços 3D + agulhas de plasma
+        count = max(18, int(round(44 * self.burst_scale)))
         for i in range(count):
             ang = self._rng.uniform(0.0, math.tau)
-            spd = self._rng.uniform(1.6, 7.6)
-            vz = self._rng.uniform(3.2, 9.6)
-            shape = SHAPE_CUBE if i % 3 == 0 else (SHAPE_TRI if i % 3 == 1 else SHAPE_SPARK)
-            mix_w = 0.45 if i % 4 == 0 else 0.15
-            pr = min(1.0, r * (1.0 - mix_w) + mix_w)
-            pg = min(1.0, g * (1.0 - mix_w) + mix_w)
-            pb = min(1.0, b * (1.0 - mix_w) + mix_w)
+            spd = self._rng.uniform(2.2, 8.8)
+            vz = self._rng.uniform(2.2, 7.6)
+            shape = SHAPE_CUBE if i % 4 == 0 else (SHAPE_TRI if i % 4 == 1 else SHAPE_SPARK)
+            mix_w = 0.28 if i % 4 == 0 else 0.12
+            pr = min(1.0, r * (1.0 - mix_w) + mix_w) * 0.88
+            pg = min(1.0, g * (1.0 - mix_w) + mix_w) * 0.88
+            pb = min(1.0, b * (1.0 - mix_w) + mix_w) * 0.88
+            sz = self._rng.uniform(0.018, 0.038) if shape == SHAPE_SPARK else self._rng.uniform(0.010, 0.020)
             self._spawn_particle(
                 shape=shape,
-                x=wx + self._rng.uniform(-0.14, 0.14),
-                y=wy + self._rng.uniform(-0.14, 0.14),
-                z=self._rng.uniform(0.12, 0.40),
+                x=wx + math.cos(ang) * self._rng.uniform(0.15, 0.45),
+                y=wy + math.sin(ang) * self._rng.uniform(0.15, 0.45),
+                z=self._rng.uniform(0.10, 0.36),
                 vx=math.cos(ang) * spd,
                 vy=math.sin(ang) * spd,
                 vz=vz,
-                gravity=14.0,
-                drag=0.6,
+                gravity=13.0,
+                drag=0.55,
                 bounce=0.42,
-                size=self._rng.uniform(0.065, 0.135),
-                end_size=0.012,
+                size=sz,
+                end_size=0.004,
                 r=pr,
                 g=pg,
                 b=pb,
-                max_age=self._rng.uniform(0.55, 1.05),
+                max_age=self._rng.uniform(0.50, 0.95),
+                base_alpha=0.68,
             )
-        self._spawn_ring(wx, wy, max_radius=3.2, color=(r, g, b), max_age=0.45)
         return (1.0, color, 0.65)
 
     def emit_curve_sparks(
@@ -520,36 +543,127 @@ class FxSimulation:
         right_x = fwd_y
         right_y = -fwd_x
 
-        tail_dist = TAIL_OFFSET * CELL_SIZE
+        tail_dist = 0.21 * CELL_SIZE
         wx = float(world_xy[0]) - fwd_x * tail_dist
         wy = float(world_xy[1]) - fwd_y * tail_dist
         side_sign = 1.0 if roll_deg >= 0.0 else -1.0
 
         r, g, b = float(color[0]), float(color[1]), float(color[2])
         emitted = 0
-        for _ in range(self.curve_sparks):
-            back_spd = self._rng.uniform(1.8, 3.8)
-            lat_spd = -side_sign * self._rng.uniform(0.5, 1.8) + self._rng.uniform(-0.4, 0.4)
+        for i in range(self.curve_sparks):
+            back_spd = self._rng.uniform(2.2, 4.6)
+            lat_spd = -side_sign * self._rng.uniform(1.1, 2.7) + self._rng.uniform(-0.35, 0.35)
+            hot = (i % 2 == 0)
             self._spawn_particle(
                 shape=SHAPE_SPARK,
-                x=wx,
-                y=wy,
-                z=0.06,
+                x=wx + right_x * (-side_sign * 0.08),
+                y=wy + right_y * (-side_sign * 0.08),
+                z=0.022,
                 vx=-fwd_x * back_spd + right_x * lat_spd,
                 vy=-fwd_y * back_spd + right_y * lat_spd,
-                vz=self._rng.uniform(0.9, 2.3),
-                gravity=11.0,
-                drag=0.9,
+                vz=self._rng.uniform(0.75, 2.1),
+                gravity=11.5,
+                drag=0.85,
                 bounce=0.35,
-                size=self._rng.uniform(0.035, 0.06),
-                end_size=0.008,
-                r=min(1.0, r * 0.4 + 0.6),
-                g=min(1.0, g * 0.4 + 0.55),
-                b=min(1.0, b * 0.4 + 0.35),
-                max_age=self._rng.uniform(0.16, 0.30),
+                size=self._rng.uniform(0.015, 0.028),
+                end_size=0.003,
+                r=1.0 if hot else min(1.0, r * 0.55 + 0.45),
+                g=0.90 if hot else min(1.0, g * 0.55 + 0.45),
+                b=0.58 if hot else min(1.0, b * 0.55 + 0.45),
+                max_age=self._rng.uniform(0.15, 0.26),
+                base_alpha=0.86,
             )
             emitted += 1
         return emitted
+
+    def emit_thruster_pulse(
+        self,
+        pid: int,
+        world_xy: tuple[float, float],
+        heading_deg: float,
+        speed: float,
+        color: tuple[float, float, float],
+    ) -> int:
+        """Emite fluxo contínuo de micro-faíscas de plasma do propulsor traseiro."""
+        if self.quality == "low" or float(speed) < 3.5:
+            return 0
+        cooldown = 0.025 if self.quality == "high" else 0.036
+        last_t = self._thruster_last_emit.get(pid, -999.0)
+        if (self._sim_time - last_t) < cooldown:
+            return 0
+        self._thruster_last_emit[pid] = self._sim_time
+
+        rad = math.radians(heading_deg)
+        fwd_x = -math.sin(rad)
+        fwd_y = math.cos(rad)
+        right_x = fwd_y
+        right_y = -fwd_x
+
+        nozzle_dist = 0.42 * CELL_SIZE
+        wx = float(world_xy[0]) - fwd_x * nozzle_dist
+        wy = float(world_xy[1]) - fwd_y * nozzle_dist
+        r, g, b = float(color[0]), float(color[1]), float(color[2])
+        back_spd = self._rng.uniform(2.8, 5.2)
+        lat_jit = self._rng.uniform(-0.18, 0.18)
+        self._spawn_particle(
+            shape=SHAPE_SPARK,
+            x=wx + right_x * self._rng.uniform(-0.010, 0.010),
+            y=wy + right_y * self._rng.uniform(-0.010, 0.010),
+            z=0.165 + self._rng.uniform(-0.010, 0.010),
+            vx=-fwd_x * back_spd + right_x * lat_jit,
+            vy=-fwd_y * back_spd + right_y * lat_jit,
+            vz=self._rng.uniform(-0.14, 0.22),
+            gravity=0.3,
+            drag=2.0,
+            bounce=0.0,
+            size=self._rng.uniform(0.011, 0.019),
+            end_size=0.002,
+            r=min(1.0, r * 0.45 + 0.55),
+            g=min(1.0, g * 0.45 + 0.55),
+            b=min(1.0, b * 0.45 + 0.55),
+            max_age=self._rng.uniform(0.10, 0.17),
+            base_alpha=0.80,
+        )
+        return 1
+
+    def emit_wreck_sparks(
+        self,
+        pid: int,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float] = (1.0, 0.52, 0.12),
+    ) -> int:
+        """Emite arcos elétricos residuais visíveis em carcaças abatidas."""
+        last_t = self._wreck_last_emit.get(pid, -999.0)
+        if (self._sim_time - last_t) < 0.085:
+            return 0
+        self._wreck_last_emit[pid] = self._sim_time
+        wx, wy = float(world_xy[0]), float(world_xy[1])
+        count = 2 if self.quality == "low" else 5
+        for i in range(count):
+            ang = self._rng.uniform(0.0, math.tau)
+            spd = self._rng.uniform(0.8, 2.6)
+            is_arc = (i % 3 == 0)
+            self._spawn_particle(
+                shape=SHAPE_SPARK,
+                x=wx + self._rng.uniform(-0.16, 0.16),
+                y=wy + self._rng.uniform(-0.16, 0.16),
+                z=self._rng.uniform(0.10, 0.24),
+                vx=math.cos(ang) * spd,
+                vy=math.sin(ang) * spd,
+                vz=self._rng.uniform(1.1, 3.0),
+                gravity=9.5,
+                drag=0.75,
+                bounce=0.25,
+                size=self._rng.uniform(0.022, 0.038),
+                end_size=0.004,
+                r=0.65 if is_arc else 1.00,
+                g=0.92 if is_arc else self._rng.uniform(0.54, 0.80),
+                b=1.00 if is_arc else 0.16,
+                max_age=self._rng.uniform(0.28, 0.46),
+                flicker_hz=28.0,
+                base_alpha=0.92,
+            )
+        return count
 
     def celebrate(
         self,
@@ -594,7 +708,6 @@ class FxSimulation:
                 b=min(1.0, b * (1.0 - mix_w) + mix_w),
                 max_age=self._rng.uniform(0.9, 1.9),
             )
-        self._spawn_ring(wx, wy, max_radius=(2.8 if c.is_draw else 4.2), color=(r, g, b), max_age=0.75)
         return 0.6 if c.is_draw else 1.2
 
     def reset(self) -> None:
@@ -607,6 +720,8 @@ class FxSimulation:
             ring.active = False
         self.celebration.active = False
         self._curve_last_emit.clear()
+        self._wreck_last_emit.clear()
+        self._thruster_last_emit.clear()
         self._sim_time = 0.0
         self._init_ambient()
 
@@ -637,7 +752,9 @@ class FxSimulation:
             slot.y += slot.vy * dt
             slot.z += slot.vz * dt
 
-            if slot.z < 0.03 and slot.vz < 0.0:
+            min_x, max_x, min_y, max_y = self._bounds
+            inside_arena = (min_x <= slot.x <= max_x) and (min_y <= slot.y <= max_y)
+            if slot.z < 0.03 and slot.vz < 0.0 and (inside_arena or not slot.allow_abyss):
                 slot.z = 0.03
                 if slot.bounce > 0.0:
                     slot.vz = -slot.vz * slot.bounce
@@ -650,7 +767,7 @@ class FxSimulation:
             slot.pitch += slot.vpitch * dt
 
             t = slot.age / slot.max_age
-            base_alpha = max(0.0, 1.0 - t * t)
+            base_alpha = max(0.0, (1.0 - t * t) * 0.68)
             if slot.flicker_hz > 0.0:
                 gate = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(slot.age * slot.flicker_hz * math.tau))
                 slot.alpha = base_alpha * gate
@@ -715,10 +832,10 @@ class FxSimulation:
                 amb.y = max_y
             elif amb.y > max_y:
                 amb.y = min_y
-            if amb.z > 3.9:
-                amb.z = 0.25
-                amb.x = self._rng.uniform(min_x, max_x)
-                amb.y = self._rng.uniform(min_y, max_y)
+            if amb.z > 0.38:
+                amb.z = 0.05
+                amb.x = self._rng.uniform(min_x * 0.92, max_x * 0.92)
+                amb.y = self._rng.uniform(min_y * 0.92, max_y * 0.92)
 
 
 # Coordenadas locais dos 8 cantos de cubo unitário
@@ -784,8 +901,8 @@ class FxManager:
             try:
                 b = scene.bounds()
                 return (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("Falha ao ler bounds da cena; usando padrao: %s", exc)
         return (-20.0, 20.0, -10.0, 10.0)
 
     def _init_panda(self, base) -> None:
@@ -854,10 +971,15 @@ class FxManager:
             self._root.attachNewNode(amb_node)
             self._sync_ambient_gpu()
 
-        # 3) Pool de anéis de choque pré-criados compartilhando o mesmo GeomNode
+        # 3) Pool de anéis de choque pré-criados compartilhando o mesmo GeomNode (ocultos do reflexo planar)
+        from panda3d.core import BitMask32
+
+        refl_mask = getattr(self.scene, "refl_mask", BitMask32.bit(REFL_CAM_BIT))
+        rings_root = self._root.attachNewNode("fx_rings_root")
+        rings_root.hide(refl_mask)
         ring_gnode = self._build_ring_geom_node()
         for i in range(self.sim.max_rings):
-            r_np = self._root.attachNewNode(ring_gnode)
+            r_np = rings_root.attachNewNode(ring_gnode)
             r_np.setName(f"fx_ring_{i}")
             r_np.hide()
             self._ring_nps.append(r_np)
@@ -1006,22 +1128,25 @@ class FxManager:
             uy_y = uz_z * ux_x - uz_x * ux_z
             uy_z = uz_x * ux_y - uz_y * ux_x
 
-            sx = scale * 0.28
-            sy = scale * 0.28
-            sz = scale * 2.5
+            # Agulha de plasma afilada (ponta fina à frente, cauda pontiaguda atrás — zero barra grossa)
+            sz = scale * 1.95
             r, g, b, a = slot.r, slot.g, slot.b, slot.alpha
             for lx, ly, lz in _CUBE_CORNERS:
-                wx = slot.x + ux_x * lx * sx + uy_x * ly * sy + uz_x * lz * sz
-                wy = slot.y + ux_y * lx * sx + uy_y * ly * sy + uz_y * lz * sz
-                wz = slot.z + ux_z * lx * sx + uy_z * ly * sy + uz_z * lz * sz
+                taper = 0.068 if lz > 0.0 else 0.016
+                sxy = scale * taper
+                lum = 1.05 if lz > 0.0 else 0.52
+                wx = slot.x + ux_x * lx * sxy + uy_x * ly * sxy + uz_x * lz * sz
+                wy = slot.y + ux_y * lx * sxy + uy_y * ly * sxy + uz_y * lz * sz
+                wz = slot.z + ux_z * lx * sxy + uy_z * ly * sxy + uz_z * lz * sz
                 vw.setData3(wx, wy, wz)
-                cw.setData4(r, g, b, a)
+                cw.setData4(min(1.0, r * lum), min(1.0, g * lum), min(1.0, b * lum), a * (1.0 if lz > 0.0 else 0.55))
             return
 
         if slot.shape == SHAPE_GLITCH:
-            sx = scale * 2.1
-            sy = scale * 0.55
-            sz = scale * 0.28
+            # Filamento horizontal fino de scanline holográfico
+            sx = scale * 1.35
+            sy = scale * 0.14
+            sz = scale * 0.08
             cr, sr = math.cos(slot.rot * 0.25), math.sin(slot.rot * 0.25)
             r, g, b, a = slot.r, slot.g, slot.b, slot.alpha
             for lx, ly, lz in _CUBE_CORNERS:
@@ -1047,14 +1172,18 @@ class FxManager:
             z1 = y0 * sp + z0 * cp
             x2 = x0 * cr - y1 * sr
             y2 = x0 * sr + y1 * cr
+            # Sombreamento direcional por faceta 3D para que micro-voxels tenham volume real
+            shade = 0.72 + 0.36 * max(-0.5, min(1.0, (z1 / max(1e-5, scale)) * 0.7 + (x2 / max(1e-5, scale)) * 0.3))
             vw.setData3(slot.x + x2, slot.y + y2, slot.z + z1)
-            cw.setData4(r, g, b, a)
+            cw.setData4(min(1.0, r * shade), min(1.0, g * shade), min(1.0, b * shade), a)
 
     def _sync_particles_gpu(self) -> None:
-        from panda3d.core import GeomVertexWriter
-
         if self._p_vdata is None:
             return
+        if not any(slot.active or slot.gpu_dirty for slot in self.sim.particles):
+            return
+        from panda3d.core import GeomVertexWriter
+
         vw = GeomVertexWriter(self._p_vdata, "vertex")
         cw = GeomVertexWriter(self._p_vdata, "color")
         for idx, slot in enumerate(self.sim.particles):
@@ -1152,6 +1281,30 @@ class FxManager:
         if self._destroyed:
             return
         self.sim.emit_curve_sparks(pid, world_xy, heading_deg, roll_deg, color)
+
+    def emit_wreck_sparks(
+        self,
+        pid: int,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float] = (1.0, 0.52, 0.12),
+    ) -> None:
+        """Emite faíscas elétricas residuais em carcaças abatidas visíveis."""
+        if self._destroyed:
+            return
+        self.sim.emit_wreck_sparks(pid, world_xy, color)
+
+    def emit_thruster_pulse(
+        self,
+        pid: int,
+        world_xy: tuple[float, float],
+        heading_deg: float,
+        speed: float,
+        color: tuple[float, float, float],
+    ) -> None:
+        """Emite micro-faíscas de plasma do propulsor traseiro em motos vivas."""
+        if self._destroyed:
+            return
+        self.sim.emit_thruster_pulse(pid, world_xy, heading_deg, speed, color)
 
     def celebrate(
         self,

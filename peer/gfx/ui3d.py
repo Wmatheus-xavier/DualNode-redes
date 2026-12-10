@@ -64,6 +64,7 @@ def _snapshot_from_view(view) -> dict:
         "players": players,
         "cells": dict(getattr(view, "cells", {}) or {}),
         "alive": dict(getattr(view, "alive", {}) or {}),
+        "reasons": dict(getattr(view, "reasons", {}) or {}),
         "countdown_ms": getattr(view, "countdown_ms", None),
         "t_welcome": getattr(view, "t_welcome", None),
         "result": getattr(view, "result", None),

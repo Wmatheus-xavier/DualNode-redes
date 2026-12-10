@@ -132,7 +132,10 @@ class TestFxPoolingEPresets(unittest.TestCase):
         fx.explode(0, (19.9, 0.0), (0.0, 0.9, 1.0), "WALL")
         wall_slots = [p for p in fx.sim.particles if p.active]
         self.assertGreater(len(wall_slots), 0)
-        self.assertTrue(all(p.vx < 0.0 for p in wall_slots))
+        # Borda abissal sem parede: desintegração lança partículas para fora no vazio (+X na borda leste)
+        self.assertTrue(all(p.vx > 0.0 for p in wall_slots))
+        self.assertTrue(all(p.allow_abyss for p in wall_slots))
+        self.assertEqual(fx.sim.active_ring_count(), 0)
         self.assertEqual(len(scene.flashes), 1)
         self.assertEqual(len(shakes), 1)
         wall_count = len(wall_slots)
@@ -143,7 +146,7 @@ class TestFxPoolingEPresets(unittest.TestCase):
         fx.explode(0, (0.0, 0.0), (0.0, 0.9, 1.0), "HEAD")
         head_slots = [p for p in fx.sim.particles if p.active]
         self.assertGreater(len(head_slots), wall_count)
-        self.assertEqual(fx.sim.active_ring_count(), 2)
+        self.assertEqual(fx.sim.active_ring_count(), 0)
         self.assertGreater(shakes[0], 0.9)
         self.assertGreater(scene.flashes[0][2], 1.2)
         avg_r = sum(p.r for p in head_slots) / len(head_slots)
@@ -187,6 +190,21 @@ class TestFxPoolingEPresets(unittest.TestCase):
         sim.update(0.05)
         n2 = sim.emit_curve_sparks(0, (0.0, 0.0), 0.0, -22.0, (0.0, 0.9, 1.0))
         self.assertGreater(n2, 0)
+
+    def test_propulsor_e_faiscas_de_carcaca_respeitam_limites(self):
+        low = FxSimulation(quality="low", seed=5)
+        self.assertEqual(low.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 10.0, (0.0, 0.9, 1.0)), 0)
+
+        high = FxSimulation(quality="high", seed=5)
+        self.assertEqual(high.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 1.0, (0.0, 0.9, 1.0)), 0)
+        self.assertEqual(high.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 10.0, (0.0, 0.9, 1.0)), 1)
+        self.assertEqual(high.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 10.0, (0.0, 0.9, 1.0)), 0)
+        high.update(0.04)
+        self.assertEqual(high.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 10.0, (0.0, 0.9, 1.0)), 1)
+
+        n_wreck = high.emit_wreck_sparks(2, (2.0, 2.0), (0.22, 1.0, 0.08))
+        self.assertGreater(n_wreck, 0)
+        self.assertEqual(high.emit_wreck_sparks(2, (2.0, 2.0), (0.22, 1.0, 0.08)), 0)
 
     def test_celebrate_vencedor_e_empate(self):
         scene = _FakeScene()

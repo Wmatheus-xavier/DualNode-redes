@@ -1,6 +1,5 @@
 """Testes puros de enquadramento, modos e shake de `peer/gfx/camera.py`."""
 
-import math
 import subprocess
 import sys
 import unittest
@@ -209,7 +208,8 @@ class TestChaseCinematicEShake(unittest.TestCase):
         cam_pos, tgt = compute_chase_pose((0.0, 0.0), 270.0, bounds)
         self.assertLess(cam_pos[0], 0.0)
         self.assertGreater(tgt[0], 0.0)
-        self.assertGreater(cam_pos[2], bounds[4])
+        self.assertGreater(cam_pos[2], 0.4)
+        self.assertLess(cam_pos[2], 1.5)
 
     def test_cinematic_converge_exatamente_para_overview(self):
         bounds = (-20.0, 20.0, -10.0, 10.0, 1.5)
@@ -230,11 +230,11 @@ class TestChaseCinematicEShake(unittest.TestCase):
 
 
 class TestCameraRigStateMachine(unittest.TestCase):
-    def test_countdown_entra_em_cinematic_e_retorna_para_overview(self):
+    def test_countdown_entra_em_cinematic_e_retorna_para_chase(self):
         base = _FakeBase(16.0 / 9.0)
         scene = _FakeScene()
         rig = CameraRig(base, scene)
-        self.assertEqual(rig.mode, "OVERVIEW")
+        self.assertEqual(rig.mode, "CHASE")
 
         f_cd = _make_frame(tick=0, phase=PHASE_COUNTDOWN, countdown_s=2.5, events=[GfxEvent(EVENT_RESET, 0)])
         rig.update(0.016, f_cd, {})
@@ -242,18 +242,21 @@ class TestCameraRigStateMachine(unittest.TestCase):
 
         f_play = _make_frame(tick=1, phase=PHASE_PLAYING, countdown_s=0.0)
         rig.update(0.016, f_play, {})
-        self.assertEqual(rig.mode, "OVERVIEW")
+        self.assertEqual(rig.mode, "CHASE")
 
     def test_cycle_mode_e_redimensionamento(self):
         base = _FakeBase(16.0 / 9.0)
         scene = _FakeScene()
         rig = CameraRig(base, scene)
+        self.assertEqual(rig.mode, "CHASE")
+        # Tecla C alterna para OVERVIEW e volta para CHASE
+        self.assertEqual(rig.cycle_mode(), "OVERVIEW")
         f_play = _make_frame(tick=1, phase=PHASE_PLAYING)
         poses = {0: Pose(6.0, 5.0, 270.0, 0.0, 10.0, True)}
         rig.update(0.016, f_play, poses)
         pos_16_9 = base.camera.pos
 
-        # Redimensionar para 4:3 afasta a câmera para manter a arena 40x20 inteira
+        # Redimensionar para 4:3 em OVERVIEW afasta a câmera para manter a arena 40x20 inteira
         base.aspect = 4.0 / 3.0
         for _ in range(40):
             rig.update(0.03, f_play, poses)
@@ -261,10 +264,8 @@ class TestCameraRigStateMachine(unittest.TestCase):
         self.assertGreater(pos_4_3[2], pos_16_9[2] + 3.0)
         self.assertAlmostEqual(base.camLens.aspect, 4.0 / 3.0, places=3)
 
-        # Tecla C alterna para CHASE e volta para OVERVIEW
         self.assertEqual(rig.cycle_mode(), "CHASE")
         rig.update(0.05, f_play, poses)
-        self.assertEqual(rig.cycle_mode(), "OVERVIEW")
 
     def test_eliminacao_entra_em_spectate_tab_alterna_e_fim_foca_vencedor(self):
         base = _FakeBase(16.0 / 9.0)

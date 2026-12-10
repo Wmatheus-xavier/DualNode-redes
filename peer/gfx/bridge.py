@@ -6,9 +6,14 @@ pipe enche). Não importa Panda3D.
 """
 
 from collections import deque
+import logging
 import os
-import select
+import pickle
+import selectors
 import threading
+import time
+
+log = logging.getLogger("dualnode.gfx.bridge")
 
 # Tipos de mensagem: UI -> Renderizador
 MSG_RESET = "RESET"
@@ -83,7 +88,7 @@ def _valid_fd(conn) -> int | None:
         return None
     try:
         fd = fileno_fn()
-    except (OSError, ValueError, Exception):
+    except (OSError, ValueError, TypeError):
         return None
     return fd if isinstance(fd, int) and fd >= 0 else None
 
@@ -211,7 +216,6 @@ class BridgeParent:
             if not self._stop and not self._closed and self._queue and flush_timeout > 0:
                 self._wakeup.notify()
         if flush_timeout > 0 and self._writer.is_alive():
-            import time
             limite = time.monotonic() + flush_timeout
             while time.monotonic() < limite:
                 with self._lock:
@@ -228,6 +232,10 @@ class BridgeParent:
         if self._writer.is_alive():
             self._writer.join(timeout=0.5)
 
+        if self._writer.is_alive():
+            log.warning("Thread escritora do Pipe nao encerrou a tempo; evitando fechamento concorrente")
+            return
+
         try:
             self._conn.close()
         except OSError:
@@ -240,39 +248,57 @@ class BridgeParent:
             self._wakeup.notify_all()
 
     def _writer_loop(self) -> None:
-        while True:
-            with self._lock:
-                while not self._queue and not self._stop:
-                    self._wakeup.wait(timeout=0.05)
-                if self._stop and not self._queue:
+        try:
+            while True:
+                with self._lock:
+                    while not self._queue and not self._stop:
+                        self._wakeup.wait(timeout=0.05)
+                    if self._stop and not self._queue:
+                        break
+                    if self._stop and self._queue and self._queue[0].get("t") != MSG_CLOSE:
+                        break
+                    msg = self._queue.popleft()
+                if not self._write_one(msg):
+                    self._mark_closed()
                     break
-                if self._stop and self._queue and self._queue[0].get("t") != MSG_CLOSE:
-                    break
-                msg = self._queue.popleft()
-            if not self._write_one(msg):
-                self._mark_closed()
-                break
+        except Exception:
+            log.exception("Erro inesperado na thread escritora do BridgeParent")
+            self._mark_closed()
 
     def _write_one(self, msg: dict) -> bool:
         fd = _valid_fd(self._conn)
         if fd is not None:
-            while True:
-                with self._lock:
-                    if self._stop and msg.get("t") != MSG_CLOSE:
+            try:
+                sel = selectors.DefaultSelector()
+                sel.register(fd, selectors.EVENT_WRITE)
+            except (OSError, ValueError):
+                return False
+            try:
+                while True:
+                    with self._lock:
+                        if self._stop and msg.get("t") != MSG_CLOSE:
+                            return False
+                    try:
+                        events = sel.select(timeout=0.05)
+                    except (OSError, ValueError):
                         return False
+                    if events:
+                        break
+                    with self._lock:
+                        if self._stop:
+                            return False
+            finally:
                 try:
-                    _, writable, _ = select.select([], [fd], [], 0.05)
-                except (OSError, ValueError):
-                    return False
-                if writable:
-                    break
-                with self._lock:
-                    if self._stop:
-                        return False
+                    sel.close()
+                except OSError:
+                    pass
         try:
             self._conn.send(msg)
             return True
         except (BrokenPipeError, EOFError, OSError, ValueError):
+            return False
+        except (pickle.PicklingError, TypeError) as exc:
+            log.error("Falha ao serializar mensagem do Pipe (%s): %s", msg.get("t"), exc)
             return False
 
 

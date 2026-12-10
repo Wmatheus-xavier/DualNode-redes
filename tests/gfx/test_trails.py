@@ -160,9 +160,9 @@ class TestRibbonBuilderPuro(unittest.TestCase):
         self.assertAlmostEqual(top_v[2], TRAIL_Z_BASE + TRAIL_HEIGHT, places=5)
         self.assertGreater(base_v[3], 0.4)
         self.assertAlmostEqual(base_v[6], 1.0, places=5)
-        self.assertGreater(mid_v[6], 0.0)
-        self.assertLess(mid_v[6], 1.0)
-        self.assertAlmostEqual(top_v[6], 0.0, places=5)
+        self.assertGreaterEqual(mid_v[6], 0.45)
+        self.assertLessEqual(mid_v[6], 0.65)
+        self.assertGreaterEqual(top_v[6], 0.85)
         self.assertAlmostEqual(top_v[8], 1.0, places=5)
 
         p0, p1, p2 = verts[0][:2], verts[5][:2], verts[6][:2]
@@ -276,6 +276,23 @@ class TestReconstructCellChains(unittest.TestCase):
             for i in range(1, len(ch)):
                 dist = abs(ch[i][0] - ch[i - 1][0]) + abs(ch[i][1] - ch[i - 1][1])
                 self.assertEqual(dist, 1)
+
+    def test_last_polyline_endpoints_usa_ultima_cadeia_em_multiplas_polilinhas(self):
+        rb = RibbonBuilder()
+        rb.push_polyline([(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)])
+        rb.push_polyline([(10.0, 5.0), (11.0, 5.0), (12.0, 5.0)])
+        self.assertEqual(rb.last_polyline_endpoints(), ((10.0, 5.0), (12.0, 5.0)))
+        rb.reverse_current_polyline()
+        self.assertEqual(rb.last_polyline_endpoints(), ((12.0, 5.0), (10.0, 5.0)))
+
+    def test_tip_u_reflete_comprimento_ativo_em_polilinha_unica(self):
+        rb = RibbonBuilder()
+        self.assertLess(rb.tip_u, 0.0)
+        rb.push_point(0.0, 0.0)
+        rb.push_point(3.5, 0.0)
+        self.assertAlmostEqual(rb.tip_u, 3.5, places=5)
+        rb.push_polyline([(10.0, 0.0), (12.0, 0.0)])
+        self.assertLess(rb.tip_u, 0.0)
 
 
 class TestTrailManagerOffscreen(unittest.TestCase):

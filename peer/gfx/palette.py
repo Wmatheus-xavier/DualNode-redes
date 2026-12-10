@@ -7,8 +7,8 @@ qualquer camada lógica, visual ou de testes.
 # Tamanho de cada célula da grade no espaço 3D (unidades do Panda3D)
 CELL_SIZE = 1.0
 
-# Distância atrás do centro da moto onde nasce o rastro (em células)
-TAIL_OFFSET = 0.35
+# Distância atrás do centro da moto onde nasce o rastro (em células, alinhado à traseira da TRON MOTO SDC)
+TAIL_OFFSET = 0.74
 
 # Orientação (heading H no Panda3D, em graus anti-horário visto de cima)
 DIR_HEADING = {
@@ -36,11 +36,15 @@ PLAYER_COLORS = {
     3: (1.0, 0.17, 0.84),  # magenta
 }
 
-# Cores de ambiente da arena estilo Tron
-BG_COLOR = (0.02, 0.03, 0.07)
-FLOOR_COLOR = (0.03, 0.05, 0.10)
-GRID_COLOR = (0.08, 0.24, 0.38)
-WALL_COLOR = (0.14, 0.45, 0.85)
+# Cores de ambiente cinematográfico V2 (arena industrial fechada com neblina azul-petróleo e piso espelhado escuro)
+BG_COLOR = (0.072, 0.148, 0.198)
+FLOOR_COLOR = (0.016, 0.025, 0.036)
+GRID_COLOR = (0.08, 0.16, 0.22)
+WALL_COLOR = (0.00, 0.84, 1.00)
+
+# Índices de bitmask de câmera (sem importar Panda3D)
+MAIN_CAM_BIT = 0
+REFL_CAM_BIT = 1
 
 # Opções válidas de qualidade, modo de câmera e interface
 QUALITY_LEVELS = ("low", "medium", "high")
