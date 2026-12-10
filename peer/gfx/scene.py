@@ -251,23 +251,25 @@ void main() {
     vec3 border_col = mix(u_grid_color, u_wall_color, 0.72) * (edge_aura * 0.42)
                     + vec3(0.42, 0.92, 1.0) * (edge_razor * 0.95);
 
-    // Reflexão planar limpa (com Fresnel físico)
+    // Reflexão planar limpa (com Fresnel físico e oclusão de silhueta via alfa do buffer)
+    float refl_occ = 0.0;
     if (u_has_refl > 0.5) {
         vec2 ndc = v_refl_clip.xy / max(0.0001, v_refl_clip.w);
         vec2 uv_norm = clamp(ndc * 0.5 + 0.5, 0.001, 0.999);
         vec2 ruv = uv_norm * u_refl_scale;
         vec2 max_uv = max(u_refl_scale - u_refl_texel * 0.5, vec2(0.001));
         vec2 off = u_refl_texel * (0.45 + min(cam_dist * 0.015, 0.85));
-        vec3 refl = texture2D(u_refl_tex, clamp(ruv, vec2(0.0), max_uv)).rgb * 0.52;
-        refl += texture2D(u_refl_tex, clamp(ruv + vec2(off.x, 0.0), vec2(0.0), max_uv)).rgb * 0.12;
-        refl += texture2D(u_refl_tex, clamp(ruv - vec2(off.x, 0.0), vec2(0.0), max_uv)).rgb * 0.12;
-        refl += texture2D(u_refl_tex, clamp(ruv + vec2(0.0, off.y), vec2(0.0), max_uv)).rgb * 0.12;
-        refl += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y), vec2(0.0), max_uv)).rgb * 0.12;
+        vec4 refl4 = texture2D(u_refl_tex, clamp(ruv, vec2(0.0), max_uv)) * 0.52;
+        refl4 += texture2D(u_refl_tex, clamp(ruv + vec2(off.x, 0.0), vec2(0.0), max_uv)) * 0.12;
+        refl4 += texture2D(u_refl_tex, clamp(ruv - vec2(off.x, 0.0), vec2(0.0), max_uv)) * 0.12;
+        refl4 += texture2D(u_refl_tex, clamp(ruv + vec2(0.0, off.y), vec2(0.0), max_uv)) * 0.12;
+        refl4 += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y), vec2(0.0), max_uv)) * 0.12;
 
         vec3 view_dir = normalize(u_cam_pos - vec3(v_world_xy, 0.0));
-        float fresnel = 0.16 + 0.84 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.1);
-        float refl_mix = fresnel * u_refl_strength * (1.0 - 0.58 * minor_core);
-        base_col += refl * refl_mix;
+        float fresnel = 0.20 + 0.80 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.1);
+        float refl_mix = fresnel * u_refl_strength * (1.0 - 0.45 * minor_core);
+        refl_occ = clamp(refl4.a * refl_mix * 1.25, 0.0, 0.82);
+        base_col = mix(base_col, refl4.rgb, refl_occ) + refl4.rgb * (refl_mix * 0.42);
     }
 
     // Iluminação integrada no piso sob cada moto (substitui anéis chapados)
@@ -310,7 +312,7 @@ void main() {
     vec3 electric_major = mix(u_grid_color, u_wall_color, 0.68) * 1.65;
     vec3 lines_col = electric_minor * (minor_core * 1.15 + minor_halo * 0.28)
                    + electric_major * (major_core * 0.95 + major_halo * 0.24);
-    lines_col *= moire_fade * pulse;
+    lines_col *= moire_fade * pulse * (1.0 - refl_occ * 0.75);
     lines_col += (flash_grid + bike_grid) * (minor_core * 1.10 + major_core * 0.55 + minor_halo * 0.24);
 
     vec3 color = base_col + border_col + bike_floor + flash_floor + lines_col;
@@ -872,29 +874,60 @@ class ArenaScene:
         from panda3d.core import (
             ClipPlaneAttrib,
             CullFaceAttrib,
+            FrameBufferProperties,
+            GraphicsOutput,
+            GraphicsPipe,
             Plane,
             PlaneNode,
             Point3,
             RenderState,
             Texture,
             Vec3,
+            WindowProperties,
         )
 
         size = self._cfg.refl_size
         buf = None
         refl_cam = None
         try:
-            buf = win.makeTextureBuffer("arena_floor_refl", size, size)
+            refl_tex = None
+            ge = getattr(self.base, "graphicsEngine", None)
+            if ge is not None and hasattr(win, "getPipe") and hasattr(win, "getGsg"):
+                fb_props = FrameBufferProperties()
+                fb_props.setRgbColor(True)
+                fb_props.setRgbaBits(8, 8, 8, 8)
+                fb_props.setDepthBits(24)
+                win_props = WindowProperties.size(size, size)
+                buf = ge.makeOutput(
+                    win.getPipe(),
+                    "arena_floor_refl",
+                    -2000,
+                    fb_props,
+                    win_props,
+                    GraphicsPipe.BFRefuseWindow,
+                    win.getGsg(),
+                    win,
+                )
+                if buf is not None:
+                    refl_tex = Texture("arena_floor_refl_tex")
+                    refl_tex.setFormat(Texture.F_rgba8)
+                    buf.addRenderTexture(
+                        refl_tex,
+                        GraphicsOutput.RTMBindOrCopy,
+                        GraphicsOutput.RTPColor,
+                    )
             if buf is None:
-                log.warning("Nao foi possivel criar buffer de reflexao planar")
-                return
+                buf = win.makeTextureBuffer("arena_floor_refl", size, size)
+                if buf is None:
+                    log.warning("Nao foi possivel criar buffer de reflexao planar")
+                    return
+                refl_tex = buf.getTexture()
 
             buf.setSort(-2000)
-            buf.setClearColor((0.0, 0.0, 0.0, 1.0))
+            buf.setClearColor((0.0, 0.0, 0.0, 0.0))
             buf.setClearColorActive(True)
             buf.setClearDepthActive(True)
 
-            refl_tex = buf.getTexture()
             if refl_tex is None:
                 raise RuntimeError("Buffer de reflexao sem textura")
             refl_tex.setWrapU(Texture.WM_clamp)

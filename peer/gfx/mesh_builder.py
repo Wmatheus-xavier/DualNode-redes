@@ -359,7 +359,7 @@ class SmoothMeshBuilder:
                 ring.append((cx + lx, cy + ry_p, cz + rz_p))
             rings.append(ring)
 
-        self.add_loft(rings, closed_u=True, cap_start=True, cap_end=True, flip=False)
+        self.add_loft(rings, closed_u=True, cap_start=True, cap_end=True, flip=True)
 
     def build(self):
         """Compila a malha acumulada em um `NodePath` Panda3D com normais suaves por crease angle."""

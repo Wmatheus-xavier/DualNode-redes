@@ -347,17 +347,17 @@ def run_qa(
             hud._root.hide()
 
         wx_h, wy_h = scene.grid_to_world(20.0, 10.0)
-        # Vista A: Close-up 3/4 frontal-lateral baixo (centrado no chassi 1.12m apontando +X)
-        base.camera.setPos(wx_h + 1.38, wy_h - 1.12, 0.56)
+        # Vista A: Close-up 3/4 frontal-lateral baixo mostrando moto + piloto + reflexo completo no piso
+        base.camera.setPos(wx_h + 1.50, wy_h - 1.24, 0.58)
         base.camera.lookAt(wx_h + 0.16, wy_h, 0.24)
         fx.emit_curve_sparks(0, (wx_h, wy_h), 270.0, -18.0, player_color(0))
         _step_frames(base, scene, bikes, trails, fx, None, hero_pose, hero_frame, count=8)
         _capture_png(base, path_a)
 
-        # Vista B: Vista lateral pura (sem inclinacao para inspecionar proporcao de rodas hubless + piloto)
+        # Vista B: Vista lateral pura (sem inclinacao para inspecionar proporcao de rodas hubless + piloto + reflexo)
         hero_pose_flat = {0: Pose(x=20.0, y=10.0, heading_deg=270.0, roll_deg=0.0, speed=11.0, alive=True)}
-        base.camera.setPos(wx_h + 0.16, wy_h - 1.82, 0.30)
-        base.camera.lookAt(wx_h + 0.16, wy_h, 0.28)
+        base.camera.setPos(wx_h + 0.16, wy_h - 1.98, 0.30)
+        base.camera.lookAt(wx_h + 0.16, wy_h, 0.25)
         _step_frames(base, scene, bikes, trails, fx, None, hero_pose_flat, hero_frame, count=6)
         _capture_png(base, path_b)
 

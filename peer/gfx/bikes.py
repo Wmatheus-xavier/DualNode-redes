@@ -48,6 +48,13 @@ from peer.gfx.mesh_builder import (
     make_metallic_material,
 )
 from peer.gfx.palette import QUALITY_LEVELS, REFL_CAM_BIT, TAIL_OFFSET, player_color
+from peer.gfx.pilot import (
+    PilotVisual,
+    build_pilot,
+    kill_pilot,
+    update_pilot_glitch,
+    update_pilot_pose,
+)
 from peer.gfx.state import FrameState, Pose
 
 _log = logging.getLogger("dualnode.gfx.bikes")
@@ -114,6 +121,7 @@ uniform float u_glitch;
 uniform float u_time;
 uniform float u_shininess;
 uniform float u_is_tire;
+uniform float u_no_embers;
 
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
@@ -197,7 +205,7 @@ void main() {
 
         vec3 rim_tint = mix(mix(vec3(0.26, 0.64, 1.0), u_accent_col, 0.42), vec3(0.46, 0.52, 0.64), u_damage);
         vec3 rim_glow = rim_tint * fresnel * mix(0.62, 0.58, u_damage);
-        vec3 ember_glow = vec3(1.0, 0.42, 0.06) * crack * ember_pulse * 2.35;
+        vec3 ember_glow = vec3(1.0, 0.42, 0.06) * crack * ember_pulse * 2.35 * (1.0 - u_no_embers);
 
         col = amb + diff + spec_col + rim_glow + ember_glow;
     }
@@ -224,6 +232,7 @@ void main() {
 
 _GLITCH_EMISSIVE_FRAG = """#version 120
 uniform vec3 u_accent_col;
+uniform vec4 u_tint_scale;
 uniform float u_glitch;
 uniform float u_time;
 
@@ -237,8 +246,8 @@ void main() {
     if (u_glitch > 0.001 && slice_cut < -0.58 + u_glitch * 0.42) {
         discard;
     }
-    vec3 col = mix(u_accent_col, vec3(0.55, 0.98, 1.0), 0.52) * (0.65 + 0.75 * scan);
-    float alpha = clamp((0.40 + 0.50 * scan) * (1.0 - u_glitch * 0.28), 0.22, 0.90);
+    vec3 col = mix(u_accent_col, vec3(0.55, 0.98, 1.0), 0.52) * u_tint_scale.rgb * (0.65 + 0.75 * scan);
+    float alpha = clamp((0.40 + 0.50 * scan) * u_tint_scale.a * (1.0 - u_glitch * 0.25), 0.22, 0.92);
     gl_FragColor = vec4(col, alpha);
 }
 """
@@ -585,9 +594,9 @@ def _build_sculpted_chassis(nome: str, quality: str) -> NodePath:
         bar_segs = 10 if quality != "low" else 7
         mb.add_capsule((sx * 0.058, 0.352, 0.342), (sx * 0.088, 0.330, 0.330), 0.011, 0.010, segs=bar_segs)
         mb.add_capsule((sx * 0.086, 0.332, 0.330), (sx * 0.130, 0.296, 0.312), 0.0115, 0.0105, segs=bar_segs)
-        # Suporte triangular discreto + pedaleira recuada (âncora das botas do piloto)
-        mb.add_capsule((sx * 0.076, 0.032, 0.128), (sx * 0.095, 0.018, 0.118), 0.009, 0.008, segs=bar_segs)
-        mb.add_capsule((sx * 0.092, 0.018, 0.118), (sx * 0.124, 0.012, 0.118), 0.0075, 0.0070, segs=bar_segs)
+        # Suporte triangular discreto + pedaleira recuada visível sob o arco da bota (y=+0.036, z=0.118)
+        mb.add_capsule((sx * 0.074, 0.048, 0.132), (sx * 0.095, 0.038, 0.118), 0.009, 0.008, segs=bar_segs)
+        mb.add_capsule((sx * 0.092, 0.038, 0.118), (sx * 0.128, 0.035, 0.118), 0.0075, 0.0070, segs=bar_segs)
 
     # 5) Alojamento angular integrado do emissor traseiro atrás da roda traseira (y = -0.345 .. -0.415)
     emitter_ctrl = [
@@ -769,7 +778,7 @@ class _BikeVisual:
     rear_rim: NodePath
     name_anchor: NodePath
     thruster: NodePath | None = None
-    pilot: object | None = None
+    pilot: PilotVisual | None = None
     name_np: NodePath | None = None
     label_text: str = ""
     wheel_pitch_deg: float = 0.0
@@ -854,6 +863,7 @@ class BikeManager:
         np.setShaderInput("u_time", 0.0)
         np.setShaderInput("u_shininess", float(shininess))
         np.setShaderInput("u_is_tire", 1.0 if is_tire else 0.0)
+        np.setShaderInput("u_no_embers", 0.0)
 
     def spawn(self, pid: int, color: tuple[float, float, float]) -> None:
         """Cria ou reaproveita a malha procedural da lightcycle para o jogador `pid`."""
@@ -869,7 +879,7 @@ class BikeManager:
         ground_fx.hide(self._refl_mask)
         body_pivot = root.attachNewNode("body_pivot")
         name_anchor = root.attachNewNode("name_anchor")
-        name_anchor.setPos(0.0, 0.14, 0.78)
+        name_anchor.setPos(0.0, 0.16, 0.88)
         name_anchor.hide(self._refl_mask)
 
         chassis = _build_sculpted_chassis(f"bike_{pid}_chassis", self.quality)
@@ -1028,6 +1038,14 @@ class BikeManager:
         )
         highlight.hide()
 
+        pilot = build_pilot(
+            pid,
+            body_pivot,
+            rgb,
+            self.quality,
+            bike_shader=self._bike_shader,
+        )
+
         vis = _BikeVisual(
             pid=pid,
             color=rgb,
@@ -1047,6 +1065,7 @@ class BikeManager:
             rear_rim=rear_rim,
             name_anchor=name_anchor,
             thruster=thruster,
+            pilot=pilot,
         )
         self._bikes[pid] = vis
         self._atualizar_etiqueta(vis)
@@ -1111,6 +1130,12 @@ class BikeManager:
                 vis.chassis.setShaderInput("u_time", self._anim_t)
 
             if vis.alive:
+                update_pilot_pose(
+                    vis.pilot,
+                    pose.roll_deg,
+                    self._anim_t,
+                    has_shader=(self._bike_shader is not None),
+                )
                 if pose.speed > 1e-4 and eff_dt > 0.0:
                     d_rad = (pose.speed * eff_dt) / _WHEEL_REAR_R
                     vis.wheel_pitch_deg = (vis.wheel_pitch_deg - math.degrees(d_rad)) % 360.0
@@ -1160,17 +1185,32 @@ class BikeManager:
                 vis.headlight_cone.hide()
             if vis.thruster is not None:
                 vis.thruster.hide()
-            # Ativa holograma translúcido em TODA a moto (carenagem, pneus, faixas E aros!)
-            for np in (vis.chassis, vis.front_wheel, vis.rear_wheel, vis.strips, vis.front_rim, vis.rear_rim, vis.headlight):
+            # Ativa holograma translúcido ordenado (armadura mantém depthWrite para silhueta nítida!)
+            for np in (vis.chassis, vis.front_wheel, vis.rear_wheel):
                 np.setTransparency(TransparencyAttrib.MAlpha)
-                np.setDepthWrite(False)
+                np.setDepthWrite(True)
                 np.setBin("transparent", 18)
+            for em in (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight):
+                em.setTransparency(TransparencyAttrib.MAlpha)
+                em.setDepthWrite(False)
+                em.setBin("transparent", 20)
             if self._glitch_emissive_shader is not None:
                 for em in (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight):
                     em.setShader(self._glitch_emissive_shader)
                     em.setShaderInput("u_accent_col", vis.color)
+                    em.setShaderInput("u_tint_scale", (1.0, 1.0, 1.0, 0.85))
                     em.setShaderInput("u_glitch", 0.52)
                     em.setShaderInput("u_time", self._anim_t)
+            kill_pilot(
+                vis.pilot,
+                self._mat_chassis_dead,
+                self._mat_emissive_dead,
+                reason="DISC",
+                has_shader=(self._bike_shader is not None),
+                glitch_emissive_shader=self._glitch_emissive_shader,
+                color=vis.color,
+                anim_t=self._anim_t,
+            )
             return
 
         # Colisão (WALL, TRAIL, HEAD): destroço tombado chamuscado com fissuras incandescentes
@@ -1184,16 +1224,26 @@ class BikeManager:
                     tire.setShaderInput("u_damage", 1.0)
         vis.canopy.setColor(0.10, 0.12, 0.16, 0.28)
 
-        # Postura inequívoca de destroço tombado sobre o piso
-        tilt = 64.0 if (pid % 2 == 0) else -64.0
+        # Postura inequívoca de destroço tombado sobre o piso (sem atravessar z=0)
+        tilt = 58.0 if (pid % 2 == 0) else -58.0
         vis.body_pivot.setR(tilt)
-        vis.body_pivot.setP(-8.0)
-        vis.body_pivot.setZ(0.075)
+        vis.body_pivot.setP(-7.0)
+        vis.body_pivot.setZ(0.095)
 
         for em in (vis.strips, vis.front_rim, vis.rear_rim):
             em.setMaterial(self._mat_emissive_dead, 1)
             em.setColor(0.15, 0.16, 0.20, 1.0)
             em.setColorScale(1.0, 1.0, 1.0, 1.0)
+
+        kill_pilot(
+            vis.pilot,
+            self._mat_chassis_dead,
+            self._mat_emissive_dead,
+            reason=reason,
+            has_shader=(self._bike_shader is not None),
+            color=vis.color,
+            anim_t=self._anim_t,
+        )
 
         vis.headlight.hide()
         if vis.headlight_cone is not None:
@@ -1231,18 +1281,27 @@ class BikeManager:
                 if not tire.isEmpty():
                     tire.setShaderInput("u_glitch", glitch_val)
                     tire.setShaderInput("u_time", self._anim_t)
+        alpha = max(0.32, 0.86 * (1.0 - p * 0.55))
+        r, g, b = vis.color
+        tint = (0.55, 0.98, 1.0, alpha) if (passo % 2 == 0) else (r * 0.6 + 0.4, g * 0.6 + 0.4, b * 0.6 + 0.4, alpha * 0.88)
         if self._glitch_emissive_shader is not None:
             for em in (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight):
                 em.setShaderInput("u_glitch", glitch_val)
                 em.setShaderInput("u_time", self._anim_t)
+                em.setShaderInput("u_tint_scale", tint)
 
-        alpha = max(0.32, 0.86 * (1.0 - p * 0.55))
         for em in (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight):
-            if passo % 2 == 0:
-                em.setColorScale(0.45, 0.96, 1.0, alpha)
-            else:
-                r, g, b = vis.color
-                em.setColorScale(r * 0.6 + 0.4, g * 0.6 + 0.4, b * 0.6 + 0.4, alpha * 0.85)
+            em.setColorScale(*tint)
+        update_pilot_glitch(
+            vis.pilot,
+            glitch_val,
+            alpha,
+            self._anim_t,
+            vis.color,
+            passo,
+            has_shader=(self._bike_shader is not None),
+            has_glitch_emissive=(self._glitch_emissive_shader is not None),
+        )
         vis.underglow.setColorScale(0.45, 0.92, 1.0, 0.32 * alpha)
         if vis.name_np is not None:
             vis.name_np.setColorScale(0.75, 0.98, 1.0, max(0.65, alpha))
