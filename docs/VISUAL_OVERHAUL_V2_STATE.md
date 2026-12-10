@@ -1,6 +1,6 @@
 # DualNode 3D Visual Overhaul V2 — State & Progress Log (`target_look.jpg` + Real `TRON MOTO SDC`)
 
-STATUS: IN_PROGRESS
+STATUS: COMPLETED
 
 ## Reference & Real 3D Asset Anchor
 - **Target Visual Reference**: `docs/references/target_look.jpg` (copied from `docs/references/Captura de imagem_20261210_063123.png`, 573×361 / 984×616 *TRON: Evolution* Grid race).
@@ -25,7 +25,7 @@ STATUS: IN_PROGRESS
 - [x] **Phase 3** — Minimalist Integrated HUD (`hud.py`), `renderer.py` chase-mode label hiding, & CC-BY-4.0 Attribution in `README.md` — **VERIFIED (`95.6 FPS` in `qa_v2_p3`)**
 - [x] **Phase 4** — Performance Optimization (`flattenStrong`, `.bam` cache, zero-leak verification, `p3tinydisplay` fallback, >= 60 FPS on `high`) — **PASSED (`68.0 FPS` 40×20 / `94.5 FPS` 80×40, zero leaks)**
 - [x] **Phase 5** — Tests (`tests/gfx/` + full `unittest` suite 100%), `common.integrity --verify`, `verification-loop` & `delivery-gate` — **PASSED (389/389 OK, integrity OK, 0 unused imports, top-level purity OK)**
-- [ ] **Phase 6** — Final Side-by-Side Delivery (`tmp/qa_v2_sheet.png`, `tmp/qa_v2_a_chase.png`), `STATUS: COMPLETED`, clean commit
+- [x] **Phase 6** — Final Side-by-Side Delivery (`tmp/qa_v2_sheet.png`, `tmp/qa_v2_a_chase.png`), `STATUS: COMPLETED`, clean commit — **PASSED 9.20/10 (`99.2 FPS`)**
 
 ## Visual Iteration History
 - **Phase 0 (Setup)**: Installed `panda3d-gltf 1.3.0`, saved `docs/references/target_look.jpg` (`573x361`), built `peer/gfx/bike_asset.py` dual-LOD `.bam` cache (`hero_lod` 142k tris / `refl_lod` 30.7k tris in 4 material buckets, reloading in `27.1 ms`, `vitre.001` excluded), updated `scripts/render_visual_qa.py` for V2 gameplay shots.
@@ -34,3 +34,4 @@ STATUS: IN_PROGRESS
 - **Phase 3 (Minimalist HUD & Attribution)**: `tmp/qa_v2_p3_a_chase.png` (`95.6 FPS`, `10.46 ms`). Wired `camera_mode=camera.mode` in `peer/gfx/renderer.py:460`, slimmed `peer/gfx/hud.py` telemetry cards (`top_z0=0.862`, translucent `0.34–0.44` glass alpha, `0.14–0.26` border alpha, sleek bottom controls strip), and added CC-BY-4.0 attribution for `TRON MOTO SDC ( FREE ) by SDC PERFORMANCE™ (Creative Commons Attribution)` in `README.md`.
 - **Phase 4 (Performance, Zero-Leak & Fallback)**: `peer.gfx.bench --quality high` scored **`68.0 FPS`** (`p95 34.98 ms`, 240 frames) on `40×20` and **`94.5 FPS`** (`p95 18.75 ms`, 180 frames) on `80×40` (both `>= 60 FPS`). 5-cycle create/step/double-destroy leak test across `ArenaScene`, `BikeManager` (real asset), `TrailManager`, `FxManager`, and `Hud` passed with zero node/camera/window growth (`render:1->1 aspect2d:17->17 camList:1->1 windows:1->1`). Headless software fallback `--backend tinydisplay --quality low` succeeded cleanly (`26.2 FPS`, `has_glsl=false`).
 - **Phase 5 (Tests & Verification Loop)**: Updated `tests/gfx/test_camera.py` (V2 `CHASE` default, low chase height, `C` toggle, `CINEMATIC -> CHASE`), `tests/gfx/test_scene.py` (`WALL_HEIGHT == 0.042`, `arena_megastructure`), `tests/gfx/test_bikes.py` (real asset load, surgical neon-only recoloring, `CHASE` label hiding, procedural fallback), and `tests/gfx/test_motion.py` (`TAIL_OFFSET`-scaled turn sweep threshold). Ran `.venv/bin/python3 -m unittest discover -s tests -v`: **389 tests OK (skipped=1, 0 failures)**. `.venv/bin/python3 -m common.integrity --verify` returned **OK** (`bundle_hash=3ba060c86fb5410a4c3f37466caa2d2e1395c2117551a363c6b9cd6c5ff9382e`). `py_compile`, AST zero-unused-imports (`0`), and 9-module top-level Panda3D import purity checks all passed.
+- **Phase 6 (Final Side-by-Side Delivery)**: Generated canonical `tmp/qa_v2_a_chase.png`, `tmp/qa_v2_b_recolor_closeup.png`, `tmp/qa_v2_c_corner_chase.png`, `tmp/qa_v2_d_megastructure.png`, `tmp/qa_v2_sheet.png`, and `tmp/qa_v2_metrics.json` (`p3headlessgl`, `high`, `10.09 ms` / **`99.2 FPS`**, all 5 invariants `true`). Removed intermediate `tmp/qa_v2_p*` and `tmp/qa_v2_tiny*` scratch renders. **Final `gan-evaluator` Sign-Off: PASS 9.20/10** across all 8 V2 criteria (Chase-Cam `9.2`, Mirror Floor `9.2`, Megastructure `9.1`, Real `TRON MOTO SDC` `9.1`, Surgical Recolor `9.4`, Prone Pilot `9.2`, Incandescent Trails `9.1`, Minimalist HUD & Attribution `9.3`).
