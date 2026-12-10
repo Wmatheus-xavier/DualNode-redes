@@ -20,10 +20,9 @@ try:
 except ImportError:                      # curses indisponivel (ex.: Windows sem windows-curses)
     TEM_UI = False
 
-STATE = {"width": 40, "height": 20, "tick_ms": 100, "players": [
-    {"pid": 0, "x": 5, "y": 5, "dir": "R"},
-    {"pid": 1, "x": 34, "y": 14, "dir": "L"},
-    {"pid": 2, "x": 20, "y": 1, "dir": "D"},
+STATE = {"width": 200, "height": 140, "tick_ms": 100, "players": [{"pid": 0, "x": 15, "y": 20, "dir": "R"},
+    {"pid": 1, "x": 184, "y": 119, "dir": "L"},
+    {"pid": 2, "x": 100, "y": 5, "dir": "D"},
 ]}
 WELCOME = proto.welcome("m7", STATE, 3000)
 CFG = {"peer": {"bind_host": "127.0.0.1"},
@@ -31,7 +30,7 @@ CFG = {"peer": {"bind_host": "127.0.0.1"},
 
 
 def rec(n):
-    return {"n": n, "mv": [[0, 5 + n, 5]], "el": [], "end": None}
+    return {"n": n, "mv": [[0, 15 + n, 20]], "el": [], "end": None}
 
 
 def porta_livre():
@@ -78,7 +77,7 @@ class Base(unittest.TestCase):
         self.host.bind(("127.0.0.1", 0))
         host_port = self.host.getsockname()[1]
         ms = {"v": 1, "t": "MATCH_START", "match_id": "m7", "host_slot": 0,
-              "config": {"width": 40, "height": 20, "tick_ms": 100},
+              "config": {"width": 200, "height": 140, "tick_ms": 100},
               "players": [
                   {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": host_port},
                   {"slot": 1, "name": "Bob", "host": "127.0.0.1", "port": porta_livre()},
@@ -101,11 +100,11 @@ class Base(unittest.TestCase):
 class TestMontarView(Base):
     def test_view_reflete_o_welcome(self):
         v = self.cli.montar_view()
-        self.assertEqual((v.width, v.height), (40, 20))
+        self.assertEqual((v.width, v.height), (200, 140))
         self.assertEqual(v.my_pid, 1)
-        self.assertEqual(v.heads, {0: (5, 5), 1: (34, 14), 2: (20, 1)})
+        self.assertEqual(v.heads, {0: (15, 20), 1: (184, 119), 2: (100, 5)})
         self.assertEqual(v.alive, {0: True, 1: True, 2: True})
-        self.assertEqual(v.cells[(34, 14)], 1)       # a celula inicial ja e rastro
+        self.assertEqual(v.cells[(184, 119)], 1)       # a celula inicial ja e rastro
         self.assertEqual(v.tick, 0)
         self.assertIsNone(v.result)
 
@@ -133,7 +132,7 @@ class TestAguardarInicio(Base):
         self.do_host(proto.tick("m7", [rec(1)]))
         self.cli.aguardar_inicio()
         self.assertEqual(self.cli.view.tick, 0)
-        self.assertEqual(self.cli.view.heads[0], (5, 5))
+        self.assertEqual(self.cli.view.heads[0], (15, 20))
 
     def test_tick_vazio_nao_inicia(self):
         for _ in range(3):

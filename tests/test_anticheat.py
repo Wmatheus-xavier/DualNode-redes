@@ -388,7 +388,7 @@ class TestUDPPeerToHostIntegrity(unittest.TestCase):
     def _match_start(self, host_port, peer_port):
         return {
             "v": 1, "t": "MATCH_START", "match_id": "m_ac", "host_slot": 0,
-            "config": {"width": 40, "height": 20, "tick_ms": 20},
+            "config": {"width": 200, "height": 140, "tick_ms": 20},
             "players": [
                 {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": host_port},
                 {"slot": 1, "name": "Bob", "host": "127.0.0.1", "port": peer_port},
@@ -515,10 +515,10 @@ class TestUDPPeerToHostIntegrity(unittest.TestCase):
 # ===================================================================
 
 class TestLayer2RuntimeAntiCheat(unittest.TestCase):
-    CFG = {"width": 40, "height": 20, "tick_ms": 100}
+    CFG = {"width": 200, "height": 140, "tick_ms": 100}
 
     def _novo_auditor(self, pids=(0, 1, 2)):
-        estado = game_logic.novo_estado(40, 20, list(pids))
+        estado = game_logic.novo_estado(200, 140, list(pids))
         auditor = RuntimeAntiCheat(self.CFG, list(pids))
         res = auditor.verify_welcome(game_logic.welcome_state(estado, 100))
         self.assertTrue(res.ok, res)
@@ -546,7 +546,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
     # --- WELCOME adulterado ---
 
     def test_welcome_adulterado_arena_tick_spawn_jogadores(self):
-        estado = game_logic.novo_estado(40, 20, [0, 1, 2])
+        estado = game_logic.novo_estado(200, 140, [0, 1, 2])
         base = game_logic.welcome_state(estado, 100)
 
         # Arena alterada
@@ -597,47 +597,61 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         self.assertEqual(auditor.verify_record(rec_parado).code, "TELEPORTE")
 
     def test_detecta_reversao_ilegal_180_graus(self):
-        auditor, _ = self._novo_auditor((0, 1, 2))
-        # Host começa em (5,5) indo para "R"; ir para (4,5) é "L" (oposto!)
-        rec = {"n": 1, "mv": [[0, 4, 5], [1, 33, 14], [2, 20, 2]], "el": [], "end": None}
+        auditor, estado = self._novo_auditor((0, 1, 2))
+        # Host (pid 0) começa em (15,20) indo para "R"; ir para (14,20) é "L" (oposto!)
+        rec = {"n": 1, "mv": [[0, 14, 20], [1, 183, 119], [2, 101, 5]], "el": [], "end": None}
         res = auditor.verify_record(rec)
         self.assertFalse(res.ok)
         self.assertEqual(res.code, "REVERSAO_ILEGAL")
 
     def test_detecta_atravessar_parede_sem_morrer(self):
         auditor, estado = self._novo_auditor((0, 1, 2))
-        # Move pid 0 para cima até y=0 (5 ciclos: y=4,3,2,1,0)
-        for n in range(1, 6):
+        # Move pid 0 para cima até y=0 (spawn y=20, wall em y=-1)
+        # Spawn em (15, 20), wall em y=-1 -> 20 ciclos de "U" para chegar em y=0, ciclo 21 elimina
+        for n in range(1, 21):
             rec = game_logic.step(estado, {0: "U"}, set(), n)
             self.assertTrue(auditor.verify_record(rec).ok)
             estado = game_logic.aplicar_registro(estado, rec)
-        self.assertEqual(estado["heads"][0], (5, 0))
-        # Agora no ciclo 6, host tenta ir para (5, -1) sem morrer
-        legit = game_logic.step(estado, {0: "U"}, set(), 6)
+        self.assertEqual(estado["heads"][0], (15, 0))
+        # Agora no ciclo 21, host tenta ir para (15, -1) sem morrer
+        legit = game_logic.step(estado, {0: "U"}, set(), 21)
         cheat = copy.deepcopy(legit)
         cheat["el"] = [e for e in cheat["el"] if e[0] != 0]
-        cheat["mv"].append([0, 5, -1])
+        cheat["mv"].append([0, 15, -1])
         cheat["end"] = None
         res = auditor.verify_record(cheat)
         self.assertFalse(res.ok)
         self.assertEqual(res.code, "ATRAVESSOU_PAREDE")
 
     def test_detecta_atravessar_rastro_sem_morrer(self):
+        # Testa detecção de TRAIL falso: host remove eliminação TRAIL e finge que jogador sobreviveu
         auditor, estado = self._novo_auditor((0, 1, 2))
-        # Host faz um quadrado: R (6,5) -> D (6,6) -> L (5,6) -> U (5,5 = seu próprio rastro!)
-        seq = [(1, "R"), (2, "D"), (3, "L")]
+        # Cria um loop que retorna à célula inicial no ciclo 4
+        # Spawn (15, 20) facing R -> R(16,20) D(16,21) L(15,21) U(15,20) = volta ao spawn
+        seq = [(1, "R"), (2, "D"), (3, "L"), (4, "U")]
+        legit = None
         for n, d in seq:
             rec = game_logic.step(estado, {0: d}, set(), n)
             self.assertTrue(auditor.verify_record(rec).ok)
             estado = game_logic.aplicar_registro(estado, rec)
-        self.assertEqual(estado["heads"][0], (5, 6))
-        # Ciclo 4: entra em (5,5) que já está em cells, fingindo sobreviver
-        legit = game_logic.step(estado, {0: "U"}, set(), 4)
+            if n == 4:
+                legit = rec  # Captura o registro do ciclo 4 (morte por TRAIL)
+        self.assertIsNotNone(legit)
+        self.assertTrue(any(e[0] == 0 and e[1] == "TRAIL" for e in legit["el"]))
+        # Trapaça: remove eliminação e finge que jogador moveu para (15, 20)
         cheat = copy.deepcopy(legit)
         cheat["el"] = [e for e in cheat["el"] if e[0] != 0]
-        cheat["mv"].append([0, 5, 5])
+        # legit["mv"] NÃO tem jogador 0 (morreu), então adicionamos o movimento falso
+        cheat["mv"].append([0, 15, 20])
         cheat["end"] = None
-        res = auditor.verify_record(cheat)
+        # Novo auditor para verificar a trapaça (estado limpo até ciclo 3)
+        auditor2, estado2 = self._novo_auditor((0, 1, 2))
+        for n, d in enumerate(seq[:3], 1):  # Apenas ciclos 1-3
+            rec = game_logic.step(estado2, {0: d}, set(), n)
+            auditor2.verify_record(rec)
+            estado2 = game_logic.aplicar_registro(estado2, rec)
+        # Verifica a trapaça no ciclo 4
+        res = auditor2.verify_record(cheat)
         self.assertFalse(res.ok)
         self.assertEqual(res.code, "ATRAVESSOU_RASTRO")
 
@@ -666,24 +680,24 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         self.assertEqual(res.player_id, 1)
 
     def test_detecta_eliminacao_falsa_wall_trail_head(self):
-        auditor, _ = self._novo_auditor((0, 1, 2))
-        # pid 1 está em (34, 14) longe de paredes e rastros
-        rec_wall = {"n": 1, "mv": [[0, 6, 5], [2, 20, 2]], "el": [[1, "WALL"]], "end": None}
+        auditor, estado = self._novo_auditor((0, 1, 2))
+        # pid 1 está em (184, 119) longe de paredes e rastros
+        rec_wall = {"n": 1, "mv": [[0, 16, 20], [2, 101, 5]], "el": [[1, "WALL"]], "end": None}
         self.assertEqual(auditor.verify_record(rec_wall).code, "ELIMINACAO_FALSA_WALL")
 
-        rec_trail = {"n": 1, "mv": [[0, 6, 5], [2, 20, 2]], "el": [[1, "TRAIL"]], "end": None}
+        rec_trail = {"n": 1, "mv": [[0, 16, 20], [2, 101, 5]], "el": [[1, "TRAIL"]], "end": None}
         self.assertEqual(auditor.verify_record(rec_trail).code, "ELIMINACAO_FALSA_TRAIL")
 
         # HEAD sozinho ou entre motos distantes é fisicamente impossível
-        rec_head = {"n": 1, "mv": [[0, 6, 5]], "el": [[1, "HEAD"], [2, "HEAD"]], "end": {"result": "WIN", "winner": 0}}
+        rec_head = {"n": 1, "mv": [[0, 16, 20]], "el": [[1, "HEAD"], [2, "HEAD"]], "end": {"result": "WIN", "winner": 0}}
         self.assertEqual(auditor.verify_record(rec_head).code, "ELIMINACAO_FALSA_HEAD")
 
     def test_detecta_vencedor_falso_e_fim_prematuro(self):
-        auditor, _ = self._novo_auditor((0, 1, 2))
+        auditor, estado = self._novo_auditor((0, 1, 2))
         # Todos vivos, mas host declara vitória para si
         rec_premature = {
             "n": 1,
-            "mv": [[0, 6, 5], [1, 33, 14], [2, 20, 2]],
+            "mv": [[0, 16, 20], [1, 183, 119], [2, 101, 5]],
             "el": [],
             "end": {"result": "WIN", "winner": 0},
         }
@@ -692,7 +706,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         # pid 0 e pid 2 desconectam; só pid 1 sobra, mas host declara pid 0 vencedor!
         rec_wrong_winner = {
             "n": 1,
-            "mv": [[1, 33, 14]],
+            "mv": [[1, 183, 119]],
             "el": [[0, "DISC"], [2, "DISC"]],
             "end": {"result": "WIN", "winner": 0},
         }
@@ -721,7 +735,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
 
         ms = {
             "v": 1, "t": "MATCH_START", "match_id": "m_l2", "host_slot": 0,
-            "config": {"width": 40, "height": 20, "tick_ms": 50},
+            "config": {"width": 200, "height": 140, "tick_ms": 50},
             "players": [
                 {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": ph},
                 {"slot": 1, "name": "Bob", "host": "127.0.0.1", "port": pp},
@@ -732,7 +746,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         cfg["peer"]["bind_host"] = "127.0.0.1"
         cfg["timeouts"].update({"hello_retry_ms": 40, "hello_deadline_ms": 1000, "host_timeout_ms": 1000})
 
-        estado = game_logic.novo_estado(40, 20, [0, 1, 2])
+        estado = game_logic.novo_estado(200, 140, [0, 1, 2])
         rec1 = game_logic.step(estado, {}, set(), 1)
         estado2 = game_logic.aplicar_registro(estado, rec1)
         # No ciclo 2, host se teleporta de (6,5) para (25,5)!

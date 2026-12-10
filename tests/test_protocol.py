@@ -7,7 +7,7 @@ class TestUDP(unittest.TestCase):
     def test_roundtrip_validos(self):
         msgs = [
             p.hello("m1", 1),
-            p.welcome("m1", {"width": 40}, 3000),
+            p.welcome("m1", {"width": 200, "height": 140}, 3000),
             p.input_msg("m1", 1, 5, "U", 0),
             p.tick("m1", []),
             p.abort("m1", "HOST_QUIT"),
@@ -67,7 +67,7 @@ class TestTCP(unittest.TestCase):
             p.join_match("m1"),
             p.match_end(None),
             p.match_end(2),
-            p.match_start("m1", 0, {"width": 40}, []),
+            p.match_start("m1", 0, {"width": 200, "height": 140, "tick_ms": 100}, []),
             p.error("BAD_STATE", "x"),
         ]
         for msg in msgs:

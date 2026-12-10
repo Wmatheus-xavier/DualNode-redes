@@ -13,7 +13,7 @@ DEFAULTS = {
     "lobby": {
         "host": "127.0.0.1",
         "port": 5000,
-        "game": {"width": 40, "height": 20, "tick_ms": 100},
+        "game": {"width": 200, "height": 140, "tick_ms": 100},
     },
     "peer": {
         "name": None,

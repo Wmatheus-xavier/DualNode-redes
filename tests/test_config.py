@@ -24,7 +24,7 @@ class TestConfig(unittest.TestCase):
         self.addCleanup(os.remove, caminho)
         cfg, _ = load_config(["--config", caminho])
         self.assertEqual(cfg["lobby"]["port"], 7000)
-        self.assertEqual(cfg["lobby"]["game"]["width"], 40)  # mantém o padrão
+        self.assertEqual(cfg["lobby"]["game"]["width"], 200)  # novo padrão Mapa 2.0
 
     def test_linha_de_comando_vence_arquivo(self):
         caminho = _arquivo({"peer": {"udp_port": 6001}})

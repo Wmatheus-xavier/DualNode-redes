@@ -46,6 +46,10 @@ REASON_TEXT = {
 
 PANEL_WIDTH = 34  # largura da coluna lateral com placar
 
+# Viewport para mapas grandes (Mapa 2.0)
+VIEWPORT_W = 78   # largura visível da arena (células)
+VIEWPORT_H = 22   # altura visível da arena (linhas)
+
 
 # ------------------------------------------------------------ estado visual
 
@@ -75,6 +79,12 @@ class GameView:
         self.initial_dirs = {}     # pid -> direcao inicial ("U"|"D"|"L"|"R")
         self.dirs = {}             # pid -> direcao atual conhecida
         self.reasons = {}          # pid -> motivo da eliminacao
+        # Mapa 2.0 features
+        self.obstacles = set()     # (x, y) obstaculos solidos
+        self.boost_pads = set()    # (x, y) centros dos boost pads
+        self.portals = {}          # (x, y) -> (tx, ty) portais
+        self.boost_timers = {}     # pid -> ticks restantes de boost
+        self.portal_cooldowns = {} # pid -> ticks cooldown portal
 
     def _notify(self, kind, payload):
         for obs in list(self.observers):
@@ -102,6 +112,11 @@ class GameView:
             "countdown_ms": self.countdown_ms,
             "t_welcome": self.t_welcome,
             "result": self.result,
+            "obstacles": [[x, y] for (x, y) in sorted(self.obstacles)],
+            "boost_pads": [[x, y] for (x, y) in sorted(self.boost_pads)],
+            "portals": [[x, y, tx, ty] for (x, y), (tx, ty) in sorted(self.portals.items())],
+            "boost_timers": dict(self.boost_timers),
+            "portal_cooldowns": dict(self.portal_cooldowns),
         }
 
     def load_welcome(self, state):
@@ -130,6 +145,36 @@ class GameView:
             self.alive[pid] = True
             self.initial_dirs[pid] = d
             self.dirs[pid] = d
+        # Mapa 2.0 features - gerados localmente de forma determinística para 200x140
+        from common.game_logic import (
+            gerar_obstaculos_mapa2,
+            gerar_boost_pads_mapa2,
+            gerar_portais_mapa2,
+        )
+        if self.width == 200 and self.height == 140:
+            self.obstacles = gerar_obstaculos_mapa2(self.width, self.height)
+            self.boost_pads = gerar_boost_pads_mapa2(self.width, self.height)
+            self.portals = gerar_portais_mapa2(self.width, self.height)
+        else:
+            # Compatibilidade: arenas antigas recebem do WELCOME (se houver)
+            self.obstacles = set()
+            if "obstacles" in state:
+                for obs in state["obstacles"]:
+                    self.obstacles.add((obs[0], obs[1]))
+            self.boost_pads = set()
+            if "boost_pads" in state:
+                for bp in state["boost_pads"]:
+                    self.boost_pads.add((bp[0], bp[1]))
+            self.portals = {}
+            if "portals" in state:
+                for pr in state["portals"]:
+                    self.portals[(pr[0], pr[1])] = (pr[2], pr[3])
+        self.boost_timers = {}
+        if "boost_timers" in state:
+            self.boost_timers = {int(k): v for k, v in state["boost_timers"].items()}
+        self.portal_cooldowns = {}
+        if "portal_cooldowns" in state:
+            self.portal_cooldowns = {int(k): v for k, v in state["portal_cooldowns"].items()}
         self._notify("RESET", self.snapshot())
 
     def load_state(self, estado, tick=0):
@@ -151,10 +196,29 @@ class GameView:
         if tick > 0:
             self.countdown_ms = None
             self.t_welcome = None
+        # Mapa 2.0 features
+        self.obstacles = set()
+        if "obstacles" in estado:
+            for obs in estado["obstacles"]:
+                self.obstacles.add((obs[0], obs[1]))
+        self.boost_pads = set()
+        if "boost_pads" in estado:
+            for bp in estado["boost_pads"]:
+                self.boost_pads.add((bp[0], bp[1]))
+        self.portals = {}
+        if "portals" in estado:
+            for pr in estado["portals"]:
+                self.portals[(pr[0], pr[1])] = (pr[2], pr[3])
+        self.boost_timers = {}
+        if "boost_timers" in estado:
+            self.boost_timers = {int(k): v for k, v in estado["boost_timers"].items()}
+        self.portal_cooldowns = {}
+        if "portal_cooldowns" in estado:
+            self.portal_cooldowns = {int(k): v for k, v in estado["portal_cooldowns"].items()}
         self._notify("RESET", self.snapshot())
 
     def apply_record(self, rec):
-        """rec = um registro de ciclo: {"n", "mv", "el", "end"}.
+        """rec = um registro de ciclo: {"n", "mv", "el", "end", "portals_used", "boosts_activated"}.
 
         Deve ser chamado uma vez por ciclo, em ordem (a camada de rede garante).
         """
@@ -167,6 +231,9 @@ class GameView:
                 if d is not None:
                     self.dirs[pid] = d
             self.heads[pid] = (x, y)
+            # IMPORTANTE: Portais NÃO deixam rastro na entrada (corte limpo)
+            # A célula de saída JÁ está em mv e será adicionada
+            # Se houver portals_used, a entrada não está em mv -> não vira rastro
             self.cells[(x, y)] = pid
         for pid, reason in rec["el"]:
             self.alive[pid] = False
@@ -176,6 +243,19 @@ class GameView:
         self.events = self.events[-4:]
         if rec["end"]:
             self.result = rec["end"]
+        # Atualiza boost timers
+        for pid in self.boost_timers:
+            if self.boost_timers[pid] > 0:
+                self.boost_timers[pid] = max(0, self.boost_timers[pid] - 1)
+        for pid in self.portal_cooldowns:
+            if self.portal_cooldowns[pid] > 0:
+                self.portal_cooldowns[pid] = max(0, self.portal_cooldowns[pid] - 1)
+        if "boosts_activated" in rec:
+            for pid in rec["boosts_activated"]:
+                self.boost_timers[pid] = 30
+        if "portals_used" in rec:
+            for pid, _, _, _, _ in rec["portals_used"]:
+                self.portal_cooldowns[pid] = 20
         self._notify("RECORD", rec)
 
     def name(self, pid):
@@ -294,11 +374,26 @@ class TerminalUI:
             pass  # escrever no canto inferior direito da erro no curses; ignorar
 
     def draw(self, view):
-        """Desenha o estado atual (arena + placar). Chame a cada ciclo."""
+        """Desenha o estado atual (arena + placar). Chame a cada ciclo.
+        
+        Para mapas grandes (Mapa 2.0 200x140), usa viewport deslizante centrado
+        na moto do jogador local. Mostra obstáculos (#), boost pads (*), portais (O).
+        """
         self.scr.erase()
-        h, w = view.height, view.width
-        need_rows, need_cols = max(h + 3, 16), w + 2 + 2 + PANEL_WIDTH
         rows, cols = self.scr.getmaxyx()
+        
+        # Dimensões do viewport (limitado pelo terminal)
+        vw = min(VIEWPORT_W, max(20, cols - PANEL_WIDTH - 6))
+        vh = min(VIEWPORT_H, max(10, rows - 5))
+        
+        # Calcula viewport centrado na moto do jogador local
+        my_x, my_y = view.heads.get(view.my_pid, (view.width // 2, view.height // 2))
+        vx0 = max(0, min(view.width - vw, my_x - vw // 2))
+        vy0 = max(0, min(view.height - vh, my_y - vh // 2))
+        vx1 = vx0 + vw
+        vy1 = vy0 + vh
+        
+        need_rows, need_cols = vh + 3, vw + 2 + 2 + PANEL_WIDTH
         if rows < need_rows or cols < need_cols:
             aviso = (f"Terminal pequeno: precisa de {need_cols}x{need_rows},"
                      f" tem {cols}x{rows}.")
@@ -306,34 +401,67 @@ class TerminalUI:
             self.scr.refresh()
             return
 
-        # moldura da arena
-        borda = "+" + "-" * w + "+"
+        # Moldura do viewport
+        borda = "+" + "-" * vw + "+"
         self._put(0, 0, borda)
-        self._put(h + 1, 0, borda)
-        for y in range(h):
+        self._put(vh + 1, 0, borda)
+        for y in range(vh):
             self._put(y + 1, 0, "|")
-            self._put(y + 1, w + 1, "|")
+            self._put(y + 1, vw + 1, "|")
 
-        # rastros: o digito e o numero do jogador
+        # Indicador de posição do viewport no mapa global (canto superior direito da moldura)
+        if view.width > vw or view.height > vh:
+            map_indicator = f"[{vx0}:{vx1},{vy0}:{vy1}]"
+            self._put(0, max(0, vw + 1 - len(map_indicator)), map_indicator)
+
+        # Desenha obstáculos (#) - apenas os dentro do viewport
+        for (ox, oy) in view.obstacles:
+            if vx0 <= ox < vx1 and vy0 <= oy < vy1:
+                self._put(oy - vy0 + 1, ox - vx0 + 1, "#", curses.A_DIM)
+
+        # Desenha boost pads (*) - área 3x3 centrada no pad
+        for (bx, by) in view.boost_pads:
+            for dx in range(-1, 2):
+                for dy in range(-1, 2):
+                    px, py = bx + dx, by + dy
+                    if vx0 <= px < vx1 and vy0 <= py < vy1:
+                        attr = curses.A_BOLD if (dx == 0 and dy == 0) else 0
+                        self._put(py - vy0 + 1, px - vx0 + 1, "*", attr | curses.color_pair(3))
+
+        # Desenha portais (O) - entrada do portal
+        for (px, py), (tx, ty) in view.portals.items():
+            if vx0 <= px < vx1 and vy0 <= py < vy1:
+                self._put(py - vy0 + 1, px - vx0 + 1, "O", curses.A_BOLD | curses.color_pair(4))
+
+        # Rastros: dígito do jogador
         for (x, y), pid in view.cells.items():
-            self._put(y + 1, x + 1, str(pid), self._attr(pid))
+            if vx0 <= x < vx1 and vy0 <= y < vy1:
+                self._put(y - vy0 + 1, x - vx0 + 1, str(pid), self._attr(pid))
 
-        # motos: '@' viva, 'X' eliminada
+        # Motos: '@' viva, 'X' eliminada
         for pid, (x, y) in view.heads.items():
-            if view.alive.get(pid):
-                self._put(y + 1, x + 1, "@", self._attr(pid) | curses.A_BOLD)
-            else:
-                self._put(y + 1, x + 1, "X", curses.A_DIM)
+            if vx0 <= x < vx1 and vy0 <= y < vy1:
+                if view.alive.get(pid):
+                    attr = self._attr(pid) | curses.A_BOLD
+                    if view.boost_timers.get(pid, 0) > 0:
+                        attr |= curses.A_BLINK
+                    self._put(y - vy0 + 1, x - vx0 + 1, "@", attr)
+                else:
+                    self._put(y - vy0 + 1, x - vx0 + 1, "X", curses.A_DIM)
 
-        # placar
-        px = w + 4
+        # Placar (painel lateral)
+        px = vw + 4
         self._put(0, px, "DualNode", curses.A_BOLD)
         self._put(1, px, f"Ciclo: {view.tick}")
+        if view.width > vw or view.height > vh:
+            self._put(2, px, f"Mapa: {view.width}x{view.height} VP:{vw}x{vh}")
         linha = 3
         for pid in sorted(view.alive):
             voce = " (voce)" if pid == view.my_pid else ""
             estado = "vivo" if view.alive[pid] else "eliminado"
-            texto_jog = f"{pid} {view.name(pid)}{voce}: {estado}"
+            boost_info = f" BOOST:{view.boost_timers.get(pid,0)}" if view.boost_timers.get(pid, 0) > 0 else ""
+            portal_cd = f" PCD:{view.portal_cooldowns.get(pid,0)}" if view.portal_cooldowns.get(pid, 0) > 0 else ""
+            texto_jog = f"{pid} {view.name(pid)}{voce}: {estado}{boost_info}{portal_cd}"
             self._put(linha, px, texto_jog[:PANEL_WIDTH], self._attr(pid))
             linha += 1
         linha += 1
@@ -344,9 +472,24 @@ class TerminalUI:
             self._put(linha, px, ev[:PANEL_WIDTH])
             linha += 1
 
-        # ultima linha: resultado ou mensagem
+        # Legenda do mapa (se houver espaço)
+        if view.obstacles or view.boost_pads or view.portals:
+            linha += 1
+            self._put(linha, px, "Legenda:"[:PANEL_WIDTH])
+            linha += 1
+            if view.obstacles:
+                self._put(linha, px, "# Obstaculo"[:PANEL_WIDTH], curses.A_DIM)
+                linha += 1
+            if view.boost_pads:
+                self._put(linha, px, "* Boost Pad"[:PANEL_WIDTH], curses.color_pair(3) | curses.A_BOLD)
+                linha += 1
+            if view.portals:
+                self._put(linha, px, "O Portal"[:PANEL_WIDTH], curses.color_pair(4) | curses.A_BOLD)
+                linha += 1
+
+        # Última linha: resultado ou mensagem
         rodape = view.result_text() or view.status
-        self._put(h + 2, 0, rodape[:max(cols - 1, 0)])
+        self._put(vh + 2, 0, rodape[:max(cols - 1, 0)])
         self.scr.refresh()
 
 

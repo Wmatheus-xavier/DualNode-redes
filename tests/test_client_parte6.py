@@ -39,10 +39,9 @@ try:
 except ImportError:
     TEM_HOST = False
 
-STATE = {"width": 40, "height": 20, "tick_ms": 100, "players": [
-    {"pid": 0, "x": 5, "y": 5, "dir": "R"},
-    {"pid": 1, "x": 34, "y": 14, "dir": "L"},
-    {"pid": 2, "x": 20, "y": 1, "dir": "D"},
+STATE = {"width": 200, "height": 140, "tick_ms": 100, "players": [{"pid": 0, "x": 15, "y": 20, "dir": "R"},
+    {"pid": 1, "x": 184, "y": 119, "dir": "L"},
+    {"pid": 2, "x": 100, "y": 5, "dir": "D"},
 ]}
 WELCOME = proto.welcome("m7", STATE, 3000)
 CFG = {"peer": {"bind_host": "127.0.0.1"},
@@ -50,7 +49,8 @@ CFG = {"peer": {"bind_host": "127.0.0.1"},
 
 
 def rec(n, mv=None, el=None, end=None):
-    return {"n": n, "mv": mv if mv is not None else [[0, 5 + n, 5]],
+    # Spawns do Mapa 2.0 (200x140): P0=(15,20,R), P1=(184,119,L), P2=(100,5,D), P3=(100,134,U)
+    return {"n": n, "mv": mv if mv is not None else [[0, 15 + n, 20]],
             "el": el or [], "end": end}
 
 
@@ -85,7 +85,7 @@ class Base(unittest.TestCase):
         self.host.settimeout(0.3)
         host_port = self.host.getsockname()[1]
         ms = {"v": 1, "t": "MATCH_START", "match_id": "m7", "host_slot": 0,
-              "config": {"width": 40, "height": 20, "tick_ms": 100},
+              "config": {"width": 200, "height": 140, "tick_ms": 100},
               "players": [
                   {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": host_port},
                   {"slot": 1, "name": "Bob", "host": "127.0.0.1", "port": porta_livre()},
@@ -126,13 +126,13 @@ class Base(unittest.TestCase):
 
 class TestAplicarTick(Base):
     def test_aplica_o_primeiro_registro(self):
-        n = self.cli.aplicar_tick(self.tick(rec(1, mv=[[0, 6, 5], [1, 33, 14]])))
+        n = self.cli.aplicar_tick(self.tick(rec(1, mv=[[0, 16, 20], [1, 183, 119]])))
         self.assertEqual(n, 1)
         self.assertEqual(self.cli.ack, 1)
         self.assertEqual(self.cli.view.tick, 1)
-        self.assertEqual(self.cli.view.heads[0], (6, 5))
-        self.assertEqual(self.cli.view.heads[1], (33, 14))
-        self.assertEqual(self.cli.view.cells[(6, 5)], 0)
+        self.assertEqual(self.cli.view.heads[0], (16, 20))
+        self.assertEqual(self.cli.view.heads[1], (183, 119))
+        self.assertEqual(self.cli.view.cells[(16, 20)], 0)
 
     def test_aplica_varios_em_ordem(self):
         n = self.cli.aplicar_tick(self.tick(rec(1), rec(2), rec(3)))
@@ -151,12 +151,12 @@ class TestAplicarTick(Base):
         self.cli.aplicar_tick(self.tick(rec(1), rec(2)))
         n = self.cli.aplicar_tick(self.tick(rec(1), rec(2), rec(3), rec(4)))
         self.assertEqual((n, self.cli.ack), (2, 4))
-        self.assertEqual(self.cli.view.heads[0], (9, 5))
+        self.assertEqual(self.cli.view.heads[0], (19, 20))
 
     def test_buraco_nao_aplica_nada(self):
         n = self.cli.aplicar_tick(self.tick(rec(3), rec(4)))
         self.assertEqual((n, self.cli.ack, self.cli.view.tick), (0, 0, 0))
-        self.assertEqual(self.cli.view.heads[0], (5, 5))
+        self.assertEqual(self.cli.view.heads[0], (15, 20))
         self.assertEqual(self.cli.descartados.get("tick_com_buraco"), 1)
 
     def test_buraco_depois_de_aplicar_mantem_o_ack(self):
@@ -172,11 +172,11 @@ class TestAplicarTick(Base):
         self.assertEqual(self.cli.descartados, {})
 
     def test_eliminacao_marca_a_moto_como_morta_e_o_rastro_fica(self):
-        self.cli.aplicar_tick(self.tick(rec(1, mv=[[0, 6, 5]], el=[[1, "WALL"]])))
+        self.cli.aplicar_tick(self.tick(rec(1, mv=[[0, 16, 20]], el=[[1, "WALL"]])))
         v = self.cli.view
         self.assertFalse(v.alive[1])
         self.assertTrue(v.alive[0])
-        self.assertEqual(v.cells[(34, 14)], 1)                # rastro continua
+        self.assertEqual(v.cells[(184, 119)], 1)                # rastro continua (spawn P1)
         self.assertEqual(len(v.events), 1)
 
     def test_fim_define_o_resultado_e_para_de_aplicar(self):
@@ -196,9 +196,12 @@ class TestAplicarTick(Base):
 # ---------------------------------------------------------------------------
 
 def jogar_de_verdade(semente, pids=(0, 1, 2)):
-    """Roda uma partida inteira com a logica oficial. Devolve (estado_final, historico)."""
+    """Roda uma partida inteira com a logica oficial. Devolve (estado_final, historico).
+    
+    Usa arena 200x140 (Mapa 2.0) para ser consistente com o WELCOME do cliente.
+    """
     rnd = random.Random(semente)
-    estado = novo_estado(40, 20, list(pids))
+    estado = novo_estado(200, 140, list(pids))
     historico = []
     for n in range(1, 400):
         desejadas = {p: rnd.choice("UDLR") for p in pids if rnd.random() < 0.3}
@@ -310,7 +313,7 @@ class TestRodarPartida(Base):
         r = self.cli.rodar_partida()
         self.assertTrue(r["ok"])
         self.assertEqual(self.cli.ack, 3)
-        self.assertEqual(self.cli.view.heads[0], (8, 5))
+        self.assertEqual(self.cli.view.heads[0], (18, 20))
 
     def test_abort(self):
         self.do_host(proto.abort("m7", "host saiu"))
@@ -401,7 +404,7 @@ class TestPontaAPontaComHostReal(unittest.TestCase):
     def test_partida_completa(self):
         porta_host, porta_peer = porta_livre(), porta_livre()
         ms = {"v": 1, "t": "MATCH_START", "match_id": "m7", "host_slot": 0,
-              "config": {"width": 40, "height": 20, "tick_ms": 20},
+              "config": {"width": 200, "height": 140, "tick_ms": 20},
               "players": [
                   {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": porta_host},
                   {"slot": 1, "name": "Bob", "host": "127.0.0.1", "port": porta_peer}]}

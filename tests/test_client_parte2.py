@@ -16,10 +16,10 @@ from peer.client import (Client, validar_recs, validar_registro, validar_state)
 
 CFG = {"peer": {"bind_host": "127.0.0.1"}}
 
-STATE = {"width": 40, "height": 20, "tick_ms": 100, "players": [
-    {"pid": 0, "x": 5, "y": 5, "dir": "R"},
-    {"pid": 1, "x": 34, "y": 14, "dir": "L"},
-    {"pid": 2, "x": 20, "y": 1, "dir": "D"},
+STATE = {"width": 200, "height": 140, "tick_ms": 100, "players": [
+    {"pid": 0, "x": 15, "y": 20, "dir": "R"},
+    {"pid": 1, "x": 184, "y": 119, "dir": "L"},
+    {"pid": 2, "x": 100, "y": 5, "dir": "D"},
 ]}
 
 
@@ -45,7 +45,7 @@ class Base(unittest.TestCase):
         self.host.settimeout(1)
         self.host_port = self.host.getsockname()[1]
         ms = {"v": 1, "t": "MATCH_START", "match_id": "m7", "host_slot": 0,
-              "config": {"width": 40, "height": 20, "tick_ms": 100},
+              "config": {"width": 200, "height": 140, "tick_ms": 100},
               "players": [
                   {"slot": 0, "name": "Alice", "host": "127.0.0.1", "port": self.host_port},
                   {"slot": 1, "name": "Bob", "host": "127.0.0.1", "port": porta_livre()},
@@ -221,7 +221,7 @@ class TestValidadores(unittest.TestCase):
 
     def test_state_fora_da_arena(self):
         ruim = copy.deepcopy(STATE)
-        ruim["players"][1]["x"] = 40
+        ruim["players"][1]["x"] = 250  # fora da arena 200x140
         self.assertFalse(validar_state(ruim, 1))
 
     def test_state_pid_repetido(self):
@@ -230,8 +230,8 @@ class TestValidadores(unittest.TestCase):
         self.assertFalse(validar_state(ruim, 0))
 
     def test_state_tipos_errados(self):
-        for ruim in (None, [], {"width": 40}, {"width": True, "height": 20, "players": [1]},
-                     {"width": 40, "height": 20, "players": []}):
+        for ruim in (None, [], {"width": 200}, {"width": True, "height": 140, "players": [1]},
+                     {"width": 200, "height": 140, "players": []}):
             self.assertFalse(validar_state(ruim, 1))
 
     def test_registro_valido_variantes(self):

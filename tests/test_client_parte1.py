@@ -11,7 +11,7 @@ from peer.client import Client, ErroPreparacao, abrir_socket, ler_match_start
 
 MATCH_START = {
     "v": 1, "t": "MATCH_START", "match_id": "m7", "host_slot": 0,
-    "config": {"width": 40, "height": 20, "tick_ms": 100},
+    "config": {"width": 200, "height": 140, "tick_ms": 100},
     "players": [
         {"slot": 0, "name": "Alice", "host": "192.168.0.21", "port": 6001},
         {"slot": 1, "name": "Bob", "host": "192.168.0.22", "port": 6002},

@@ -222,11 +222,11 @@ def run_renderer(conn, options: dict | None = None) -> None:
     try:
         base.disableMouse()
         base.setBackgroundColor(*BG_COLOR, 1.0)
-        _ajustar_plano_distante(base, 40, 20)
+        _ajustar_plano_distante(base, 200, 140)
 
         timeline = Timeline()
         motion = MotionModel()
-        scene = ArenaScene(base, 40, 20, quality=quality)
+        scene = ArenaScene(base, 200, 140, quality=quality)
         bikes = BikeManager(base, scene, quality=quality)
         trails = TrailManager(base, scene, quality=quality)
         camera = CameraRig(base, scene)
