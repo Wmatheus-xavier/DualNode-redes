@@ -26,7 +26,7 @@ from peer.gfx.bridge import (
 )
 from peer.gfx.camera import CameraRig
 from peer.gfx.fx import FxManager
-from peer.gfx.hud import Hud
+from peer.gfx.hud import Hud, Minimap
 from peer.gfx.inputmap import InputFilter
 from peer.gfx.motion import MotionModel
 from peer.gfx.palette import BG_COLOR, WALL_COLOR, player_color
@@ -232,6 +232,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
         camera = CameraRig(base, scene)
         fx = FxManager(base, scene, quality=quality, on_shake=camera.shake)
         hud = Hud(base, quality=quality)
+        minimap = Minimap(base, scene, size=200, quality=quality)
         input_filter = InputFilter()
 
         running = True
@@ -387,6 +388,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 elif tipo == MSG_META:
                     if "my_pid" in msg and msg.get("my_pid") is not None:
                         last_my_pid = msg.get("my_pid")
+                        minimap.set_local_pid(last_my_pid)
                     if msg.get("names"):
                         last_names = {int(k): str(v) for k, v in msg["names"].items()}
                     timeline.set_meta(
@@ -473,6 +475,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
             camera.update(dt, frame, poses)
             hud.set_camera_mode(camera.mode)
             hud.update(frame, dt)
+            minimap.update(frame, dt)
 
             base.taskMgr.step()
             frame_count += 1
@@ -501,7 +504,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
         logger.exception("Erro fatal no loop do renderizador 3D")
         closed_sent = enviar_seguro(make_closed("renderer_error"))
     finally:
-        for obj in (hud, fx, trails, bikes, camera, scene):
+        for obj in (minimap, hud, fx, trails, bikes, camera, scene):
             if obj is not None:
                 try:
                     obj.destroy()

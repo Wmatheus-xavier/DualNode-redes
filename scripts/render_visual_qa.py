@@ -31,7 +31,7 @@ if _REPO_ROOT not in sys.path:
 from peer.gfx.bikes import BikeManager
 from peer.gfx.camera import CameraRig
 from peer.gfx.fx import FxManager
-from peer.gfx.hud import Hud
+from peer.gfx.hud import Hud, Minimap
 from peer.gfx.palette import BG_COLOR, QUALITY_LEVELS, player_color
 from peer.gfx.scene import ArenaScene
 from peer.gfx.state import (
@@ -89,6 +89,7 @@ def _step_frames(
     trails: TrailManager,
     fx: FxManager,
     hud: Hud | None,
+    minimap: Minimap | None,
     poses: dict[int, Pose],
     frame: FrameState,
     count: int = 6,
@@ -118,6 +119,8 @@ def _step_frames(
         fx.update(dt)
         if hud is not None:
             hud.update(frame, dt)
+        if minimap is not None:
+            minimap.update(frame, dt)
         base.taskMgr.step()
     base.graphicsEngine.renderFrame()
     elapsed_ms = ((time.monotonic() - t0) * 1000.0) / max(1, count)
@@ -314,6 +317,8 @@ def run_qa(
         trails = TrailManager(base, scene, quality=quality, trail_fade_percent=0.15)
         fx = FxManager(base, scene, quality=quality)
         hud = Hud(base, quality=quality)
+        minimap = Minimap(base, scene, size=200, quality=quality)
+        minimap.set_local_pid(0)
 
         # ---- VISTA A: Gameplay Chase-Cam Baixa (espelho de target_look.jpg) ----
         frame_a, poses_a = _build_showcase_state(scene, bikes, trails, fx)
@@ -331,7 +336,7 @@ def run_qa(
             base.camera.lookAt(wx0 + 5.6, wy0 + 0.35, 0.56)
             base.camera.setR(-3.5)
         frame_ms = _step_frames(
-            base, scene, bikes, trails, fx, hud, poses_a, frame_a, count=10, camera_mode="CHASE"
+            base, scene, bikes, trails, fx, hud, minimap, poses_a, frame_a, count=10, camera_mode="CHASE"
         )
         _capture_png(base, path_a)
 
@@ -342,7 +347,7 @@ def run_qa(
         base.camera.setPos(wx0 - 1.15, wy0 - 1.48, 0.66)
         base.camera.lookAt(wx0 + 0.55, wy0 + 0.45, 0.32)
         base.camera.setR(0.0)
-        _step_frames(base, scene, bikes, trails, fx, None, poses_a, frame_a, count=6, camera_mode="CHASE")
+        _step_frames(base, scene, bikes, trails, fx, None, minimap, poses_a, frame_a, count=6, camera_mode="CHASE")
         _capture_png(base, path_b)
 
         # ---- VISTA C: Curva Dinamica dirigida pelo CameraRig real ----
@@ -365,7 +370,7 @@ def run_qa(
         rig_c.update(0.05, frame_a, {0: Pose(x=17.0, y=9.5, heading_deg=285.0, roll_deg=-10.0, speed=14.0, alive=True)})
         for _ in range(8):
             rig_c.update(0.025, frame_a, poses_c)
-        _step_frames(base, scene, bikes, trails, fx, None, poses_c, frame_a, count=10, camera_mode="CHASE")
+        _step_frames(base, scene, bikes, trails, fx, None, minimap, poses_c, frame_a, count=10, camera_mode="CHASE")
         rig_c.destroy()
         _capture_png(base, path_c)
 
@@ -373,7 +378,7 @@ def run_qa(
         base.camera.setPos(-16.5, -14.5, 3.6)
         base.camera.lookAt(8.0, 2.0, 3.2)
         base.camera.setR(0.0)
-        _step_frames(base, scene, bikes, trails, fx, None, poses_a, frame_a, count=8, camera_mode="OVERVIEW")
+        _step_frames(base, scene, bikes, trails, fx, None, minimap, poses_a, frame_a, count=8, camera_mode="OVERVIEW")
         _capture_png(base, path_d)
 
         _compose_2x2_sheet([path_a, path_b, path_c, path_d], path_sheet)
@@ -399,6 +404,8 @@ def run_qa(
             json.dump(metrics, fh, indent=2)
         return metrics
     finally:
+        if minimap is not None:
+            minimap.destroy()
         if hud is not None:
             hud.destroy()
         if fx is not None:

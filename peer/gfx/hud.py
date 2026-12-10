@@ -851,6 +851,276 @@ class Hud:
         self._end_group.clear()
 
 
+class Minimap:
+    """Minimapa tático top-down em tempo real via textura dinâmica (PNMImage/Texture).
+    
+    Renderiza em uma textura unica atualizada por frame:
+    - Planta estatica do mapa (silhueta, paredes, pilares) - cacheada
+    - Rastros dos jogadores (cores neon) - atualizado por frame
+    - Posicoes/direcoes das motos - atualizado por frame
+    - Seta/chevron indicando direcao do jogador local
+    """
+
+    def __init__(self, base, scene, size: int = 200, quality: str = "medium") -> None:
+        self.base = base
+        self.scene = scene
+        self.size = max(128, min(512, int(size)))
+        self.quality = quality
+        self._root = None
+        self._card_np = None
+        self._texture = None
+        self._pnm_image = None
+        self._static_cache = None  # cache da planta estatica (paredes/pilares)
+        self._static_dirty = True
+        self._world_to_uv = None  # funcao de conversao mundo -> UV [0,1]
+        self._uv_to_tex = None    # escala para coordenadas de textura
+        self._local_pid = None
+        
+        if base is not None and getattr(base, "aspect2d", None) is not None:
+            self._build_nodes()
+
+    def _build_nodes(self) -> None:
+        from panda3d.core import (
+            CardMaker, PNMImage, Texture, TransparencyAttrib, NodePath
+        )
+        
+        self._root = self.base.aspect2d.attachNewNode("hud_minimap_root")
+        # Posicao no canto superior direito (area segura do HUD)
+        # Sera ajustado em update() via compute_hud_layout
+        self._root.setBin("fixed", 30)
+        
+        # Cria PNMImage para textura dinamica
+        self._pnm_image = PNMImage(self.size, self.size, 4)
+        # fill so aceita grayscale ou RGB; para RGBA preenchemos canal a canal
+        for y in range(self.size):
+            for x in range(self.size):
+                self._pnm_image.setXelA(x, y, 0.006, 0.014, 0.028, 0.92)
+        
+        self._texture = Texture("hud_minimap_tex")
+        self._texture.load(self._pnm_image)
+        self._texture.setMinfilter(Texture.FT_linear)
+        self._texture.setMagfilter(Texture.FT_linear)
+        self._texture.setWrapU(Texture.WM_clamp)
+        self._texture.setWrapV(Texture.WM_clamp)
+        
+        # Card para exibir a textura
+        cm = CardMaker("hud_minimap_card")
+        cm.setFrame(-1, 1, -1, 1)
+        card_np = self._root.attachNewNode(cm.generate())
+        card_np.setTexture(self._texture)
+        card_np.setTransparency(TransparencyAttrib.M_alpha)
+        card_np.setBin("fixed", 31)
+        self._card_np = card_np
+        
+        # Borda do minimapa
+        from panda3d.core import LineSegs
+        border = LineSegs("hud_minimap_border")
+        border.setThickness(2.0)
+        border.setColor(0.04, 0.82, 1.0, 0.6)
+        hw = 1.0
+        border.moveTo(-hw, 0, -hw)
+        border.drawTo(hw, 0, -hw)
+        border.drawTo(hw, 0, hw)
+        border.drawTo(-hw, 0, hw)
+        border.drawTo(-hw, 0, -hw)
+        border_np = self._root.attachNewNode(border.create())
+        border_np.setBin("fixed", 32)
+        border_np.setTransparency(TransparencyAttrib.M_alpha)
+
+    def set_local_pid(self, pid: int | None) -> None:
+        """Define o PID do jogador local para destacar sua seta."""
+        self._local_pid = pid
+
+    def _compute_world_to_uv(self) -> None:
+        """Calcula conversao de coordenadas mundo -> UV [0,1] na textura."""
+        if self.scene is None:
+            return
+        # Arena bounds em mundo
+        half_w = self.scene.width * self.scene._cell_size * 0.5 if hasattr(self.scene, '_cell_size') else 35.0
+        half_h = self.scene.height * self.scene._cell_size * 0.5 if hasattr(self.scene, '_cell_size') else 25.0
+        # Usa bounds da cena se disponivel
+        if hasattr(self.scene, 'bounds'):
+            try:
+                b = self.scene.bounds()
+                min_x, max_x, min_y, max_y = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+            except Exception:
+                min_x, max_x, min_y, max_y = -half_w, half_w, -half_h, half_h
+        else:
+            min_x, max_x, min_y, max_y = -half_w, half_w, -half_h, half_h
+        
+        world_w = max_x - min_x
+        world_h = max_y - min_y
+        # Adiciona margem de 10%
+        margin = 0.1
+        world_w *= (1 + 2 * margin)
+        world_h *= (1 + 2 * margin)
+        center_x = (min_x + max_x) * 0.5
+        center_y = (min_y + max_y) * 0.5
+        min_x = center_x - world_w * 0.5
+        max_x = center_x + world_w * 0.5
+        min_y = center_y - world_h * 0.5
+        max_y = center_y + world_h * 0.5
+        
+        def world_to_uv(wx: float, wy: float) -> tuple[float, float]:
+            u = (wx - min_x) / (max_x - min_x)
+            v = 1.0 - (wy - min_y) / (max_y - min_y)  # Inverte Y para top-down
+            return (max(0.0, min(1.0, u)), max(0.0, min(1.0, v)))
+        
+        self._world_to_uv = world_to_uv
+        self._tex_min_x, self._tex_max_x = min_x, max_x
+        self._tex_min_y, self._tex_max_y = min_y, max_y
+
+    def _draw_static_map(self) -> None:
+        """Desenha a planta estatica do mapa (paredes, pilares) no cache."""
+        from panda3d.core import PNMImage
+        if self._static_cache is not None and not self._static_dirty:
+            return
+        if self._world_to_uv is None:
+            self._compute_world_to_uv()
+        
+        # Cria nova imagem para o cache estatico
+        self._static_cache = PNMImage(self.size, self.size, 4)
+        for y in range(self.size):
+            for x in range(self.size):
+                self._static_cache.setXelA(x, y, 0, 0, 0, 0)
+        
+        if self.scene is None:
+            return
+            
+        # Cores
+        wall_col = (0.10, 0.20, 0.30, 0.9)
+        pillar_col = (0.04, 0.55, 0.72, 0.95)
+        grid_col = (0.04, 0.25, 0.40, 0.25)
+        
+        # Desenha grade de fundo suave
+        step = max(1, self.size // 20)
+        for i in range(0, self.size, step):
+            for j in range(0, self.size, step):
+                if (i + j) % (step * 2) == 0:
+                    self._static_cache.setXelA(i, j, *grid_col)
+        
+        # Desenha obstaculos (paredes e pilares)
+        for (gx, gy) in self.scene.obstacles:
+            wx, wy = self.scene.grid_to_world(gx, gy)
+            u, v = self._world_to_uv(wx, wy)
+            px = int(u * (self.size - 1))
+            py = int(v * (self.size - 1))
+            # Verifica se e borda (parede externa) ou pilar interno
+            is_boundary = (gx <= 2 or gx >= self.scene.width - 3 or 
+                          gy <= 2 or gy >= self.scene.height - 3)
+            col = wall_col if is_boundary else pillar_col
+            # Desenha quadrado 2x2 para cada celula
+            for dx in range(2):
+                for dy in range(2):
+                    x = max(0, min(self.size - 1, px + dx))
+                    y = max(0, min(self.size - 1, py + dy))
+                    self._static_cache.setXelA(x, y, *col)
+        
+        self._static_dirty = False
+
+    def update(self, frame: FrameState, dt: float) -> None:
+        """Atualiza o minimapa com rastros e posicoes atuais."""
+        from panda3d.core import PNMImage
+        if self._root is None or self._card_np is None:
+            return
+        
+        if self._world_to_uv is None:
+            self._compute_world_to_uv()
+        
+        # Desenha planta estatica se necessario
+        self._draw_static_map()
+        
+        # Copia cache estatico para imagem de trabalho
+        work_img = PNMImage(self._static_cache)
+        
+        # Cores dos rastros por jogador
+        trail_colors = {}
+        for pid in frame.bikes:
+            r, g, b = player_color(pid)
+            trail_colors[pid] = (r, g, b, 0.85)
+        
+        # Desenha rastros (trails) - usa frame.cells que contem todas as celulas de rastro
+        for (gx, gy), pid in frame.cells.items():
+            if pid in trail_colors:
+                wx, wy = self.scene.grid_to_world(gx, gy)
+                u, v = self._world_to_uv(wx, wy)
+                px = int(u * (self.size - 1))
+                py = int(v * (self.size - 1))
+                r, g, b, a = trail_colors[pid]
+                # Desenha ponto do rastro (1-2 pixels)
+                for dx in range(2):
+                    for dy in range(2):
+                        x = max(0, min(self.size - 1, px + dx))
+                        y = max(0, min(self.size - 1, py + dy))
+                        # Blend com cor existente
+                        cr, cg, cb, ca = work_img.getXelA(x, y)
+                        na = min(1.0, ca + a * 0.6)
+                        nr = (cr * ca + r * a * 0.6) / max(0.001, na)
+                        ng = (cg * ca + g * a * 0.6) / max(0.001, na)
+                        nb = (cb * ca + b * a * 0.6) / max(0.001, na)
+                        work_img.setXelA(x, y, nr, ng, nb, na)
+        
+        # Desenha motos oponentes
+        for pid, bike in frame.bikes.items():
+            if not bike.alive:
+                continue
+            wx, wy = self.scene.grid_to_world(bike.cell[0], bike.cell[1])
+            u, v = self._world_to_uv(wx, wy)
+            px = int(u * (self.size - 1))
+            py = int(v * (self.size - 1))
+            r, g, b = player_color(pid)
+            # Desenha quadrado 3x3 para moto
+            for dx in range(-1, 2):
+                for dy in range(-1, 2):
+                    x = max(0, min(self.size - 1, px + dx))
+                    y = max(0, min(self.size - 1, py + dy))
+                    work_img.setXelA(x, y, r, g, b, 0.95)
+        
+        # Desenha seta/chevron do jogador local (maior e brilhante)
+        if self._local_pid is not None and self._local_pid in frame.bikes:
+            bike = frame.bikes[self._local_pid]
+            if bike.alive:
+                wx, wy = self.scene.grid_to_world(bike.cell[0], bike.cell[1])
+                u, v = self._world_to_uv(wx, wy)
+                px = int(u * (self.size - 1))
+                py = int(v * (self.size - 1))
+                r, g, b = player_color(self._local_pid)
+                # Desenha seta direcional (chevron)
+                dir_vec = {
+                    "U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)
+                }.get(bike.dir, (0, 0))
+                # Corpo da moto (4x4)
+                for dx in range(-2, 3):
+                    for dy in range(-2, 3):
+                        x = max(0, min(self.size - 1, px + dx))
+                        y = max(0, min(self.size - 1, py + dy))
+                        work_img.setXelA(x, y, min(1.0, r + 0.3), min(1.0, g + 0.3), min(1.0, b + 0.3), 1.0)
+                # Ponta da seta (indicador de direcao)
+                tx, ty = px + dir_vec[0] * 3, py + dir_vec[1] * 3
+                tx = max(0, min(self.size - 1, tx))
+                ty = max(0, min(self.size - 1, ty))
+                work_img.setXelA(tx, ty, 1.0, 1.0, 1.0, 1.0)
+        
+        # Atualiza textura na GPU
+        self._pnm_image.copyFrom(work_img)
+        self._texture.load(self._pnm_image)
+
+    def set_scale_and_pos(self, scale: float, x: float, y: float) -> None:
+        """Ajusta escala e posicao do minimapa no HUD."""
+        if self._root is not None:
+            self._root.setScale(scale)
+            self._root.setPos(x, 0, y)
+
+    def destroy(self) -> None:
+        if self._root is not None:
+            self._root.removeNode()
+            self._root = None
+        self._card_np = None
+        self._texture = None
+        self._pnm_image = None
+        self._static_cache = None
+
+
 __all__ = [
     "HUD_BOTTOM_BAND_MAX_Z",
     "HUD_TOP_BAND_MIN_Z",
@@ -858,6 +1128,7 @@ __all__ = [
     "FeedItem",
     "FpsTracker",
     "Hud",
+    "Minimap",
     "compute_hud_layout",
     "controls_hint_text",
     "format_countdown_text",
