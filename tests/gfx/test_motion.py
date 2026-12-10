@@ -11,7 +11,6 @@ from peer.gfx.state import (
     EVENT_ELIMINATED,
     EVENT_MOVE,
     PHASE_COUNTDOWN,
-    PHASE_ENDED,
     PHASE_PLAYING,
     PHASE_WAITING,
     BikeState,

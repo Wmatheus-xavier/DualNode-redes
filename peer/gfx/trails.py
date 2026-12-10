@@ -13,7 +13,6 @@ import time
 
 from peer.gfx.palette import (
     CELL_SIZE,
-    DELTA_TO_DIR,
     DIR_DELTA,
     OPPOSITE_DIR,
     TAIL_OFFSET,
@@ -292,6 +291,15 @@ class RibbonBuilder:
         self.start_polyline()
         for wx, wy in pts:
             self.push_point(wx, wy)
+
+    def last_polyline_endpoints(
+        self,
+    ) -> tuple[tuple[float, float], tuple[float, float]] | None:
+        """Retorna `(inicio, fim)` da última polilinha, ou None se tiver < 2 pontos."""
+        start = self._polylines[-1]
+        if len(self._points) - start < 2:
+            return None
+        return (self._points[start], self._points[-1])
 
     def reverse_current_polyline(self) -> None:
         """Inverte a ordem da última polilinha (usado ao descobrir a cabeça após rebuild)."""
@@ -847,18 +855,20 @@ class TrailManager:
                 track.eliminated = True
                 track.elim_elapsed = 0.0
 
-            # Se reconstruiu sem heads na migração, orienta a cadeia na direção da cabeça real
-            if track.rebuilt_unoriented and track.builder.point_count >= 2:
-                track.rebuilt_unoriented = False
-                tail_gx, tail_gy = emission_point_grid(pose, TAIL_OFFSET)
-                twx, twy = self._grid_to_world(tail_gx, tail_gy)
-                pts = track.builder.points
-                d_start = math.hypot(pts[0][0] - twx, pts[0][1] - twy)
-                d_end = math.hypot(pts[-1][0] - twx, pts[-1][1] - twy)
-                if d_start < d_end:
-                    track.builder.reverse_current_polyline()
-                track.builder.snap_tip_to_tail(twx, twy)
-                track.sync_gpu()
+            # Se reconstruiu sem heads na migração, orienta a última cadeia na direção da cabeça real
+            if track.rebuilt_unoriented:
+                endpoints = track.builder.last_polyline_endpoints()
+                if endpoints is not None:
+                    track.rebuilt_unoriented = False
+                    tail_gx, tail_gy = emission_point_grid(pose, TAIL_OFFSET)
+                    twx, twy = self._grid_to_world(tail_gx, tail_gy)
+                    p_start, p_end = endpoints
+                    d_start = math.hypot(p_start[0] - twx, p_start[1] - twy)
+                    d_end = math.hypot(p_end[0] - twx, p_end[1] - twy)
+                    if d_start < d_end:
+                        track.builder.reverse_current_polyline()
+                    track.builder.snap_tip_to_tail(twx, twy)
+                    track.sync_gpu()
 
             if pose.alive:
                 tail_gx, tail_gy = emission_point_grid(pose, TAIL_OFFSET)

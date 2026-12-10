@@ -1051,10 +1051,12 @@ class FxManager:
             cw.setData4(r, g, b, a)
 
     def _sync_particles_gpu(self) -> None:
-        from panda3d.core import GeomVertexWriter
-
         if self._p_vdata is None:
             return
+        if not any(slot.active or slot.gpu_dirty for slot in self.sim.particles):
+            return
+        from panda3d.core import GeomVertexWriter
+
         vw = GeomVertexWriter(self._p_vdata, "vertex")
         cw = GeomVertexWriter(self._p_vdata, "color")
         for idx, slot in enumerate(self.sim.particles):

@@ -166,6 +166,21 @@ class TestMapUiActionEInputFilter(unittest.TestCase):
         # Após janela expirar, volta a aceitar
         self.assertEqual(f.process_event("a", my_dir="D", now=2.35), ("L", None))
 
+    def test_eventos_com_prefixo_modificador_nao_quebram_nem_travam_tecla(self):
+        self.assertEqual(map_key("shift-w"), "U")
+        self.assertEqual(map_key("control-shift-q"), "QUIT")
+        self.assertEqual(map_ui_action("control-c"), "TOGGLE_CAMERA")
+        self.assertIsNone(map_key("shift-mouse1"))
+        self.assertIsNone(map_key("shift-w-up"))
+
+        f = InputFilter(same_key_cooldown_s=0.04, window_s=0.25, max_events=8)
+        self.assertEqual(f.process_event("shift-w", now=3.00), ("U", None))
+        self.assertTrue(f.is_held("w"))
+        # Soltar com modificador ativo libera a tecla base 'w'
+        f.on_button_up("shift-w-up")
+        self.assertFalse(f.is_held("w"))
+        self.assertEqual(f.process_event("w", now=3.10), ("U", None))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -129,6 +129,31 @@ def _salvar_screenshot(base, caminho: str, logger: logging.Logger, frame_count: 
     logger.info("Captura offscreen salva em %s (frame=%d)", caminho, frame_count)
 
 
+def _parse_int_opt(
+    valor,
+    default: int | None,
+    nome: str,
+    logger: logging.Logger,
+    *,
+    min_val: int = 0,
+) -> int | None:
+    """Converte opção/variável de ambiente inteira com fallback seguro em caso de erro."""
+    if valor is None or valor == "":
+        return default
+    if isinstance(valor, bool):
+        logger.warning("Valor booleano invalido para %s (%r); usando %r", nome, valor, default)
+        return default
+    try:
+        parsed = int(valor)
+    except (TypeError, ValueError):
+        logger.warning("Valor inteiro invalido para %s (%r); usando %r", nome, valor, default)
+        return default
+    if parsed < min_val:
+        logger.warning("Valor negativo/abaixo do minimo para %s (%r); usando %r", nome, valor, default)
+        return default
+    return parsed
+
+
 def run_renderer(conn, options: dict | None = None) -> None:
     """Ponto de entrada do processo filho de renderização 3D."""
     opts = dict(options or {})
@@ -136,11 +161,19 @@ def run_renderer(conn, options: dict | None = None) -> None:
     quality = str(opts.get("quality", "medium")).lower()
     offscreen = bool(opts.get("offscreen")) or _env_flag("DUALNODE_OFFSCREEN")
     screenshot_path = opts.get("screenshot_path") or os.environ.get("DUALNODE_SCREENSHOT")
-    screenshot_frames = int(
-        opts.get("screenshot_frames") or os.environ.get("DUALNODE_SCREENSHOT_FRAMES") or 18
+    screenshot_frames_raw = opts.get("screenshot_frames")
+    if screenshot_frames_raw is None or screenshot_frames_raw == "":
+        screenshot_frames_raw = os.environ.get("DUALNODE_SCREENSHOT_FRAMES")
+    parsed_frames = _parse_int_opt(
+        screenshot_frames_raw, 18, "DUALNODE_SCREENSHOT_FRAMES", logger, min_val=1
     )
-    screenshot_tick_raw = opts.get("screenshot_tick") or os.environ.get("DUALNODE_SCREENSHOT_TICK")
-    screenshot_tick = int(screenshot_tick_raw) if screenshot_tick_raw is not None else None
+    screenshot_frames = 18 if parsed_frames is None else parsed_frames
+    screenshot_tick_raw = opts.get("screenshot_tick")
+    if screenshot_tick_raw is None or screenshot_tick_raw == "":
+        screenshot_tick_raw = os.environ.get("DUALNODE_SCREENSHOT_TICK")
+    screenshot_tick = _parse_int_opt(
+        screenshot_tick_raw, None, "DUALNODE_SCREENSHOT_TICK", logger, min_val=0
+    )
     screenshot_phase = opts.get("screenshot_phase") or os.environ.get("DUALNODE_SCREENSHOT_PHASE")
 
     base = None
@@ -234,12 +267,23 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 if cmd == "QUIT":
                     running = False
 
+        def on_window_event(win) -> None:
+            if win is None or win != base.win:
+                return
+            try:
+                props = win.getProperties()
+                if props is not None and not props.getForeground():
+                    input_filter.reset()
+            except (AttributeError, RuntimeError):
+                pass
+
         if getattr(base, "buttonThrowers", None):
             bt_node = base.buttonThrowers[0].node()
             bt_node.setButtonDownEvent("dualnode-btn-down")
             bt_node.setButtonUpEvent("dualnode-btn-up")
             base.accept("dualnode-btn-down", on_button_down)
             base.accept("dualnode-btn-up", input_filter.on_button_up)
+        base.accept("window-event", on_window_event)
 
         enviar_seguro(make_ready({"offscreen": offscreen, "quality": quality}))
 

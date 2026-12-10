@@ -277,6 +277,14 @@ class TestReconstructCellChains(unittest.TestCase):
                 dist = abs(ch[i][0] - ch[i - 1][0]) + abs(ch[i][1] - ch[i - 1][1])
                 self.assertEqual(dist, 1)
 
+    def test_last_polyline_endpoints_usa_ultima_cadeia_em_multiplas_polilinhas(self):
+        rb = RibbonBuilder()
+        rb.push_polyline([(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)])
+        rb.push_polyline([(10.0, 5.0), (11.0, 5.0), (12.0, 5.0)])
+        self.assertEqual(rb.last_polyline_endpoints(), ((10.0, 5.0), (12.0, 5.0)))
+        rb.reverse_current_polyline()
+        self.assertEqual(rb.last_polyline_endpoints(), ((12.0, 5.0), (10.0, 5.0)))
+
 
 class TestTrailManagerOffscreen(unittest.TestCase):
     def test_ciclo_completo_com_panda3d_offscreen_isolado(self):

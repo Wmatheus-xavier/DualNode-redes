@@ -11,7 +11,6 @@ Cobre:
 
 import copy
 import multiprocessing
-import os
 import socket
 import threading
 import time
@@ -23,7 +22,7 @@ from common.game_logic import aplicar_registro, novo_estado, step, welcome_state
 from lobby.server import LobbyServer
 import peer.gfx as gfx_mod
 from peer.client import Client
-from peer.gfx.bridge import MSG_CLOSE, MSG_META, MSG_RECORD, MSG_RESET, make_key
+from peer.gfx.bridge import MSG_CLOSE, MSG_META, MSG_RECORD, MSG_RESET
 from peer.gfx.renderer import run_renderer
 from peer.gfx.ui3d import GraphicalUI
 from peer.host import Host

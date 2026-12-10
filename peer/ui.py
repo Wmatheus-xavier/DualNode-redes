@@ -22,7 +22,10 @@ Para ver a tela funcionando sem rede:  python -m peer.ui
 """
 
 import curses
+import logging
 import time
+
+_log = logging.getLogger("dualnode.ui")
 
 # ---------------------------------------------------------------- constantes
 
@@ -78,7 +81,7 @@ class GameView:
             try:
                 obs(kind, payload)
             except Exception:
-                pass
+                _log.exception("Erro ao notificar observador de GameView (%s)", kind)
 
     def snapshot(self):
         """Retorna um dicionario serializavel com o estado atual para RESET."""

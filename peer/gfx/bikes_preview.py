@@ -12,7 +12,6 @@ import builtins
 import logging
 import math
 import os
-import sys
 import time
 
 from peer.gfx.bikes import BikeManager
@@ -32,10 +31,8 @@ from peer.gfx.scene import ArenaScene
 from peer.gfx.state import (
     EVENT_ELIMINATED,
     PHASE_PLAYING,
-    PHASE_WAITING,
     BikeState,
     FrameState,
-    GfxEvent,
     Pose,
 )
 from peer.gfx.timeline import Timeline

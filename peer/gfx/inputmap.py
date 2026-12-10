@@ -73,23 +73,39 @@ _IGNORED_MODIFIER_KEYS = frozenset({
 })
 
 
+_MODIFIER_PREFIXES = ("shift-", "control-", "alt-", "meta-")
+
+
 def _normalize_event(event_name: str | None) -> tuple[str, str]:
     """Normaliza nome de evento Panda3D para `(tecla_base, tipo)`.
 
     `tipo` é um de `'down'`, `'up'`, `'repeat'` ou `'ignore'`.
+    Remove prefixos de modificadores (`shift-`, `control-`, `alt-`, `meta-`).
     """
     if not event_name:
         return "", "ignore"
     nome = str(event_name).strip().lower()
     if not nome:
         return "", "ignore"
+    kind = "down"
+    if nome.endswith("-repeat"):
+        nome = nome[:-7]
+        kind = "repeat"
+    elif nome.endswith("-up"):
+        nome = nome[:-3]
+        kind = "up"
+    mudou = True
+    while mudou:
+        mudou = False
+        for pref in _MODIFIER_PREFIXES:
+            if nome.startswith(pref):
+                nome = nome[len(pref):]
+                mudou = True
+    if not nome:
+        return "", "ignore"
     if nome.startswith("mouse") or nome.startswith("wheel_"):
         return nome, "ignore"
-    if nome.endswith("-repeat"):
-        return nome[:-7], "repeat"
-    if nome.endswith("-up"):
-        return nome[:-3], "up"
-    return nome, "down"
+    return nome, kind
 
 
 def map_ui_action(event_name: str | None) -> str | None:

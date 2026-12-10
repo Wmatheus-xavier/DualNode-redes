@@ -1,0 +1,36 @@
+# DualNode 3D Cinematic Visual Overhaul — State & Progress Log
+
+STATUS: IN_PROGRESS
+
+## Target Art Direction (Sci-Fi / Deep Space)
+1. **Deep Space (`#000000`)**: Pure black void with multi-layer distant tiny sharp stars across a full `4π` sphere; zero grey/blue fog or sky haze.
+2. **Electric-Blue Reflective Arena**: High-contrast dark obsidian floor with vibrant electric/fluorescent blue grid, clean planar reflections (excluding all billboards/labels/floor-FX via `BitMask32`), and floor-integrated bike underlighting replacing flat boardgame rings.
+3. **Borderless Abyssal Edges**: Zero vertical walls, fences, rails, or corner pylons. Flush luminous floor perimeter strip terminating directly into black space; logical `WALL` collision triggers outward derezzing shatter into space.
+4. **Cinematic Hubless Lightcycles (`bikes.py`)**: Long, low, sleek silhouette with smooth vertex normals, dark specular metallic fairing (readable even when eliminated), large hollow hubless wheels with glowing continuous inner rims & fenders/forks, recessed headlight, integrated rear trail emitter, and 4 clear states (Player, Opponent, Eliminated, Glitch).
+5. **Articulated Pilots**: Forward-leaning aerodynamic rider mounted on each bike (hands on grips, tucked legs, feet on pegs), futuristic dark suit with matching neon circuits, aerodynamic helmet with glowing visor.
+6. **Semi-Transparent Light Trails (`trails.py`)**: 45–65% translucent energy ribbon with bright top and bottom neon rails, zero Z-fighting, readable over electric-blue floor.
+7. **VFX & Clean HUD (`fx.py`, `hud.py`)**: Rear thruster exhaust pulse, cornering sparks, calibrated anti-washout bloom preserving `#000000` black, derezzing disintegration on edge/trail impacts, wreck sparks on eliminated bikes, and discreet clean player labels.
+
+## Visual QA Rubric (Minimum Gate: >= 9.0 / 10 per phase)
+| Criterion | Target |
+|---|---|
+| Space Void (`#000000` + multi-layer tiny stars) | >= 9/10 |
+| Electric-Blue Reflective Floor & Zero Reflected Text | >= 9/10 |
+| Borderless Edges (Zero Vertical Walls) | >= 9/10 |
+| Lightcycle Silhouette, Hubless Wheels, Smooth Shading & States | >= 9/10 |
+| Articulated Pilot Proportions, Posture & Neon Suit | >= 9/10 |
+| Translucent Light Trails (45–65% alpha, bright edges, no Z-fighting) | >= 9/10 |
+| VFX (Thruster, Sparks, Derezzing, Bloom) & Clean Labels/HUD | >= 9/10 |
+
+## Phase Checklist
+- [x] **Phase 0** — Initial cleanup (unused imports, `.gitignore`, `renderer.py` `ValueError` guard) & Automated Offscreen Visual QA Booth (`scripts/render_visual_qa.py`) + Before baseline capture
+- [ ] **Phase 1** — Pure `#000000` Space, Multi-layer Stars, Electric-Blue Reflective Floor (billboard-free reflections), Borderless Abyssal Edges (QA >= 9/10)
+- [ ] **Phase 2** — Cinematic Lightcycles Redesign (smooth normals, hubless wheels, sculpted metallic fairing, states; >= 2 visual refinement cycles, QA >= 9/10)
+- [ ] **Phase 3** — Articulated Pilots Integrated onto Lightcycles (posture, helmet/visor, neon circuits, state sync, QA >= 9/10)
+- [ ] **Phase 4** — Semi-Transparent Light Trails + VFX (thruster, sparks, derezzing, calibrated bloom) + Discreet Labels/HUD (QA >= 9/10)
+- [ ] **Phase 5** — Performance & Stability Audit (`performance-optimizer`, `silent-failure-hunter`, headless/terminal compatibility)
+- [ ] **Phase 6** — Tests (`tests/gfx/` + full unittest suite), Integrity Manifest validation, `verification-loop` & `delivery-gate`
+- [ ] **Phase 7** — Final Before/After Report, Cleanup, `STATUS: COMPLETED`
+
+## Visual Iteration History
+- **Phase 0 Baseline (BEFORE)**: `tmp/qa_before_sheet.png`, `tmp/qa_before_a_closeup.png`, `tmp/qa_before_b_side.png`, `tmp/qa_before_c_gameplay.png`, `tmp/qa_before_d_edge_vfx.png` (`p3headlessgl`, `209.7 FPS`). Confirmed baseline defects: `max_wall_z = 1.2` (vertical walls + skyline + outer floor), `billboards_hidden_from_refl = false` (upside-down `"Voce"` text reflected on floor), `space_lum_d_upper.median_lum = 0.107` (washed-out blue-grey sky), flat-shaded chunky bike with side brick and spoked wheels, no pilot, flat boardgame ring, and additive bottom-only trail fade.

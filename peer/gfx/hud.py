@@ -10,7 +10,7 @@ from dataclasses import dataclass
 import logging
 import math
 
-from peer.gfx.palette import DEFAULT_TICK_MS, REASON_LABELS, player_color
+from peer.gfx.palette import REASON_LABELS, player_color
 from peer.gfx.state import (
     EVENT_ELIMINATED,
     EVENT_RESET,
@@ -95,7 +95,7 @@ def format_result_texts(
     """Formata título e subtítulo da tela final (`VOCÊ VENCEU!`, `X venceu!`, `EMPATE!`)."""
     if not result:
         return ("", "")
-    tipo = result.get("result")
+    tipo = result.get("result") if isinstance(result, dict) else None
     if tipo == "DRAW":
         titulo = "EMPATE!"
     elif tipo == "WIN":
@@ -750,10 +750,11 @@ class Hud:
         titulo, subtitulo = format_result_texts(
             frame.result, frame.my_pid, frame.names, frame.confirming
         )
-        winner = frame.result.get("winner") if isinstance(frame.result, dict) else None
+        is_dict = isinstance(frame.result, dict)
+        winner = frame.result.get("winner") if is_dict else None
         if winner is not None:
             r, g, b = player_color(winner)
-        elif frame.result.get("result") == "DRAW":
+        elif is_dict and frame.result.get("result") == "DRAW":
             r, g, b = (1.0, 0.72, 0.20)
         else:
             r, g, b = (0.0, 0.9, 1.0)

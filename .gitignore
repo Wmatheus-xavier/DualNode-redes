@@ -4,3 +4,7 @@ __pycache__/
 logs/
 .venv/
 config.json
+graphify-out/
+tmp/
+gan-harness/
+tmp_prompt.txt

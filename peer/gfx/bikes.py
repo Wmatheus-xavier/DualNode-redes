@@ -716,8 +716,9 @@ class BikeManager:
         self._anim_t += eff_dt
 
         if frame is not None:
-            meta_mudou = frame.my_pid != self._my_pid or (
-                frame.names and frame.names != self._names
+            meta_mudou = (
+                (frame.my_pid is not None and frame.my_pid != self._my_pid)
+                or (bool(frame.names) and frame.names != self._names)
             )
             if frame.my_pid is not None:
                 self._my_pid = frame.my_pid

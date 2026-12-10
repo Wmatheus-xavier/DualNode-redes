@@ -8,7 +8,7 @@ validação unitária completa sem GPU.
 import logging
 import math
 
-from peer.gfx.palette import CAMERA_MODES, CELL_SIZE, DIR_HEADING
+from peer.gfx.palette import CAMERA_MODES, DIR_HEADING
 from peer.gfx.state import (
     EVENT_RESET,
     PHASE_COUNTDOWN,

@@ -959,7 +959,6 @@ class ArenaScene:
             GeomVertexData,
             GeomVertexFormat,
             GeomVertexWriter,
-            NodePath,
         )
 
         radius = max(360.0, self._arena_span() * 5.2)
@@ -1580,7 +1579,13 @@ class ArenaScene:
             np.setZ(0.016 + i * 0.0005)
             np.setTexture(tex)
             np.setTransparency(TransparencyAttrib.M_alpha)
-            np.setAttrib(ColorBlendAttrib.make(ColorBlendAttrib.M_add))
+            np.setAttrib(
+                ColorBlendAttrib.make(
+                    ColorBlendAttrib.M_add,
+                    ColorBlendAttrib.O_incoming_alpha,
+                    ColorBlendAttrib.O_one,
+                )
+            )
             np.setDepthWrite(False)
             np.setLightOff()
             np.hide()

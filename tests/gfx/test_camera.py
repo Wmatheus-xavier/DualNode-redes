@@ -1,6 +1,5 @@
 """Testes puros de enquadramento, modos e shake de `peer/gfx/camera.py`."""
 
-import math
 import subprocess
 import sys
 import unittest
