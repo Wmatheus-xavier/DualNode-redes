@@ -66,6 +66,9 @@ class RuntimeAntiCheat:
         self.dirs = {}
         self.alive = {}
         self.cells = {}
+        self.boost_timers = {}  # pid -> ticks restantes de boost ativo
+        self.boost_pads = set()  # centros dos boost pads (para Mapa 2.0)
+        self.portals = {}  # (x, y) -> (tx, ty)
 
     def verify_welcome(self, state):
         """Valida o estado inicial do WELCOME contra MATCH_START e game_logic.START."""
@@ -146,17 +149,43 @@ class RuntimeAntiCheat:
         self.last_tick = 0
         self.finished = False
         self.initialized = True
+        self.boost_timers = {pid: 0 for pid in self.expected_pids}
+
+        # Mapa 2.0: carrega boost pads, portais e obstáculos determinísticos para 200x140
+        if w == 200 and h == 140:
+            from common.game_logic import (
+                gerar_boost_pads_mapa2,
+                gerar_portais_mapa2,
+                gerar_obstaculos_mapa2,
+            )
+            self.boost_pads = gerar_boost_pads_mapa2(w, h)
+            self.portals = gerar_portais_mapa2(w, h)
+            self.obstacles = gerar_obstaculos_mapa2(w, h)
+        else:
+            self.boost_pads = set()
+            self.portals = {}
+            self.obstacles = set()
+
         return AuditResult(True, "OK", "Estado inicial válido", tick=0)
 
     def _possible_targets(self, pid):
-        """Retorna as 3 células-alvo legalmente alcançáveis por `pid` neste ciclo."""
+        """Retorna as células-alvo legalmente alcançáveis por `pid` neste ciclo.
+        
+        Com boost ativo, o jogador pode mover 1 ou 2 células na mesma direção.
+        """
         ox, oy = self.heads[pid]
         cur_dir = self.dirs[pid]
         oposto = OPOSTO[cur_dir]
         alvos = []
+        boost_ativo = self.boost_timers.get(pid, 0) > 0
+        
         for d, (dx, dy) in DELTA.items():
             if d != oposto:
+                # Movimento normal (1 célula)
                 alvos.append((ox + dx, oy + dy))
+                # Movimento com boost (2 células na mesma direção)
+                if boost_ativo:
+                    alvos.append((ox + 2*dx, oy + 2*dy))
         return alvos
 
     def _can_form_head_collisions(self, head_pids, occupied_by_movers):
@@ -207,6 +236,29 @@ class RuntimeAntiCheat:
             return AuditResult(False, "REGISTRO_INVALIDO", "Registro de ciclo inválido")
 
         n = rec.get("n")
+
+        # Decrementa timers de boost
+        for pid in self.boost_timers:
+            if self.boost_timers[pid] > 0:
+                self.boost_timers[pid] -= 1
+
+        # Processa boosts ativados neste ciclo
+        if "boosts_activated" in rec:
+            for pid in rec["boosts_activated"]:
+                if pid in self.boost_timers:
+                    self.boost_timers[pid] = 30  # 3s @ 100ms/tick
+
+        # Processa portais usados neste ciclo - cria mapa de teleportes válidos
+        portal_teleports = {}  # pid -> (from_pos, to_pos)
+        if "portals_used" in rec:
+            for pid, fx, fy, tx, ty in rec["portals_used"]:
+                portal_teleports[pid] = ((fx, fy), (tx, ty))
+                if pid in self.boost_timers:
+                    # Portal não reseta boost, mantém o timer
+                    pass
+
+        # Verifica ativação de boost ao passar sobre boost pad
+        # (feito após o movimento ser validado, para saber a nova posição)
         if not _is_int(n) or n != self.last_tick + 1:
             return AuditResult(
                 False,
@@ -290,7 +342,102 @@ class RuntimeAntiCheat:
         for pid, (nx, ny) in mv_map.items():
             ox, oy = self.heads[pid]
             dx, dy = nx - ox, ny - oy
-            nova_dir = DELTA_TO_DIR.get((dx, dy))
+
+            # Verifica se é um teleporte de portal
+            is_portal = pid in portal_teleports
+            if is_portal:
+                from_pos, to_pos = portal_teleports[pid]
+                # Verifica se o destino do teleporte corresponde
+                if (nx, ny) != to_pos:
+                    return AuditResult(
+                        False,
+                        "PORTAL_INVALIDO",
+                        f"Jogador {pid} teleportou para ({nx},{ny}) mas portal sai em {to_pos}",
+                        tick=n,
+                        player_id=pid,
+                    )
+                # Verifica se o jogador podia alcançar a entrada do portal a partir da posição anterior
+                # (movimento normal de 1 célula ou boost de 2 células)
+                fx, fy = from_pos
+                p_dx, p_dy = fx - ox, fy - oy
+                p_dist = abs(p_dx) + abs(p_dy)
+                boost_ativo = self.boost_timers.get(pid, 0) > 0
+                max_dist = 2 if boost_ativo else 1
+                if p_dist > max_dist or p_dist == 0:
+                    return AuditResult(
+                        False,
+                        "PORTAL_INVALIDO",
+                        f"Jogador {pid} em ({ox},{oy}) não alcança entrada do portal ({fx},{fy}) no ciclo {n}",
+                        tick=n,
+                        player_id=pid,
+                    )
+                # Verifica se a direção para o portal é válida (não é reversão)
+                if p_dx != 0:
+                    p_dir = "R" if p_dx > 0 else "L"
+                elif p_dy != 0:
+                    p_dir = "D" if p_dy > 0 else "U"
+                else:
+                    p_dir = None
+                if p_dir and p_dir == OPOSTO[self.dirs[pid]]:
+                    return AuditResult(
+                        False,
+                        "REVERSAO_ILEGAL",
+                        f"Jogador {pid} fez inversão ilegal para entrar no portal no ciclo {n}",
+                        tick=n,
+                        player_id=pid,
+                    )
+                # Portal válido - direção preservada, rastro na SAÍDA (entrada não vira rastro)
+                novas_dirs[pid] = self.dirs[pid]
+                alvos_mv[(nx, ny)] = pid
+                continue
+
+            # Verifica se o jogador tem boost ativo
+            boost_ativo = self.boost_timers.get(pid, 0) > 0
+
+            if boost_ativo:
+                # Com boost, movimento pode ser de 2 células na mesma direção
+                # Encontra a direção unitária
+                if dx != 0:
+                    ux = 1 if dx > 0 else -1
+                    uy = 0
+                elif dy != 0:
+                    ux = 0
+                    uy = 1 if dy > 0 else -1
+                else:
+                    ux = uy = 0
+                
+                # Verifica se o movimento é de 2 células na mesma direção
+                if (dx, dy) == (2 * ux, 2 * uy) or (dx, dy) == (ux, uy):
+                    # Movimento válido com boost (1 ou 2 células)
+                    if (dx, dy) == (2 * ux, 2 * uy):
+                        nova_dir = DELTA_TO_DIR.get((ux, uy))
+                        # Célula intermediária para verificação de colisão
+                        mx, my = ox + ux, oy + uy
+                        # Verifica célula intermediária
+                        if not (0 <= mx < self.width and 0 <= my < self.height):
+                            return AuditResult(
+                                False,
+                                "ATRAVESSOU_PAREDE",
+                                f"Jogador {pid} boostou através da parede em ({mx},{my}) no ciclo {n}",
+                                tick=n,
+                                player_id=pid,
+                            )
+                        if (mx, my) in self.cells:
+                            return AuditResult(
+                                False,
+                                "ATRAVESSOU_RASTRO",
+                                f"Jogador {pid} boostou através de rastro em ({mx},{my}) no ciclo {n}",
+                                tick=n,
+                                player_id=pid,
+                            )
+                    else:
+                        nova_dir = DELTA_TO_DIR.get((dx, dy))
+                else:
+                    nova_dir = None
+            else:
+                # Sem boost: movimento normal de 1 célula
+                nova_dir = DELTA_TO_DIR.get((dx, dy))
+
             if nova_dir is None:
                 return AuditResult(
                     False,
@@ -340,7 +487,12 @@ class RuntimeAntiCheat:
         for pid, motivo in el_map.items():
             if motivo == "WALL":
                 alvos = self._possible_targets(pid)
-                if not any(not (0 <= tx < self.width and 0 <= ty < self.height) for tx, ty in alvos):
+                # WALL é válido se o alvo está fora da arena OU é um obstáculo
+                wall_valido = any(
+                    not (0 <= tx < self.width and 0 <= ty < self.height) or (tx, ty) in self.obstacles
+                    for tx, ty in alvos
+                )
+                if not wall_valido:
                     return AuditResult(
                         False,
                         "ELIMINACAO_FALSA_WALL",
@@ -350,7 +502,25 @@ class RuntimeAntiCheat:
                     )
             elif motivo == "TRAIL":
                 alvos = self._possible_targets(pid)
-                if not any((tx, ty) in self.cells for tx, ty in alvos):
+                # Verifica também a célula intermediária de boost do ciclo atual, se houver
+                boost_intermediate = None
+                old_pos = self.heads.get(pid)
+                if old_pos is not None:
+                    for p, pos in mv_map.items():
+                        if p == pid:
+                            ox, oy = old_pos
+                            nx, ny = pos
+                            dx, dy = nx - ox, ny - oy
+                            if abs(dx) + abs(dy) == 2 and (dx == 0 or dy == 0):
+                                mx, my = ox + dx // 2, oy + dy // 2
+                                boost_intermediate = (mx, my)
+                                break
+                
+                trail_hit = any((tx, ty) in self.cells for tx, ty in alvos)
+                if boost_intermediate is not None:
+                    trail_hit = trail_hit or (boost_intermediate in self.cells)
+                
+                if not trail_hit:
                     return AuditResult(
                         False,
                         "ELIMINACAO_FALSA_TRAIL",
@@ -388,10 +558,37 @@ class RuntimeAntiCheat:
             )
 
         # 6) Tudo válido: aplica a transição ao estado espelho
+        # Primeiro, determina células intermediárias de boost para adicionar ao rastro
+        intermediate_cells = set()
+        for pid, pos in mv_map.items():
+            old_pos = self.heads.get(pid)
+            if old_pos is not None:
+                ox, oy = old_pos
+                nx, ny = pos
+                dx, dy = nx - ox, ny - oy
+                # Se movimento for de 2 células na mesma direção (boost), adiciona célula intermediária
+                if abs(dx) + abs(dy) == 2 and (dx == 0 or dy == 0):
+                    mx, my = ox + dx // 2, oy + dy // 2
+                    intermediate_cells.add((mx, my))
+        
         for pid, pos in mv_map.items():
             self.heads[pid] = pos
             self.dirs[pid] = novas_dirs[pid]
             self.cells[pos] = pid
+        
+        # Adiciona células intermediárias de boost ao rastro
+        for cell in intermediate_cells:
+            self.cells[cell] = -1  # -1 indica rastro de boost intermediário (sem dono específico)
+        
+        # Verifica ativação de boost pads (após movimento aplicado)
+        for pid, pos in mv_map.items():
+            if pos in self.boost_pads:
+                # Jogador passou sobre o centro do boost pad (área 3x3)
+                for bx, by in self.boost_pads:
+                    if abs(pos[0] - bx) <= 1 and abs(pos[1] - by) <= 1:
+                        self.boost_timers[pid] = 30
+                        break
+        
         for pid in el_map:
             self.alive[pid] = False
         self.last_tick = n

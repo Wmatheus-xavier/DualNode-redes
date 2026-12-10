@@ -63,6 +63,10 @@ class Timeline:
         self._client_countdown_end_t: float | None = None
         self._pending_client_countdown_ms: int | None = None
 
+        # Mapa 2.0: portais e boosts do ciclo ativo
+        self._active_portals_used: list[tuple[int, float, float, float, float]] = []
+        self._active_boosts_activated: list[int] = []
+
     @property
     def queue_size(self) -> int:
         """Quantidade de registros ainda aguardando na fila (além do ativo)."""
@@ -260,6 +264,16 @@ class Timeline:
         self._client_countdown_end_t = None
         self._pending_client_countdown_ms = None
 
+        # Mapa 2.0: extrai portais e boosts deste registro
+        self._active_portals_used = []
+        if "portals_used" in rec:
+            for p_data in rec["portals_used"]:
+                pid, fx, fy, tx, ty = p_data
+                self._active_portals_used.append((int(pid), float(fx), float(fy), float(tx), float(ty)))
+        self._active_boosts_activated = []
+        if "boosts_activated" in rec:
+            self._active_boosts_activated = [int(pid) for pid in rec["boosts_activated"]]
+
         for pid, x, y in rec["mv"]:
             pid = int(pid)
             nx, ny = int(x), int(y)
@@ -416,4 +430,6 @@ class Timeline:
             result=dict(self._result) if isinstance(self._result, dict) else self._result,
             confirming=self._confirming,
             cells=dict(self._cells),
+            portals_used=list(self._active_portals_used),
+            boosts_activated=list(self._active_boosts_activated),
         )

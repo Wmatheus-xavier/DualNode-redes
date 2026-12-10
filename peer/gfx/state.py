@@ -74,3 +74,6 @@ class FrameState:
     result: dict | None
     confirming: bool
     cells: dict[tuple[int, int], int] = field(default_factory=dict)
+    # Mapa 2.0 features
+    portals_used: list[tuple[int, float, float, float, float]] = field(default_factory=list)  # (pid, from_x, from_y, to_x, to_y)
+    boosts_activated: list[int] = field(default_factory=list)  # lista de pids
