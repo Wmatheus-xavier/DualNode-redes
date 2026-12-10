@@ -318,10 +318,13 @@ def _make_text_node(
     align: str = "left",
     scale: float = 0.04,
     bin_order: int = 12,
+    font=None,
 ):
     from panda3d.core import TextNode
 
     tn = TextNode(name)
+    if font is not None:
+        tn.setFont(font)
     if align == "center":
         tn.setAlign(TextNode.ACenter)
     elif align == "right":
@@ -329,7 +332,7 @@ def _make_text_node(
     else:
         tn.setAlign(TextNode.ALeft)
     tn.setShadow(0.05, 0.05)
-    tn.setShadowColor(0.0, 0.0, 0.0, 0.85)
+    tn.setShadowColor(0.0, 0.0, 0.0, 0.88)
     np = parent.attachNewNode(tn)
     np.setScale(scale)
     np.setBin("fixed", bin_order)
@@ -360,6 +363,7 @@ class Hud:
         self._feed_nodes: list[tuple] = []
         self._debug_group: dict = {}
         self._status_group: dict = {}
+        self._controls_group: dict = {}
         self._controls_tn = None
         self._controls_np = None
         self._countdown_tn = None
@@ -401,24 +405,28 @@ class Hud:
     def _build_nodes(self) -> None:
         from panda3d.core import TextNode
 
-        font = TextNode.getDefaultFont()
-        if font is not None and hasattr(font, "setPixelsPerUnit"):
+        hud_font = None
+        base_font = TextNode.getDefaultFont()
+        if base_font is not None and hasattr(base_font, "makeCopy") and hasattr(base_font, "setPixelsPerUnit"):
             try:
-                if font.getPixelsPerUnit() < 64.0:
-                    font.setPixelsPerUnit(64.0)
-            except Exception:
-                pass
+                fcopy = base_font.makeCopy()
+                fcopy.clear()
+                fcopy.setPixelsPerUnit(72.0)
+                hud_font = fcopy
+            except Exception as exc:
+                log.debug("Fonte HiDPI do HUD indisponível; usando padrão: %s", exc)
+        self._hud_font = hud_font
 
         self._root = self.base.aspect2d.attachNewNode("dualnode_hud_root")
 
-        # 4 cartões de placar pré-alocados (reaproveitados sem alocar por frame)
+        # 4 cartões de placar pré-alocados (estilo vidro escuro espacial com filete elétrico)
         for i in range(4):
             grp = self._root.attachNewNode(f"hud_card_{i}")
-            bg = _make_card_np(grp, f"card_bg_{i}", (0.0, 1.0, 0.0, 1.0), (0.02, 0.05, 0.11, 0.88), 10)
-            bar = _make_card_np(grp, f"card_bar_{i}", (0.0, 0.04, 0.0, 1.0), (0.0, 0.9, 1.0, 0.95), 11)
-            border = _make_border_np(grp, f"card_bd_{i}", (0.0, 1.0, 0.0, 1.0), (0.2, 0.5, 0.8, 0.72), 1.6, 11)
-            name_tn, name_np = _make_text_node(grp, f"card_name_{i}", "left", 0.040, 12)
-            state_tn, state_np = _make_text_node(grp, f"card_state_{i}", "left", 0.032, 12)
+            bg = _make_card_np(grp, f"card_bg_{i}", (0.0, 1.0, 0.0, 1.0), (0.008, 0.018, 0.048, 0.78), 10)
+            bar = _make_card_np(grp, f"card_bar_{i}", (0.0, 0.032, 0.0, 1.0), (0.0, 0.9, 1.0, 0.96), 11)
+            border = _make_border_np(grp, f"card_bd_{i}", (0.0, 1.0, 0.0, 1.0), (0.14, 0.56, 0.96, 0.76), 1.8, 11)
+            name_tn, name_np = _make_text_node(grp, f"card_name_{i}", "left", 0.040, 12, font=hud_font)
+            state_tn, state_np = _make_text_node(grp, f"card_state_{i}", "left", 0.032, 12, font=hud_font)
             grp.hide()
             self._cards.append({
                 "root": grp,
@@ -435,10 +443,10 @@ class Hud:
 
         # Badge de ciclo + modo de câmera (canto superior direito)
         b_grp = self._root.attachNewNode("hud_badge")
-        b_bg = _make_card_np(b_grp, "badge_bg", (0.0, 1.0, 0.0, 1.0), (0.02, 0.05, 0.12, 0.88), 10)
-        b_bd = _make_border_np(b_grp, "badge_bd", (0.0, 1.0, 0.0, 1.0), (0.14, 0.55, 0.90, 0.82), 1.6, 11)
-        tick_tn, tick_np = _make_text_node(b_grp, "badge_tick", "center", 0.042, 12)
-        cam_tn, cam_np = _make_text_node(b_grp, "badge_cam", "center", 0.032, 12)
+        b_bg = _make_card_np(b_grp, "badge_bg", (0.0, 1.0, 0.0, 1.0), (0.008, 0.018, 0.052, 0.78), 10)
+        b_bd = _make_border_np(b_grp, "badge_bd", (0.0, 1.0, 0.0, 1.0), (0.12, 0.62, 1.00, 0.86), 1.8, 11)
+        tick_tn, tick_np = _make_text_node(b_grp, "badge_tick", "center", 0.042, 12, font=hud_font)
+        cam_tn, cam_np = _make_text_node(b_grp, "badge_cam", "center", 0.032, 12, font=hud_font)
         self._badge = {
             "root": b_grp,
             "bg": b_bg,
@@ -451,8 +459,8 @@ class Hud:
 
         # Feed de eventos (máx 2 linhas logo abaixo dos cartões)
         for i in range(MAX_FEED_ITEMS):
-            tn, np = _make_text_node(self._root, f"hud_feed_{i}", "left", 0.036, 12)
-            tn.setCardColor(0.01, 0.03, 0.08, 0.72)
+            tn, np = _make_text_node(self._root, f"hud_feed_{i}", "left", 0.036, 12, font=hud_font)
+            tn.setCardColor(0.008, 0.016, 0.044, 0.68)
             tn.setCardAsMargin(0.18, 0.24, 0.06, 0.06)
             tn.setCardDecal(True)
             np.hide()
@@ -460,41 +468,42 @@ class Hud:
 
         # Painel de depuração (F3)
         d_grp = self._root.attachNewNode("hud_debug")
-        d_bg = _make_card_np(d_grp, "dbg_bg", (0.0, 1.0, 0.0, 1.0), (0.01, 0.03, 0.07, 0.88), 10)
-        d_bd = _make_border_np(d_grp, "dbg_bd", (0.0, 1.0, 0.0, 1.0), (0.2, 0.85, 0.55, 0.80), 1.3, 11)
-        d_tn, d_np = _make_text_node(d_grp, "dbg_txt", "right", 0.032, 12)
+        d_bg = _make_card_np(d_grp, "dbg_bg", (0.0, 1.0, 0.0, 1.0), (0.008, 0.018, 0.046, 0.80), 10)
+        d_bd = _make_border_np(d_grp, "dbg_bd", (0.0, 1.0, 0.0, 1.0), (0.18, 0.86, 0.60, 0.82), 1.4, 11)
+        d_tn, d_np = _make_text_node(d_grp, "dbg_txt", "right", 0.032, 12, font=hud_font)
         d_grp.hide()
         self._debug_group = {"root": d_grp, "bg": d_bg, "border": d_bd, "tn": d_tn, "np": d_np}
 
         # Linha de status + dica de controles na faixa inferior
         s_grp = self._root.attachNewNode("hud_status")
-        s_bg = _make_card_np(s_grp, "status_bg", (-1.0, 1.0, -0.034, 0.034), (0.02, 0.04, 0.10, 0.88), 10)
-        s_bd = _make_border_np(s_grp, "status_bd", (-1.0, 1.0, -0.034, 0.034), (0.20, 0.65, 0.95, 0.82), 1.4, 11)
-        s_tn, s_np = _make_text_node(s_grp, "status_txt", "center", 0.039, 12)
+        s_bg = _make_card_np(s_grp, "status_bg", (-1.0, 1.0, -0.034, 0.034), (0.008, 0.018, 0.048, 0.80), 10)
+        s_bd = _make_border_np(s_grp, "status_bd", (-1.0, 1.0, -0.034, 0.034), (0.14, 0.64, 1.00, 0.84), 1.5, 11)
+        s_tn, s_np = _make_text_node(s_grp, "status_txt", "center", 0.039, 12, font=hud_font)
         s_grp.hide()
         self._status_group = {"root": s_grp, "bg": s_bg, "border": s_bd, "tn": s_tn, "np": s_np}
 
+        c_grp = self._root.attachNewNode("hud_controls_grp")
+        c_bg = _make_card_np(c_grp, "ctrl_bg", (-1.0, 1.0, -0.025, 0.025), (0.008, 0.018, 0.048, 0.78), 10)
+        c_bd = _make_border_np(c_grp, "ctrl_bd", (-1.0, 1.0, -0.025, 0.025), (0.14, 0.60, 0.96, 0.72), 1.3, 11)
         self._controls_tn, self._controls_np = _make_text_node(
-            self._root, "hud_controls", "center", 0.032, 12
+            c_grp, "hud_controls", "center", 0.030, 12, font=hud_font
         )
-        self._controls_tn.setTextColor(0.75, 0.86, 0.96, 0.96)
-        self._controls_tn.setCardColor(0.01, 0.03, 0.07, 0.72)
-        self._controls_tn.setCardAsMargin(0.30, 0.30, 0.10, 0.08)
-        self._controls_tn.setCardDecal(True)
+        self._controls_tn.setTextColor(0.80, 0.91, 1.00, 0.96)
+        self._controls_group = {"root": c_grp, "bg": c_bg, "border": c_bd}
 
         # Contagem regressiva grande central
         self._countdown_tn, self._countdown_np = _make_text_node(
-            self._root, "hud_countdown", "center", 0.24, 22
+            self._root, "hud_countdown", "center", 0.24, 22, font=hud_font
         )
         self._countdown_np.hide()
 
         # Cartão de tela final
         e_grp = self._root.attachNewNode("hud_end")
-        e_bg = _make_card_np(e_grp, "end_bg", (-0.8, 0.8, -0.24, 0.28), (0.02, 0.03, 0.08, 0.88), 20)
-        e_bd = _make_border_np(e_grp, "end_bd", (-0.8, 0.8, -0.24, 0.28), (0.0, 0.9, 1.0, 0.95), 2.5, 21)
-        title_tn, title_np = _make_text_node(e_grp, "end_title", "center", 0.105, 22)
-        info_tn, info_np = _make_text_node(e_grp, "end_info", "center", 0.040, 22)
-        sub_tn, sub_np = _make_text_node(e_grp, "end_sub", "center", 0.044, 22)
+        e_bg = _make_card_np(e_grp, "end_bg", (-0.8, 0.8, -0.24, 0.28), (0.008, 0.016, 0.046, 0.84), 20)
+        e_bd = _make_border_np(e_grp, "end_bd", (-0.8, 0.8, -0.24, 0.28), (0.04, 0.85, 1.0, 0.95), 2.5, 21)
+        title_tn, title_np = _make_text_node(e_grp, "end_title", "center", 0.105, 22, font=hud_font)
+        info_tn, info_np = _make_text_node(e_grp, "end_info", "center", 0.040, 22, font=hud_font)
+        sub_tn, sub_np = _make_text_node(e_grp, "end_sub", "center", 0.044, 22, font=hud_font)
         e_grp.hide()
         self._end_group = {
             "root": e_grp,
@@ -572,7 +581,10 @@ class Hud:
         self._status_group["border"].setScale(lay["status_pill_half_w"], 1.0, 1.0)
         self._status_group["np"].setPos(0.0, 0.0, -0.012)
 
-        self._controls_np.setPos(lay["controls_pos"][0], 0.0, lay["controls_pos"][1])
+        cx, cz = lay["controls_pos"]
+        self._controls_group["root"].setPos(cx, 0.0, cz + 0.010)
+        self._controls_np.setPos(0.0, 0.0, -0.010)
+        self._sync_controls_pill_width(lay["aspect"])
         self._countdown_np.setPos(lay["countdown_pos"][0], 0.0, lay["countdown_pos"][1])
 
         ex0, ex1, ez0, ez1 = lay["end_box"]
@@ -631,25 +643,25 @@ class Hud:
                 card["state_tn"].setTextColor(0.32 + 0.68 * r, 0.32 + 0.68 * g, 0.32 + 0.68 * b, 1.0)
                 card["bar"].setColor(r, g, b, 0.96)
                 card["bg"].setColor(
-                    0.04 + 0.05 * r if is_me else 0.02,
-                    0.07 + 0.05 * g if is_me else 0.04,
-                    0.14 + 0.05 * b if is_me else 0.10,
-                    0.90 if is_me else 0.84,
+                    0.012 + 0.035 * r if is_me else 0.008,
+                    0.028 + 0.040 * g if is_me else 0.018,
+                    0.072 + 0.045 * b if is_me else 0.048,
+                    0.84 if is_me else 0.76,
                 )
                 card["border"].setColorScale(
-                    r if is_me else r * 0.65,
-                    g if is_me else g * 0.65,
-                    b if is_me else b * 0.65,
-                    0.98 if is_me else 0.72,
+                    r if is_me else r * 0.72,
+                    g if is_me else g * 0.72,
+                    b if is_me else b * 0.72,
+                    0.98 if is_me else 0.78,
                 )
             else:
-                card["name_tn"].setTextColor(0.62, 0.66, 0.74, 0.90)
+                card["name_tn"].setTextColor(0.76, 0.80, 0.88, 0.94)
                 tag = format_short_reason(bike.reason)
                 card["state_tn"].setText(f"ELIM ({tag})")
-                card["state_tn"].setTextColor(0.98, 0.45, 0.45, 0.95)
-                card["bar"].setColor(r * 0.30, g * 0.30, b * 0.30, 0.78)
-                card["bg"].setColor(0.03, 0.03, 0.05, 0.80)
-                card["border"].setColorScale(0.55, 0.25, 0.28, 0.70)
+                card["state_tn"].setTextColor(1.00, 0.50, 0.50, 0.96)
+                card["bar"].setColor(r * 0.55, g * 0.55, b * 0.55, 0.88)
+                card["bg"].setColor(0.018, 0.022, 0.038, 0.82)
+                card["border"].setColorScale(0.62, 0.28, 0.34, 0.80)
 
     def _update_badge(self, frame: FrameState) -> None:
         if frame.tick > 0:
@@ -715,6 +727,19 @@ class Hud:
         if frame.my_pid is not None and frame.my_pid in frame.bikes:
             my_alive = bool(frame.bikes[frame.my_pid].alive)
         self._controls_tn.setText(controls_hint_text(frame.phase, self.camera_mode, my_alive=my_alive))
+        self._sync_controls_pill_width(self._last_aspect or DEFAULT_ASPECT)
+
+    def _sync_controls_pill_width(self, aspect: float) -> None:
+        if not self._controls_group or self._controls_tn is None:
+            return
+        max_hw = max(0.42, float(aspect) - 0.06)
+        txt_w = max(0.0, float(self._controls_tn.getRight()) - float(self._controls_tn.getLeft()))
+        if txt_w > 0.01:
+            half_w = min(max_hw, max(0.32, 0.5 * txt_w * 0.030 + 0.055))
+        else:
+            half_w = min(max_hw, 0.56)
+        self._controls_group["bg"].setScale(half_w, 1.0, 1.0)
+        self._controls_group["border"].setScale(half_w, 1.0, 1.0)
 
     def _update_countdown(self, frame: FrameState, dt: float) -> None:
         txt = format_countdown_text(frame.phase, frame.countdown_s, self._go_timer)

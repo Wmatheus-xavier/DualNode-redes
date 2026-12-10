@@ -160,9 +160,9 @@ class TestRibbonBuilderPuro(unittest.TestCase):
         self.assertAlmostEqual(top_v[2], TRAIL_Z_BASE + TRAIL_HEIGHT, places=5)
         self.assertGreater(base_v[3], 0.4)
         self.assertAlmostEqual(base_v[6], 1.0, places=5)
-        self.assertGreater(mid_v[6], 0.0)
-        self.assertLess(mid_v[6], 1.0)
-        self.assertAlmostEqual(top_v[6], 0.0, places=5)
+        self.assertGreaterEqual(mid_v[6], 0.45)
+        self.assertLessEqual(mid_v[6], 0.65)
+        self.assertGreaterEqual(top_v[6], 0.85)
         self.assertAlmostEqual(top_v[8], 1.0, places=5)
 
         p0, p1, p2 = verts[0][:2], verts[5][:2], verts[6][:2]

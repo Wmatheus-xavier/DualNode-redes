@@ -24,6 +24,7 @@ import time
 
 from panda3d.core import (
     BitMask32,
+    CardMaker,
     ColorBlendAttrib,
     Geom,
     GeomNode,
@@ -212,16 +213,16 @@ void main() {
 
     float out_alpha = 1.0;
 
-    // Estado Glitch (DISC): holograma sci-fi legível com contornos Fresnel intensos e scanlines nítidas
+    // Estado Glitch (DISC): holograma sci-fi legível com contornos Fresnel intensos e scanlines limpas
     if (u_glitch > 0.001) {
-        float scan_band = 0.5 + 0.5 * sin(v_local_pos.z * 85.0 - u_time * 28.0);
-        float scan_sharp = smoothstep(0.20, 0.72, scan_band);
-        vec3 holo_tint = mix(u_accent_col, vec3(0.48, 0.98, 1.0), 0.55);
-        vec3 holo_col = holo_tint * (0.48 + 2.35 * fresnel) * (0.55 + 0.75 * scan_sharp);
-        col = mix(col * 0.22, holo_col, clamp(u_glitch * 1.2, 0.0, 1.0));
-        out_alpha = clamp((0.42 + 0.58 * fresnel + 0.22 * scan_sharp) * (1.0 - u_glitch * 0.24), 0.28, 0.94);
-        float slice_cut = sin(v_local_pos.z * 38.0 + v_local_pos.y * 6.0 - u_time * 22.0);
-        if (slice_cut < -0.70 + u_glitch * 0.30) {
+        float scan_band = 0.5 + 0.5 * sin(v_local_pos.z * 78.0 - u_time * 26.0);
+        float scan_sharp = smoothstep(0.18, 0.70, scan_band);
+        vec3 holo_tint = mix(u_accent_col, vec3(0.45, 0.98, 1.0), 0.48);
+        vec3 holo_col = holo_tint * (0.58 + 2.55 * fresnel) * (0.62 + 0.68 * scan_sharp);
+        col = mix(col * 0.20, holo_col, clamp(u_glitch * 1.15, 0.0, 1.0));
+        out_alpha = clamp((0.50 + 0.52 * fresnel + 0.20 * scan_sharp) * (1.0 - u_glitch * 0.18), 0.36, 0.95);
+        float slice_cut = sin(v_local_pos.z * 58.0 + u_time * 22.0) * sin(v_local_pos.y * 16.0 - u_time * 9.0);
+        if (slice_cut < -0.82) {
             discard;
         }
     }
@@ -241,13 +242,13 @@ varying vec3 v_view_n;
 varying vec3 v_local_pos;
 
 void main() {
-    float scan = smoothstep(0.22, 0.78, 0.5 + 0.5 * sin(v_local_pos.z * 85.0 - u_time * 28.0));
-    float slice_cut = sin(v_local_pos.z * 38.0 + v_local_pos.y * 8.0 - u_time * 22.0);
-    if (u_glitch > 0.001 && slice_cut < -0.58 + u_glitch * 0.42) {
+    float scan = smoothstep(0.20, 0.74, 0.5 + 0.5 * sin(v_local_pos.z * 78.0 - u_time * 26.0));
+    float slice_cut = sin(v_local_pos.z * 58.0 + u_time * 22.0) * sin(v_local_pos.y * 16.0 - u_time * 9.0);
+    if (u_glitch > 0.001 && slice_cut < -0.80) {
         discard;
     }
-    vec3 col = mix(u_accent_col, vec3(0.55, 0.98, 1.0), 0.52) * u_tint_scale.rgb * (0.65 + 0.75 * scan);
-    float alpha = clamp((0.40 + 0.50 * scan) * u_tint_scale.a * (1.0 - u_glitch * 0.25), 0.22, 0.92);
+    vec3 col = mix(u_accent_col, vec3(0.55, 0.98, 1.0), 0.48) * u_tint_scale.rgb * (0.72 + 0.72 * scan);
+    float alpha = clamp((0.48 + 0.48 * scan) * u_tint_scale.a * (1.0 - u_glitch * 0.18), 0.32, 0.95);
     gl_FragColor = vec4(col, alpha);
 }
 """
@@ -717,19 +718,40 @@ def _build_headlight_bar(nome: str) -> NodePath:
 
 
 def _build_thruster_plume(nome: str) -> NodePath:
-    """Jato de plasma traseiro compacto ancorado em y=0 (sem ponta rígida sobressaindo no overview)."""
-    mb = SmoothMeshBuilder(nome, crease_deg=70.0)
-    mb.add_tube(
+    """Jato de plasma traseiro em dupla camada (núcleo incandescente + aura) ancorado em y=0."""
+    root = NodePath(nome)
+    # Camada interna (núcleo branco-ciano de alta energia claramente visível no bocal)
+    mb_core = SmoothMeshBuilder(f"{nome}_core", crease_deg=70.0)
+    mb_core.add_tube(
         [
             (0.0, 0.0, 0.0),
-            (0.0, -0.036, -0.001),
-            (0.0, -0.086, -0.003),
+            (0.0, -0.036, 0.0),
+            (0.0, -0.088, -0.001),
         ],
-        [0.020, 0.011, 0.0015],
+        [0.015, 0.009, 0.0014],
         segs=10,
         cap_ends=False,
     )
-    return mb.build()
+    core_np = mb_core.build()
+    core_np.reparentTo(root)
+    core_np.setColorScale(1.0, 1.0, 1.0, 0.96)
+
+    # Camada externa (pluma suave mais longa na cor da moto)
+    mb_aura = SmoothMeshBuilder(f"{nome}_aura", crease_deg=70.0)
+    mb_aura.add_tube(
+        [
+            (0.0, 0.0, 0.0),
+            (0.0, -0.064, -0.001),
+            (0.0, -0.155, -0.003),
+        ],
+        [0.027, 0.016, 0.0018],
+        segs=10,
+        cap_ends=False,
+    )
+    aura_np = mb_aura.build()
+    aura_np.reparentTo(root)
+    aura_np.setColorScale(0.92, 0.96, 1.0, 0.58)
+    return root
 
 
 def _build_highlight_ring(nome: str, quality: str, tex: Texture | None = None) -> NodePath:
@@ -879,7 +901,7 @@ class BikeManager:
         ground_fx.hide(self._refl_mask)
         body_pivot = root.attachNewNode("body_pivot")
         name_anchor = root.attachNewNode("name_anchor")
-        name_anchor.setPos(0.0, 0.16, 0.88)
+        name_anchor.setPos(0.0, 0.16, 0.60)
         name_anchor.hide(self._refl_mask)
 
         chassis = _build_sculpted_chassis(f"bike_{pid}_chassis", self.quality)
@@ -939,10 +961,10 @@ class BikeManager:
         )
         thruster.setBin("transparent", 16)
         thruster.setColor(
-            min(1.0, rgb[0] * 0.55 + 0.45),
-            min(1.0, rgb[1] * 0.55 + 0.45),
-            min(1.0, rgb[2] * 0.55 + 0.45),
-            0.55,
+            min(1.0, rgb[0] * 0.62 + 0.38),
+            min(1.0, rgb[1] * 0.62 + 0.38),
+            min(1.0, rgb[2] * 0.62 + 0.38),
+            0.84,
         )
 
         rear_wheel, rear_rim = _build_hubless_wheel(
@@ -1304,7 +1326,7 @@ class BikeManager:
         )
         vis.underglow.setColorScale(0.45, 0.92, 1.0, 0.32 * alpha)
         if vis.name_np is not None:
-            vis.name_np.setColorScale(0.75, 0.98, 1.0, max(0.65, alpha))
+            vis.name_np.setColorScale(0.92, 1.0, 1.0, max(0.90, alpha))
 
     def _sync_meta_visuals(self) -> None:
         for vis in self._bikes.values():
@@ -1319,7 +1341,13 @@ class BikeManager:
 
     def _atualizar_etiqueta(self, vis: _BikeVisual) -> None:
         nome = self._names.get(vis.pid, f"P{vis.pid}")
-        if vis.name_np is not None and vis.label_text == nome:
+        is_me = self._my_pid is not None and vis.pid == self._my_pid
+        display_txt = f"{nome} *" if is_me else nome
+        if (
+            vis.name_np is not None
+            and vis.label_text == nome
+            and getattr(vis, "_label_is_me", None) == is_me
+        ):
             return
         if vis.name_np is not None:
             vis.name_np.removeNode()
@@ -1334,28 +1362,56 @@ class BikeManager:
                 fcopy.setPixelsPerUnit(72)
                 self._label_font = fcopy
             tn.setFont(self._label_font)
-        tn.setText(nome)
+        tn.setText(display_txt)
         tn.setAlign(TextNode.ACenter)
         r, g, b = vis.color
         tn.setTextColor(
-            min(1.0, r * 0.42 + 0.58),
-            min(1.0, g * 0.42 + 0.58),
-            min(1.0, b * 0.42 + 0.58),
-            0.96,
+            min(1.0, r * 0.32 + 0.68),
+            min(1.0, g * 0.32 + 0.68),
+            min(1.0, b * 0.32 + 0.68),
+            0.98,
         )
-        tn.setShadow(0.08, 0.08)
-        tn.setShadowColor(0.0, 0.0, 0.0, 0.96)
-        np = vis.name_anchor.attachNewNode(tn.generate())
-        np.setScale(0.145 if vis.pid == self._my_pid else 0.125)
-        np.setBillboardPointEye()
-        np.setTransparency(TransparencyAttrib.MAlpha)
-        np.setDepthWrite(False)
-        np.setBin("transparent", 30)
-        np.setLightOff()
+        tn.setShadow(0.06, 0.06)
+        tn.setShadowColor(0.0, 0.0, 0.0, 0.98)
+
+        grp = vis.name_anchor.attachNewNode(f"bike_{vis.pid}_label_grp")
+        grp.setScale(0.126 if is_me else 0.118)
+        grp.setBillboardPointEye()
+        grp.setLightOff()
+
+        # Fundo obsidian discreto (alpha <= 0.35) centralizado no corpo dos glifos + filete neon rente à base
+        left = tn.getLeft() - 0.28
+        right = tn.getRight() + 0.28
+        bottom = -0.14
+        top = max(tn.getTop() + 0.22, 0.86)
+        if right > left and top > bottom:
+            cm_bg = CardMaker(f"bike_{vis.pid}_lbl_bg")
+            cm_bg.setFrame(left, right, bottom, top)
+            bg_np = grp.attachNewNode(cm_bg.generate())
+            bg_np.setY(0.012)
+            bg_np.setTransparency(TransparencyAttrib.MAlpha)
+            bg_np.setColor(0.005, 0.012, 0.032, 0.32)
+            bg_np.setDepthWrite(False)
+            bg_np.setBin("transparent", 29)
+
+            cm_bar = CardMaker(f"bike_{vis.pid}_lbl_bar")
+            cm_bar.setFrame(left, right, bottom - 0.055, bottom)
+            bar_np = grp.attachNewNode(cm_bar.generate())
+            bar_np.setY(0.006)
+            bar_np.setTransparency(TransparencyAttrib.MAlpha)
+            bar_np.setColor(r, g, b, 0.92 if vis.alive else 0.62)
+            bar_np.setDepthWrite(False)
+            bar_np.setBin("transparent", 29)
+
+        txt_np = grp.attachNewNode(tn.generate())
+        txt_np.setTransparency(TransparencyAttrib.MAlpha)
+        txt_np.setDepthWrite(False)
+        txt_np.setBin("transparent", 30)
         if not vis.alive:
-            np.setColorScale(0.82, 0.85, 0.92, 0.84)
-        vis.name_np = np
+            grp.setColorScale(0.86, 0.89, 0.95, 0.90)
+        vis.name_np = grp
         vis.label_text = nome
+        vis._label_is_me = is_me
 
     def _remover_bike(self, pid: int) -> None:
         vis = self._bikes.pop(pid, None)

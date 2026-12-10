@@ -69,8 +69,8 @@ _QUALITY_PRESETS: dict[str, _QualityConfig] = {
     "medium": _QualityConfig(
         use_glsl=True,
         use_bloom=True,
-        bloom_intensity=0.56,
-        bloom_threshold=0.68,
+        bloom_intensity=0.54,
+        bloom_threshold=0.76,
         use_reflection=True,
         refl_size=512,
         refl_strength=0.54,
@@ -79,8 +79,8 @@ _QUALITY_PRESETS: dict[str, _QualityConfig] = {
     "high": _QualityConfig(
         use_glsl=True,
         use_bloom=True,
-        bloom_intensity=0.66,
-        bloom_threshold=0.62,
+        bloom_intensity=0.62,
+        bloom_threshold=0.72,
         use_reflection=True,
         refl_size=1024,
         refl_strength=0.68,

@@ -7,8 +7,8 @@ qualquer camada lógica, visual ou de testes.
 # Tamanho de cada célula da grade no espaço 3D (unidades do Panda3D)
 CELL_SIZE = 1.0
 
-# Distância atrás do centro da moto onde nasce o rastro (em células)
-TAIL_OFFSET = 0.35
+# Distância atrás do centro da moto onde nasce o rastro (em células, alinhado à boca do emissor traseiro)
+TAIL_OFFSET = 0.41
 
 # Orientação (heading H no Panda3D, em graus anti-horário visto de cima)
 DIR_HEADING = {

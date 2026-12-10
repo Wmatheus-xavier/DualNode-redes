@@ -28,10 +28,10 @@ VERTS_PER_POINT = 5
 INDICES_PER_SEGMENT = 18  # 3 quads (faixa no chão + cortina inf + cortina sup) * 2 tris * 3
 DEFAULT_MAX_POINTS = 2048
 
-TRAIL_HEIGHT = 0.62
-TRAIL_MID_HEIGHT = 0.20
-TRAIL_Z_BASE = 0.025
-TRAIL_BASE_HALF_WIDTH = 0.085
+TRAIL_HEIGHT = 0.44
+TRAIL_MID_HEIGHT = 0.18
+TRAIL_Z_BASE = 0.006
+TRAIL_BASE_HALF_WIDTH = 0.022
 
 _COLLINEAR_ANGLE_RAD = math.radians(1.5)
 _COLLINEAR_PERP_EPS = 0.008
@@ -56,18 +56,65 @@ _TRAIL_FRAG_SHADER = """#version 120
 uniform float u_time;
 uniform float u_intensity;
 uniform float u_flicker;
+uniform float u_head_u;
+uniform vec3 u_trail_color;
 varying vec4 v_color;
 varying vec2 v_uv;
 
 void main() {
     float h = clamp(v_uv.y, 0.0, 1.0);
-    float vertical_fade = pow(1.0 - h, 1.45);
-    float core_boost = 1.0 + 0.65 * exp(-h * 10.0);
-    float shimmer = 0.92 + 0.08 * sin(v_uv.x * 3.2 - u_time * 5.5);
-    float flicker_mod = mix(1.0, 0.62 + 0.38 * sin(u_time * 44.0 + v_uv.x * 4.0), u_flicker);
-    float alpha = v_color.a * vertical_fade;
-    vec3 rgb = v_color.rgb * core_boost * shimmer * u_intensity * flicker_mod;
-    gl_FragColor = vec4(rgb, alpha);
+    // Separa faixa de ancoragem no piso (v_uv.y == 0 e alpha == 0.72) da cortina vertical
+    float is_floor = step(v_uv.y, 0.001) * step(v_color.a, 0.85);
+    float flicker_mod = mix(1.0, 0.62 + 0.38 * sin(u_time * 44.0 + v_uv.x * 4.2), u_flicker);
+    vec3 base_col = u_trail_color;
+
+    // Funil aerodinamico na saida do emissor traseiro (emerge da fenda z=0.10..0.23 sem degrau reto)
+    float lead_s = 1.0;
+    if (u_head_u > 0.05) {
+        float dist_tip = max(0.0, u_head_u - v_uv.x);
+        lead_s = smoothstep(0.0, 1.0, clamp(dist_tip / 0.36, 0.0, 1.0));
+    }
+
+    if (is_floor > 0.5) {
+        // Ancoragem luminosa fina rente ao piso (zero fresta sobre o reflexo, zero Z-fighting)
+        float f_alpha = clamp(0.20 * lead_s * u_intensity * flicker_mod, 0.0, 0.40);
+        vec3 f_rgb = base_col * (0.68 * u_intensity * flicker_mod);
+        gl_FragColor = vec4(f_rgb * f_alpha, f_alpha);
+        return;
+    }
+
+    float h_min = mix(0.21, 0.0, lead_s);
+    float h_max = mix(0.52, 1.0, lead_s);
+    if (u_head_u > 0.05 && (h < h_min || h > h_max)) {
+        discard;
+    }
+    float hn = clamp((h - h_min) / max(0.001, h_max - h_min), 0.0, 1.0);
+
+    // Textura interna de energia holografica (pulsos longitudinais + micro-bandas horizontais)
+    float flow = 0.90 + 0.10 * sin(v_uv.x * 2.6 - u_time * 5.0);
+    float h_ribs = 0.93 + 0.07 * sin(hn * 30.0 + u_time * 2.4);
+    float v_grid = 0.96 + 0.04 * sin(v_uv.x * 14.0);
+
+    // Corpo semitransparente calibrado (~46% a 56% de opacidade para enxergar grade e motos atras)
+    float mid_dip = 0.46 + 0.10 * pow(abs(hn - 0.50) * 2.0, 1.8);
+
+    // Bordas superior e inferior luminosas finas e bem definidas (acompanham o funil na saida do emissor)
+    float top_edge = smoothstep(0.925, 0.992, hn);
+    float top_halo = exp(-(1.0 - hn) * 20.0);
+    float bot_edge = exp(-hn * 26.0);
+    float bot_halo = exp(-hn * 11.0);
+
+    float alpha = clamp((mid_dip + top_edge * 0.42 + bot_edge * 0.34) * u_intensity * flicker_mod, 0.0, 0.94);
+
+    vec3 body_col = base_col * (0.88 * flow * h_ribs * v_grid);
+    vec3 rail_col = mix(base_col * 1.24, vec3(1.0, 1.0, 1.0), 0.34);
+
+    // Blending pre-multiplicado: translucidez real no corpo + brilho nitido nas duas bordas
+    vec3 out_rgb = body_col * alpha
+        + rail_col * (top_edge * 0.52 + top_halo * 0.14 + bot_edge * 0.42 + bot_halo * 0.10)
+        * u_intensity * flicker_mod;
+
+    gl_FragColor = vec4(out_rgb, alpha);
 }
 """
 
@@ -255,6 +302,13 @@ class RibbonBuilder:
     def indices(self) -> list[int]:
         """Lista plana dos índices de triângulos."""
         return self._indices
+
+    @property
+    def tip_u(self) -> float:
+        """Comprimento acumulado `u` da ponta ativa quando há uma única polilinha contínua."""
+        if not self._cum_dist or len(self._polylines) != 1:
+            return -1.0
+        return float(self._cum_dist[-1])
 
     def reset(self, color: tuple[float, float, float] | None = None) -> None:
         """Limpa toda a geometria mantendo parâmetros de configuração."""
@@ -521,8 +575,8 @@ class RibbonBuilder:
         self._verts[base + 0] = (wx - nx * hw, wy - ny * hw, z0, r, g, b, 0.72, u, 0.0)
         self._verts[base + 1] = (wx + nx * hw, wy + ny * hw, z0, r, g, b, 0.72, u, 0.0)
         self._verts[base + 2] = (wx, wy, z0, core_r, core_g, core_b, 1.0, u, 0.0)
-        self._verts[base + 3] = (wx, wy, z1, r, g, b, 0.65, u, mid_v)
-        self._verts[base + 4] = (wx, wy, z2, r * 0.35, g * 0.35, b * 0.35, 0.0, u, 1.0)
+        self._verts[base + 3] = (wx, wy, z1, r, g, b, 0.52, u, mid_v)
+        self._verts[base + 4] = (wx, wy, z2, core_r, core_g, core_b, 0.90, u, 1.0)
 
     def _append_segment_indices(self, pt_a: int, pt_b: int) -> None:
         a = pt_a * VERTS_PER_POINT
@@ -595,6 +649,8 @@ class _PlayerTrail:
             self.np.setShaderInput("u_time", 0.0)
             self.np.setShaderInput("u_intensity", 1.0)
             self.np.setShaderInput("u_flicker", 0.0)
+            self.np.setShaderInput("u_head_u", -1.0)
+            self.np.setShaderInput("u_trail_color", color)
 
     def reset(self, color: tuple[float, float, float]) -> None:
         self.color = color
@@ -609,6 +665,8 @@ class _PlayerTrail:
         if self._has_shader:
             self.np.setShaderInput("u_intensity", 1.0)
             self.np.setShaderInput("u_flicker", 0.0)
+            self.np.setShaderInput("u_head_u", -1.0)
+            self.np.setShaderInput("u_trail_color", color)
         else:
             self.np.clearColorScale()
 
@@ -675,6 +733,7 @@ class _PlayerTrail:
             self.np.setShaderInput("u_time", elapsed_time)
             self.np.setShaderInput("u_intensity", self.intensity)
             self.np.setShaderInput("u_flicker", flicker)
+            self.np.setShaderInput("u_head_u", self.builder.tip_u if not self.eliminated else -1.0)
         else:
             if self.eliminated:
                 c = self.intensity
@@ -707,19 +766,12 @@ class TrailManager:
             self._init_panda(base)
 
     def _init_panda(self, base) -> None:
-        from panda3d.core import ColorBlendAttrib, Shader
+        from panda3d.core import ColorBlendAttrib, Shader, TransparencyAttrib
 
         self._root = base.render.attachNewNode("trails_root")
         self._root.setLightOff()
         self._root.setTwoSided(True)
         self._root.setDepthWrite(False)
-        self._root.setAttrib(
-            ColorBlendAttrib.make(
-                ColorBlendAttrib.MAdd,
-                ColorBlendAttrib.OIncomingAlpha,
-                ColorBlendAttrib.OOne,
-            )
-        )
         self._root.setBin("transparent", 10)
 
         if self.quality != "low":
@@ -734,6 +786,18 @@ class TrailManager:
             except Exception as exc:
                 log.warning("Shader de rastro indisponível; usando cor por vértice: %s", exc)
                 self._shader = None
+
+        if self._shader is not None:
+            # Alpha pre-multiplicado: corpo verdadeiramente semitransparente (48-58%) + bordas neon
+            self._root.setAttrib(
+                ColorBlendAttrib.make(
+                    ColorBlendAttrib.MAdd,
+                    ColorBlendAttrib.OOne,
+                    ColorBlendAttrib.OOneMinusIncomingAlpha,
+                )
+            )
+        else:
+            self._root.setTransparency(TransparencyAttrib.MAlpha)
 
     def _grid_to_world(self, gx: float, gy: float) -> tuple[float, float]:
         if (

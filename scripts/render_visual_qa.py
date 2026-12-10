@@ -94,6 +94,15 @@ def _step_frames(
     """Avanca `count` frames completos e devolve o tempo medio de frame em ms."""
     t0 = time.monotonic()
     for _ in range(count):
+        for pid, pose in poses.items():
+            wx, wy = scene.grid_to_world(pose.x, pose.y)
+            if pose.alive:
+                fx.emit_curve_sparks(pid, (wx, wy), pose.heading_deg, pose.roll_deg, player_color(pid))
+                fx.emit_thruster_pulse(pid, (wx, wy), pose.heading_deg, pose.speed, player_color(pid))
+            else:
+                bike_st = frame.bikes.get(pid) if frame is not None else None
+                if bike_st is not None and bike_st.reason != "DISC":
+                    fx.emit_wreck_sparks(pid, (wx, wy), player_color(pid))
         bikes.apply(poses, frame=frame, dt=dt)
         trails.update(poses, frame)
         if hasattr(scene, "set_bike_lights") and hasattr(bikes, "active_bike_lights"):
@@ -198,14 +207,14 @@ def _build_showcase_state(scene: ArenaScene, bikes: BikeManager, trails: TrailMa
         cells[(gx, 7)] = 1
     for gy in range(7, 13):
         cells[(18, gy)] = 1
-    # Eliminated 2 (Verde): rastro abatido
+    # Eliminated 2 (Verde): rastro abatido continuo (sem sobrescrever Glitch)
     for gx in range(18, 25):
-        cells[(gx, 14)] = 2
-    # Glitch 3 (Magenta): rastro antes de desconectar
-    for gy in range(16, 11, -1):
+        cells[(gx, 15)] = 2
+    # Glitch 3 (Magenta): rastro antes de desconectar (limpo sobre piso escuro sem colidir com rastro amarelo)
+    for gy in range(14, 10, -1):
         cells[(22, gy)] = 3
 
-    heads = {0: (15, 13), 1: (18, 12), 2: (24, 14), 3: (22, 12)}
+    heads = {0: (15, 13), 1: (18, 12), 2: (24, 15), 3: (22, 11)}
     trails.reset(width, height)
     trails.rebuild_from_cells(cells, heads=heads)
 
@@ -220,8 +229,8 @@ def _build_showcase_state(scene: ArenaScene, bikes: BikeManager, trails: TrailMa
         bikes={
             0: BikeState(0, (15, 12), (15, 13), "D", True),
             1: BikeState(1, (18, 11), (18, 12), "D", True),
-            2: BikeState(2, (23, 14), (24, 14), "R", False, reason="TRAIL"),
-            3: BikeState(3, (22, 13), (22, 12), "U", False, reason="DISC"),
+            2: BikeState(2, (23, 15), (24, 15), "R", False, reason="TRAIL"),
+            3: BikeState(3, (22, 12), (22, 11), "U", False, reason="DISC"),
         },
         events=[],
         my_pid=0,
@@ -234,8 +243,8 @@ def _build_showcase_state(scene: ArenaScene, bikes: BikeManager, trails: TrailMa
     poses = {
         0: Pose(x=15.0, y=13.2, heading_deg=218.0, roll_deg=-20.0, speed=11.0, alive=True),
         1: Pose(x=18.2, y=12.4, heading_deg=180.0, roll_deg=0.0, speed=10.5, alive=True),
-        2: Pose(x=24.2, y=14.0, heading_deg=270.0, roll_deg=0.0, speed=0.0, alive=False),
-        3: Pose(x=22.0, y=11.8, heading_deg=0.0, roll_deg=0.0, speed=0.0, alive=False),
+        2: Pose(x=24.2, y=15.0, heading_deg=270.0, roll_deg=0.0, speed=0.0, alive=False),
+        3: Pose(x=22.0, y=10.8, heading_deg=0.0, roll_deg=0.0, speed=0.0, alive=False),
     }
 
     bikes.kill(2, "TRAIL")
@@ -243,7 +252,10 @@ def _build_showcase_state(scene: ArenaScene, bikes: BikeManager, trails: TrailMa
     bikes.kill(3, "DISC")
     trails.on_eliminated(3)
 
-    # Dispara faiscas de curva no player 0, explosao na moto abatida e glitch DISC na moto 3
+    # Dispara faiscas de curva + propulsor no player 0/1, faiscas residuais na abatida e glitch DISC
+    for pid_v in (0, 1):
+        wx_v, wy_v = scene.grid_to_world(poses[pid_v].x, poses[pid_v].y)
+        fx.emit_thruster_pulse(pid_v, (wx_v, wy_v), poses[pid_v].heading_deg, poses[pid_v].speed, player_color(pid_v))
     wx0, wy0 = scene.grid_to_world(poses[0].x, poses[0].y)
     fx.emit_curve_sparks(0, (wx0, wy0), poses[0].heading_deg, poses[0].roll_deg, player_color(0))
     wx2, wy2 = scene.grid_to_world(poses[2].x, poses[2].y)
@@ -342,9 +354,11 @@ def run_qa(
         trails.reset(40, 20)
         trails.rebuild_from_cells({(16, 10): 0, (17, 10): 0, (18, 10): 0, (19, 10): 0, (20, 10): 0}, heads={0: (20, 10)})
 
-        # Esconde HUD 2D para closes limpos A e B
+        # Esconde HUD 2D e etiqueta 3D apenas nos closes de estudio A e B (visiveis em C e D)
         if getattr(hud, "_root", None) is not None and not hud._root.isEmpty():
             hud._root.hide()
+        if 0 in bikes._bikes:
+            bikes._bikes[0].name_anchor.hide()
 
         wx_h, wy_h = scene.grid_to_world(20.0, 10.0)
         # Vista A: Close-up 3/4 frontal-lateral baixo mostrando moto + piloto + reflexo completo no piso

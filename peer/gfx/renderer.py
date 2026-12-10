@@ -434,7 +434,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
                     else:
                         fx.celebrate(None, (0.0, 0.0), WALL_COLOR)
 
-            # Faíscas em curvas acentuadas para motos vivas e faíscas residuais em carcaças abatidas
+            # Faíscas em curvas, pulso de propulsor e faíscas residuais em carcaças abatidas
             for pid, pose in poses.items():
                 wx, wy = scene.grid_to_world(pose.x, pose.y)
                 if pose.alive:
@@ -443,6 +443,13 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         (wx, wy),
                         pose.heading_deg,
                         pose.roll_deg,
+                        player_color(pid),
+                    )
+                    fx.emit_thruster_pulse(
+                        pid,
+                        (wx, wy),
+                        pose.heading_deg,
+                        pose.speed,
                         player_color(pid),
                     )
                 else:
