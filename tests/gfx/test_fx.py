@@ -191,6 +191,21 @@ class TestFxPoolingEPresets(unittest.TestCase):
         n2 = sim.emit_curve_sparks(0, (0.0, 0.0), 0.0, -22.0, (0.0, 0.9, 1.0))
         self.assertGreater(n2, 0)
 
+    def test_propulsor_e_faiscas_de_carcaca_respeitam_limites(self):
+        low = FxSimulation(quality="low", seed=5)
+        self.assertEqual(low.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 10.0, (0.0, 0.9, 1.0)), 0)
+
+        high = FxSimulation(quality="high", seed=5)
+        self.assertEqual(high.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 1.0, (0.0, 0.9, 1.0)), 0)
+        self.assertEqual(high.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 10.0, (0.0, 0.9, 1.0)), 1)
+        self.assertEqual(high.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 10.0, (0.0, 0.9, 1.0)), 0)
+        high.update(0.04)
+        self.assertEqual(high.emit_thruster_pulse(0, (0.0, 0.0), 270.0, 10.0, (0.0, 0.9, 1.0)), 1)
+
+        n_wreck = high.emit_wreck_sparks(2, (2.0, 2.0), (0.22, 1.0, 0.08))
+        self.assertGreater(n_wreck, 0)
+        self.assertEqual(high.emit_wreck_sparks(2, (2.0, 2.0), (0.22, 1.0, 0.08)), 0)
+
     def test_celebrate_vencedor_e_empate(self):
         scene = _FakeScene()
         fx = FxManager(base=None, scene=scene, quality="medium")

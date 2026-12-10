@@ -48,7 +48,7 @@ from peer.gfx.mesh_builder import (
     make_emissive_material,
     make_metallic_material,
 )
-from peer.gfx.palette import QUALITY_LEVELS, REFL_CAM_BIT, TAIL_OFFSET, player_color
+from peer.gfx.palette import QUALITY_LEVELS, REFL_CAM_BIT, player_color
 from peer.gfx.pilot import (
     PilotVisual,
     build_pilot,

@@ -11,7 +11,7 @@ import logging
 import math
 import random
 
-from peer.gfx.palette import CELL_SIZE, REFL_CAM_BIT, TAIL_OFFSET
+from peer.gfx.palette import CELL_SIZE, REFL_CAM_BIT
 
 log = logging.getLogger("dualnode.gfx.fx")
 

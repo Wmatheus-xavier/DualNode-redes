@@ -126,6 +126,12 @@ def _worker_bikes_offscreen(q) -> None:
         bm.set_meta(my_pid=0)
         assert not bm._bikes[0].highlight.isHidden()
         assert bm._bikes[1].highlight.isHidden()
+        # Piloto articulado acoplado + etiquetas e floor-FX ocultos da câmera de reflexo
+        assert bm._bikes[0].pilot is not None and not bm._bikes[0].pilot.root.isEmpty()
+        assert bm._bikes[0].name_anchor.isHidden(scene.refl_mask)
+        assert bm._bikes[0].ground_fx.isHidden(scene.refl_mask)
+        lights = bm.active_bike_lights(frame)
+        assert len(lights) == 2
         bm.destroy()
 
         # 4) kill colisão (apaga emissivos) e DISC (glitch + ocultação final)
@@ -148,6 +154,8 @@ def _worker_bikes_offscreen(q) -> None:
         assert v0.highlight.isHidden()
         assert tuple(v0.strips.getMaterial().getEmission()) == (0.0, 0.0, 0.0, 1.0)
         assert tuple(v0.rear_rim.getMaterial().getEmission()) == (0.0, 0.0, 0.0, 1.0)
+        assert v0.pilot is not None and not v0.pilot.root.isEmpty()
+        assert len(bm.active_bike_lights()) == 0
         v1 = bm._bikes[1]
         for _ in range(15):
             bm.apply(dead_poses, dt=0.05)
@@ -171,6 +179,45 @@ def _worker_bikes_offscreen(q) -> None:
         if scene is not None:
             scene.destroy()
         base.destroy()
+
+
+class TestMeshBuilderEPilotPuros(unittest.TestCase):
+    def test_mesh_builder_e_pilot_nao_importam_panda3d_no_topo(self):
+        for mod in ("peer.gfx.mesh_builder", "peer.gfx.pilot"):
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"import sys, {mod}; assert 'panda3d' not in sys.modules and 'direct' not in sys.modules",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"{mod}: {proc.stderr}")
+
+    def test_smooth_mesh_builder_gera_normais_unitarias_para_fora(self):
+        from peer.gfx.mesh_builder import SmoothMeshBuilder, catmull_rom_chain
+
+        chain = catmull_rom_chain([(0.0, 0.0, 0.0), (1.0, 0.0, 0.5), (2.0, 0.0, 0.0)], subdivs=3)
+        self.assertGreater(len(chain), 5)
+
+        mb = SmoothMeshBuilder("esfera_teste")
+        mb.add_ellipsoid((0.0, 0.0, 0.0), (0.2, 0.3, 0.2), segs_u=10, segs_v=6)
+        self.assertGreater(len(mb._tris), 20)
+        outward = 0
+        for a, b, c in mb._tris:
+            cx = (a[0] + b[0] + c[0]) / 3.0
+            cy = (a[1] + b[1] + c[1]) / 3.0
+            cz = (a[2] + b[2] + c[2]) / 3.0
+            ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+            vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+            nx = uy * vz - uz * vy
+            ny = uz * vx - ux * vz
+            nz = ux * vy - uy * vx
+            if (nx * cx + ny * cy + nz * cz) > 0.0:
+                outward += 1
+        self.assertEqual(outward, len(mb._tris))
 
 
 @unittest.skipUnless(gfx_mod.panda3d_disponivel(), "Panda3D indisponivel")

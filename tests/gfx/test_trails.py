@@ -285,6 +285,15 @@ class TestReconstructCellChains(unittest.TestCase):
         rb.reverse_current_polyline()
         self.assertEqual(rb.last_polyline_endpoints(), ((12.0, 5.0), (10.0, 5.0)))
 
+    def test_tip_u_reflete_comprimento_ativo_em_polilinha_unica(self):
+        rb = RibbonBuilder()
+        self.assertLess(rb.tip_u, 0.0)
+        rb.push_point(0.0, 0.0)
+        rb.push_point(3.5, 0.0)
+        self.assertAlmostEqual(rb.tip_u, 3.5, places=5)
+        rb.push_polyline([(10.0, 0.0), (12.0, 0.0)])
+        self.assertLess(rb.tip_u, 0.0)
+
 
 class TestTrailManagerOffscreen(unittest.TestCase):
     def test_ciclo_completo_com_panda3d_offscreen_isolado(self):
