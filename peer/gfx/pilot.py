@@ -80,6 +80,7 @@ class PilotVisual:
 
 # Pivôs anatômicos calibrados para postura agressiva ~58° colada ao tanque
 _HIP_PIVOT = (0.0, 0.036, 0.242)
+_HIP_PIVOT_REAL = (0.0, -0.065, 0.348)
 _HEAD_PIVOT_LOCAL = (0.0, 0.286, 0.168)  # mundo: (0.0, 0.322, 0.410)
 
 
@@ -151,6 +152,8 @@ def _loft_limb_chain(
 def _build_lower_body(
     nome: str,
     quality: str,
+    *,
+    real_cockpit: bool = False,
 ) -> tuple[object, object]:
     """Constrói pernas contínuas encaixadas no tanque + bota 12-pontos suave SOBRE a pedaleira."""
     segs = 14 if quality == "high" else (12 if quality == "medium" else 8)
@@ -161,27 +164,67 @@ def _build_lower_body(
     circ = SmoothMeshBuilder(f"{nome}_lower_circuits", crease_deg=60.0)
 
     for sx in (-1.0, 1.0):
-        # Perna contínua descendo suavemente até o colarinho da bota (zero degrau no tornozelo!)
-        leg_stations = [
-            (sx * 0.044, 0.032, 0.244, 0.037, 0.035),
-            (sx * 0.072, 0.095, 0.242, 0.039, 0.037),
-            (sx * 0.098, 0.168, 0.236, 0.033, 0.031),
-            (sx * 0.106, 0.220, 0.224, 0.029, 0.030),
-            (sx * 0.108, 0.192, 0.192, 0.028, 0.028),
-            (sx * 0.110, 0.116, 0.160, 0.026, 0.025),
-            (sx * 0.112, 0.044, 0.140, 0.022, 0.022),  # encaixa perfeitamente no cano da bota!
-        ]
-        _loft_limb_chain(suit, leg_stations, segs=segs, subdivs=subdiv)
+        if real_cockpit:
+            # Postura prone autentica TRON: quadril (-0.065, 0.348) -> coxa recuada até joelho (-0.185, 0.270) ->
+            # panturrilha afilada até a pedaleira traseira (±0.200, -0.435, 0.184)
+            leg_stations = [
+                (sx * 0.052, -0.065, 0.348, 0.041, 0.039),
+                (sx * 0.118, -0.118, 0.314, 0.039, 0.037),
+                (sx * 0.162, -0.182, 0.274, 0.034, 0.033),
+                (sx * 0.172, -0.212, 0.256, 0.032, 0.031),
+                (sx * 0.182, -0.275, 0.236, 0.031, 0.030),
+                (sx * 0.192, -0.350, 0.216, 0.026, 0.025),
+                (sx * 0.198, -0.415, 0.198, 0.022, 0.022),
+            ]
+            _loft_limb_chain(suit, leg_stations, segs=segs, subdivs=subdiv)
+            boot_ctrl = [
+                (-0.472, 0.182, 0.210, 0.020, 0.021),
+                (-0.438, 0.178, 0.216, 0.023, 0.025),
+                (-0.398, 0.180, 0.208, 0.022, 0.020),
+                (-0.360, 0.184, 0.198, 0.015, 0.013),
+            ]
+            bx_c = sx * 0.200
+            leg_circ_pts = [
+                (sx * 0.088, -0.062, 0.354),
+                (sx * 0.148, -0.118, 0.318),
+                (sx * 0.190, -0.182, 0.276),
+                (sx * 0.198, -0.214, 0.258),
+                (sx * 0.208, -0.278, 0.238),
+                (sx * 0.214, -0.352, 0.218),
+                (sx * 0.216, -0.415, 0.199),
+                (sx * 0.216, -0.435, 0.196),
+            ]
+        else:
+            # Perna contínua descendo suavemente até o colarinho da bota (zero degrau no tornozelo!)
+            leg_stations = [
+                (sx * 0.044, 0.032, 0.244, 0.037, 0.035),
+                (sx * 0.072, 0.095, 0.242, 0.039, 0.037),
+                (sx * 0.098, 0.168, 0.236, 0.033, 0.031),
+                (sx * 0.106, 0.220, 0.224, 0.029, 0.030),
+                (sx * 0.108, 0.192, 0.192, 0.028, 0.028),
+                (sx * 0.110, 0.116, 0.160, 0.026, 0.025),
+                (sx * 0.112, 0.044, 0.140, 0.022, 0.022),  # encaixa perfeitamente no cano da bota!
+            ]
+            _loft_limb_chain(suit, leg_stations, segs=segs, subdivs=subdiv)
+            boot_ctrl = [
+                (0.024, 0.130, 0.156, 0.017, 0.019),
+                (0.044, 0.125, 0.160, 0.022, 0.023),
+                (0.078, 0.127, 0.152, 0.021, 0.019),
+                (0.110, 0.130, 0.143, 0.014, 0.011),
+            ]
+            bx_c = sx * 0.112
+            leg_circ_pts = [
+                (sx * 0.084, 0.036, 0.252),
+                (sx * 0.114, 0.098, 0.248),
+                (sx * 0.135, 0.168, 0.240),
+                (sx * 0.138, 0.218, 0.224),
+                (sx * 0.139, 0.184, 0.190),
+                (sx * 0.138, 0.116, 0.162),
+                (sx * 0.136, 0.052, 0.143),
+                (sx * 0.134, 0.094, 0.137),
+            ]
 
-        # Bota esportiva em perfil arredondado de 12 pontos apoiada *SOBRE* a pedaleira (z_bot=0.125)
-        boot_ctrl = [
-            (0.024, 0.130, 0.156, 0.017, 0.019),  # calcanhar arredondado (folga limpa da roda!)
-            (0.044, 0.125, 0.160, 0.022, 0.023),  # cano/arco apoiado direto sobre a pedaleira
-            (0.078, 0.127, 0.152, 0.021, 0.019),  # peito do pé
-            (0.110, 0.130, 0.143, 0.014, 0.011),  # bico aerodinâmico
-        ]
         dense_boot = catmull_rom_chain(boot_ctrl, subdivs=subdiv)
-        bx_c = sx * 0.112
         boot_rings = []
         for by, zb, zt, hwb, hwt in dense_boot:
             zm = zb + (zt - zb) * 0.52
@@ -205,20 +248,10 @@ def _build_lower_body(
         suit.add_loft(boot_rings, closed_u=True, cap_start=True, cap_end=True, flip=True)
 
         # Circuito neon 100% externo ao longo de TODA a coxa, joelho, canela e bota (nunca enterrado!)
-        leg_circ = catmull_rom_chain(
-            [
-                (sx * 0.084, 0.036, 0.252),  # quadril externo (0.044 + 0.037 + 0.003)
-                (sx * 0.114, 0.098, 0.248),  # coxa externa (0.072 + 0.039 + 0.003)
-                (sx * 0.135, 0.168, 0.240),  # coxa distal externa (0.098 + 0.033 + 0.004)
-                (sx * 0.138, 0.218, 0.224),  # contorno suave do joelho
-                (sx * 0.139, 0.184, 0.190),  # saída do joelho
-                (sx * 0.138, 0.116, 0.162),  # lateral da canela
-                (sx * 0.136, 0.052, 0.143),  # tornozelo
-                (sx * 0.134, 0.094, 0.137),  # lateral da bota
-            ],
-            subdivs=2,
-        )
-        c_rad = [0.0014 if (i == 0 or i == len(leg_circ) - 1) else 0.0026 for i in range(len(leg_circ))]
+        leg_circ = catmull_rom_chain(leg_circ_pts, subdivs=2)
+        end_r = 0.0010 if real_cockpit else 0.0014
+        mid_r = 0.0018 if real_cockpit else 0.0028
+        c_rad = [end_r if (i == 0 or i == len(leg_circ) - 1) else mid_r for i in range(len(leg_circ))]
         circ.add_tube(leg_circ, c_rad, segs=t_segs)
 
     return suit.build(), circ.build()
@@ -227,6 +260,8 @@ def _build_lower_body(
 def _build_upper_body(
     nome: str,
     quality: str,
+    *,
+    real_cockpit: bool = False,
 ) -> tuple[object, object]:
     """Constrói tronco 12-pontos em tuck ~58°, disco sólido dorsal, braços suaves e circuitos visíveis.
 
@@ -307,39 +342,63 @@ def _build_upper_body(
 
     # 3) Braços contínuos com proporção real (braço superior ~0.104m >= antebraço ~0.094m) e cotovelo suave!
     for sx in (-1.0, 1.0):
-        arm_stations = [
-            (sx * 0.088, 0.210, 0.148, 0.032, 0.030),  # encaixe deltoide/ombro
-            (sx * 0.112, 0.204, 0.136, 0.028, 0.027),  # ombro externo
-            (sx * 0.125, 0.194, 0.096, 0.024, 0.023),  # bíceps / braço superior
-            (sx * 0.130, 0.184, 0.056, 0.022, 0.021),  # cotovelo aberto e suave (zero dobra/vinco!)
-            (sx * 0.126, 0.228, 0.065, 0.021, 0.020),  # antebraço / manopla
-            (sx * 0.116, 0.270, 0.075, 0.019, 0.018),  # pulso fundido suavemente na luva
-        ]
-        _loft_limb_chain(suit, arm_stations, segs=segs, subdivs=subdiv)
+        if real_cockpit:
+            # Estende os braços até os punhos do guidão real da TRON MOTO SDC (±0.20, +0.352, 0.403 -> local ±0.176, 0.370, 0.050)
+            arm_stations = [
+                (sx * 0.092, 0.210, 0.148, 0.033, 0.031),
+                (sx * 0.122, 0.214, 0.132, 0.029, 0.028),
+                (sx * 0.144, 0.242, 0.092, 0.025, 0.024),
+                (sx * 0.156, 0.275, 0.058, 0.023, 0.022),
+                (sx * 0.166, 0.320, 0.054, 0.021, 0.020),
+                (sx * 0.176, 0.370, 0.050, 0.020, 0.019),
+            ]
+            _loft_limb_chain(suit, arm_stations, segs=segs, subdivs=subdiv)
+            suit.add_capsule(
+                (sx * 0.160, 0.378, 0.052),
+                (sx * 0.188, 0.362, 0.048),
+                0.020,
+                0.019,
+                segs=segs,
+                cap_rings=3,
+            )
+            arm_circ_pts = [
+                (sx * 0.036, 0.256, 0.168),
+                (sx * 0.088, 0.234, 0.156),
+                (sx * 0.132, 0.216, 0.148),
+                (sx * 0.168, 0.242, 0.094),
+                (sx * 0.178, 0.275, 0.058),
+                (sx * 0.186, 0.320, 0.056),
+                (sx * 0.192, 0.366, 0.052),
+            ]
+        else:
+            arm_stations = [
+                (sx * 0.088, 0.210, 0.148, 0.032, 0.030),
+                (sx * 0.112, 0.204, 0.136, 0.028, 0.027),
+                (sx * 0.125, 0.194, 0.096, 0.024, 0.023),
+                (sx * 0.130, 0.184, 0.056, 0.022, 0.021),
+                (sx * 0.126, 0.228, 0.065, 0.021, 0.020),
+                (sx * 0.116, 0.270, 0.075, 0.019, 0.018),
+            ]
+            _loft_limb_chain(suit, arm_stations, segs=segs, subdivs=subdiv)
+            suit.add_capsule(
+                (sx * 0.096, 0.288, 0.084),
+                (sx * 0.128, 0.262, 0.071),
+                0.0185,
+                0.0175,
+                segs=segs,
+                cap_rings=3,
+            )
+            arm_circ_pts = [
+                (sx * 0.036, 0.256, 0.168),
+                (sx * 0.082, 0.232, 0.156),
+                (sx * 0.122, 0.206, 0.152),
+                (sx * 0.151, 0.194, 0.098),
+                (sx * 0.154, 0.184, 0.056),
+                (sx * 0.149, 0.228, 0.066),
+                (sx * 0.136, 0.268, 0.075),
+            ]
 
-        # Luva coaxial envolvendo firmemente o punho do guidão clip-on
-        suit.add_capsule(
-            (sx * 0.096, 0.288, 0.084),
-            (sx * 0.128, 0.262, 0.071),
-            0.0185,
-            0.0175,
-            segs=segs,
-            cap_rings=3,
-        )
-
-        # Circuito neon 100% VISÍVEL: clavícula/peitoral lateral -> topo do ombro -> braço externo -> antebraço -> luva!
-        chest_to_arm = catmull_rom_chain(
-            [
-                (sx * 0.036, 0.256, 0.168),  # clavícula frontal visível em 3/4
-                (sx * 0.082, 0.232, 0.156),  # peitoral superior / deltoide anterior
-                (sx * 0.122, 0.206, 0.152),  # topo externo do ombro (bem fora da malha!)
-                (sx * 0.151, 0.194, 0.098),  # face externa do braço superior (0.125 + 0.024 + 0.002)
-                (sx * 0.154, 0.184, 0.056),  # face externa do cotovelo (0.130 + 0.022 + 0.002)
-                (sx * 0.149, 0.228, 0.066),  # face externa do antebraço (0.126 + 0.021 + 0.002)
-                (sx * 0.136, 0.268, 0.075),  # punho da luva
-            ],
-            subdivs=2,
-        )
+        chest_to_arm = catmull_rom_chain(arm_circ_pts, subdivs=2)
         ca_rad = [0.0014 if (i == 0 or i == len(chest_to_arm) - 1) else 0.0026 for i in range(len(chest_to_arm))]
         circ.add_tube(chest_to_arm, ca_rad, segs=t_segs)
 
@@ -487,18 +546,25 @@ def build_pilot(
     quality: str,
     *,
     bike_shader=None,
+    real_cockpit: bool = False,
 ) -> PilotVisual:
     """Constrói e acopla o piloto articulado completo sob `parent` (`body_pivot`)."""
     rgb = (float(color[0]), float(color[1]), float(color[2]))
     root = parent.attachNewNode(f"bike_{pid}_pilot")
 
-    lower_suit, lower_circuits = _build_lower_body(f"bike_{pid}_pilot", quality)
+    lower_suit, lower_circuits = _build_lower_body(
+        f"bike_{pid}_pilot", quality, real_cockpit=real_cockpit
+    )
     lower_suit.reparentTo(root)
     lower_circuits.reparentTo(root)
 
     torso_pivot = root.attachNewNode(f"bike_{pid}_pilot_torso")
-    torso_pivot.setPos(*_HIP_PIVOT)
-    suit_armor, upper_circuits = _build_upper_body(f"bike_{pid}_pilot", quality)
+    torso_pivot.setPos(*(_HIP_PIVOT_REAL if real_cockpit else _HIP_PIVOT))
+    if real_cockpit:
+        torso_pivot.setScale(1.12, 1.12, 1.10)
+    suit_armor, upper_circuits = _build_upper_body(
+        f"bike_{pid}_pilot", quality, real_cockpit=real_cockpit
+    )
     suit_armor.reparentTo(torso_pivot)
     upper_circuits.reparentTo(torso_pivot)
 

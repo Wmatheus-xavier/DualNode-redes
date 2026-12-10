@@ -242,7 +242,7 @@ def _build_showcase_state(scene: ArenaScene, bikes: BikeManager, trails: TrailMa
 
     # Moto 0 e Moto 1 lado a lado em alta velocidade (+X, heading=270), alinhadas com target_look.jpg
     poses = {
-        0: Pose(x=21.2, y=10.2, heading_deg=270.0, roll_deg=-6.0, speed=14.0, alive=True),
+        0: Pose(x=21.2, y=10.0, heading_deg=270.0, roll_deg=-6.0, speed=14.0, alive=True),
         1: Pose(x=22.4, y=9.05, heading_deg=270.0, roll_deg=4.0, speed=14.0, alive=True),
         2: Pose(x=28.4, y=5.0, heading_deg=270.0, roll_deg=0.0, speed=12.0, alive=True),
         3: Pose(x=27.0, y=16.2, heading_deg=180.0, roll_deg=-12.0, speed=12.0, alive=True),
@@ -321,6 +321,7 @@ def run_qa(
             hud._root.show()
         rig = CameraRig(base, scene)
         rig.set_mode("CHASE")
+        hud.set_camera_mode("CHASE")
         for _ in range(10):
             rig.update(0.05, frame_a, poses_a)
         # Garante enquadramento baixo proximo ao chao mesmo se CameraRig ainda estiver na Fase 0

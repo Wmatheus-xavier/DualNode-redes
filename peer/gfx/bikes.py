@@ -42,6 +42,7 @@ from panda3d.core import (
     TransparencyAttrib,
 )
 
+from peer.gfx.bike_asset import load_moto_template
 from peer.gfx.mesh_builder import (
     SmoothMeshBuilder,
     catmull_rom_chain,
@@ -250,6 +251,52 @@ void main() {
     vec3 col = mix(u_accent_col, vec3(0.55, 0.98, 1.0), 0.48) * u_tint_scale.rgb * (0.72 + 0.72 * scan);
     float alpha = clamp((0.48 + 0.48 * scan) * u_tint_scale.a * (1.0 - u_glitch * 0.18), 0.32, 0.95);
     gl_FragColor = vec4(col, alpha);
+}
+"""
+
+_REAL_NEON_VERT = """#version 120
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform mat3 p3d_NormalMatrix;
+uniform mat4 p3d_ModelViewMatrix;
+
+attribute vec4 p3d_Vertex;
+attribute vec3 p3d_Normal;
+
+varying vec3 v_view_pos;
+varying vec3 v_view_n;
+varying vec3 v_local_pos;
+
+void main() {
+    vec4 mv_pos = p3d_ModelViewMatrix * p3d_Vertex;
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    v_view_pos = mv_pos.xyz;
+    v_view_n = normalize(p3d_NormalMatrix * p3d_Normal);
+    v_local_pos = p3d_Vertex.xyz;
+}
+"""
+
+_REAL_NEON_FRAG = """#version 120
+uniform vec3 u_neon_color;
+uniform float u_intensity;
+uniform float u_time;
+uniform float u_damage;
+
+varying vec3 v_view_pos;
+varying vec3 v_view_n;
+varying vec3 v_local_pos;
+
+void main() {
+    vec3 V = normalize(-v_view_pos);
+    vec3 N = normalize(v_view_n);
+    if (!gl_FrontFacing) N = -N;
+    float fres = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 1.6);
+    float pulse = 0.95 + 0.05 * sin(u_time * 4.5 + v_local_pos.y * 3.0);
+    vec3 hot_core = mix(u_neon_color, vec3(1.0, 1.0, 1.0), 0.10 + 0.14 * fres);
+    vec3 col = hot_core * (u_intensity * pulse * (1.0 - 0.88 * u_damage));
+    if (u_damage > 0.5) {
+        col = vec3(0.06, 0.07, 0.09);
+    }
+    gl_FragColor = vec4(col, 1.0);
 }
 """
 
@@ -809,12 +856,15 @@ class _BikeVisual:
     alive: bool = True
     dead_reason: str | None = None
     glitch_t: float = 0.0
+    is_real_asset: bool = False
+    real_chassis_nodes: tuple[NodePath, ...] = ()
+    real_neon_nodes: tuple[NodePath, ...] = ()
 
 
 class BikeManager:
     """Cria, orienta, inclina e destrói as motos 3D cinematográficas no grafo de cena."""
 
-    def __init__(self, base, scene, quality: str = "medium") -> None:
+    def __init__(self, base, scene, quality: str = "medium", *, use_real_asset: bool = True) -> None:
         self.base = base
         self.scene = scene
         q = str(quality or "medium").strip().lower()
@@ -827,6 +877,7 @@ class BikeManager:
         self._names: dict[int, str] = {}
         self._anim_t: float = 0.0
         self._last_apply_mono: float | None = None
+        self._last_camera_mode: str = "OVERVIEW"
 
         self._refl_mask = getattr(scene, "refl_mask", BitMask32.bit(REFL_CAM_BIT))
         self._tex_glow = _tex_underglow()
@@ -837,18 +888,29 @@ class BikeManager:
         self._mat_emissive_dead = Material()
         self._mat_emissive_dead.setEmission((0.0, 0.0, 0.0, 1.0))
 
+        self._real_template = (
+            load_moto_template(getattr(base, "loader", None))
+            if use_real_asset
+            else None
+        )
+
         self._bike_shader = None
         self._glitch_emissive_shader = None
+        self._real_neon_shader = None
         if self.quality != "low" and getattr(scene, "_use_glsl", False):
             try:
                 self._bike_shader = Shader.make(Shader.SL_GLSL, _BIKE_VERT, _BIKE_FRAG)
                 self._glitch_emissive_shader = Shader.make(
                     Shader.SL_GLSL, _BIKE_VERT, _GLITCH_EMISSIVE_FRAG
                 )
+                self._real_neon_shader = Shader.make(
+                    Shader.SL_GLSL, _REAL_NEON_VERT, _REAL_NEON_FRAG
+                )
             except Exception as exc:
                 _log.warning("Shader metálico de moto indisponível; usando material fixo: %s", exc)
                 self._bike_shader = None
                 self._glitch_emissive_shader = None
+                self._real_neon_shader = None
 
     def set_meta(
         self,
@@ -906,104 +968,201 @@ class BikeManager:
         name_anchor.setPos(0.0, 0.16, 0.60)
         name_anchor.hide(self._refl_mask)
 
-        chassis = _build_sculpted_chassis(f"bike_{pid}_chassis", self.quality)
-        chassis.reparentTo(body_pivot)
-        chassis.setMaterial(self._mat_chassis_alive, 1)
-        chassis.setColorScale(0.95, 0.98, 1.0, 1.0)
-        self._apply_metallic_shader(
-            chassis,
-            base_col=(0.075, 0.096, 0.145),
-            accent_col=rgb,
-            shininess=115.0,
-            is_tire=False,
-        )
+        if self._real_template is not None:
+            model_inst = body_pivot.attachNewNode(f"bike_{pid}_real_asset")
+            self._real_template.copyTo(model_inst)
 
-        canopy = _build_canopy(f"bike_{pid}_canopy", self.quality)
-        canopy.reparentTo(body_pivot)
-        canopy.setTransparency(TransparencyAttrib.MAlpha)
-        canopy.setDepthWrite(False)
-        canopy.setBin("transparent", 20)
-        canopy.setColor(
-            0.06 + 0.24 * rgb[0],
-            0.10 + 0.24 * rgb[1],
-            0.16 + 0.30 * rgb[2],
-            0.42,
-        )
+            glossy_nodes = list(model_inst.findAllMatches("**/body_glossy"))
+            matte_nodes = list(model_inst.findAllMatches("**/body_matte"))
+            fer_nodes = list(model_inst.findAllMatches("**/metal_fer"))
+            neon_nodes = list(model_inst.findAllMatches("**/neon_emissive"))
 
-        strips = _build_neon_strips(f"bike_{pid}_strips", self.quality)
-        strips.reparentTo(body_pivot)
-        strips.setLightOff()
-        strips.setMaterial(_make_emissive_material(rgb, 1.32), 1)
-        strips.setColor(rgb[0], rgb[1], rgb[2], 1.0)
+            real_chassis_nodes = tuple(glossy_nodes + matte_nodes + fer_nodes)
+            real_neon_nodes = tuple(neon_nodes)
 
-        headlight = _build_headlight_bar(f"bike_{pid}_headlight")
-        headlight.reparentTo(body_pivot)
-        headlight.setLightOff()
-        hl_col = (
-            min(1.0, 0.65 + 0.35 * rgb[0]),
-            min(1.0, 0.68 + 0.32 * rgb[1]),
-            min(1.0, 0.72 + 0.28 * rgb[2]),
-        )
-        headlight.setMaterial(_make_emissive_material(hl_col, 1.45), 1)
-        headlight.setColor(hl_col[0], hl_col[1], hl_col[2], 1.0)
+            for gn in glossy_nodes:
+                gn.setMaterial(self._mat_chassis_alive, 1)
+                self._apply_metallic_shader(
+                    gn,
+                    base_col=(0.014, 0.016, 0.022),
+                    accent_col=(rgb[0] * 0.28, rgb[1] * 0.28, rgb[2] * 0.28),
+                    shininess=148.0,
+                    is_tire=False,
+                )
+            for mn in matte_nodes:
+                mn.setMaterial(self._mat_chassis_alive, 1)
+                self._apply_metallic_shader(
+                    mn,
+                    base_col=(0.008, 0.009, 0.012),
+                    accent_col=(0.04, 0.06, 0.08),
+                    shininess=18.0,
+                    is_tire=True,
+                )
+            for fn in fer_nodes:
+                fn.setMaterial(self._mat_chassis_alive, 1)
+                self._apply_metallic_shader(
+                    fn,
+                    base_col=(0.14, 0.16, 0.20),
+                    accent_col=(0.22, 0.28, 0.34),
+                    shininess=88.0,
+                    is_tire=False,
+                )
 
-        # Propulsor ancorado exatamente na boca do emissor traseiro (escala sem nunca desgrudar!)
-        thruster = _build_thruster_plume(f"bike_{pid}_thruster")
-        thruster.reparentTo(body_pivot)
-        thruster.setPos(0.0, -0.402, 0.165)
-        thruster.setLightOff()
-        thruster.setDepthWrite(False)
-        thruster.setTwoSided(True)
-        thruster.setAttrib(
-            ColorBlendAttrib.make(
-                ColorBlendAttrib.MAdd,
-                ColorBlendAttrib.OIncomingAlpha,
-                ColorBlendAttrib.OOne,
+            neon_mat = _make_emissive_material(rgb, 1.48)
+            for nn in neon_nodes:
+                nn.setLightOff()
+                nn.setMaterial(neon_mat, 1)
+                nn.setColor(rgb[0], rgb[1], rgb[2], 1.0)
+                if self._real_neon_shader is not None:
+                    nn.setShader(self._real_neon_shader)
+                    nn.setShaderInput("u_neon_color", rgb)
+                    nn.setShaderInput("u_intensity", 1.28)
+                    nn.setShaderInput("u_time", 0.0)
+                    nn.setShaderInput("u_damage", 0.0)
+
+            chassis = glossy_nodes[0] if glossy_nodes else model_inst
+            canopy = body_pivot.attachNewNode(f"bike_{pid}_canopy_dummy")
+            canopy.hide()
+            strips = neon_nodes[0] if neon_nodes else model_inst
+            rear_rim = strips
+            front_rim = strips
+            front_wheel = body_pivot.attachNewNode(f"bike_{pid}_front_wheel_dummy")
+            rear_wheel = body_pivot.attachNewNode(f"bike_{pid}_rear_wheel_dummy")
+            front_tire = NodePath()
+            rear_tire = NodePath()
+            headlight = _build_headlight_bar(f"bike_{pid}_headlight")
+            headlight.reparentTo(body_pivot)
+            headlight.setPos(0.0, 0.005, 0.025)
+            headlight.setLightOff()
+            hl_col = (
+                min(1.0, 0.65 + 0.35 * rgb[0]),
+                min(1.0, 0.68 + 0.32 * rgb[1]),
+                min(1.0, 0.72 + 0.28 * rgb[2]),
             )
-        )
-        thruster.setBin("transparent", 16)
-        thruster.setColor(
-            min(1.0, rgb[0] * 0.62 + 0.38),
-            min(1.0, rgb[1] * 0.62 + 0.38),
-            min(1.0, rgb[2] * 0.62 + 0.38),
-            0.84,
-        )
-
-        rear_wheel, rear_rim = _build_hubless_wheel(
-            f"bike_{pid}_rear_wheel", _WHEEL_REAR_R, _WHEEL_REAR_HW, _WHEEL_REAR_IN, segs
-        )
-        rear_wheel.reparentTo(body_pivot)
-        rear_wheel.setPos(0.0, _WHEEL_REAR_Y, _WHEEL_REAR_R)
-        rear_tire = rear_wheel.find(f"**/bike_{pid}_rear_wheel_tire")
-        if not rear_tire.isEmpty():
+            headlight.setMaterial(_make_emissive_material(hl_col, 1.45), 1)
+            headlight.setColor(hl_col[0], hl_col[1], hl_col[2], 1.0)
+            thruster = _build_thruster_plume(f"bike_{pid}_thruster")
+            thruster.reparentTo(body_pivot)
+            thruster.setPos(0.0, -0.735, 0.22)
+            thruster.setLightOff()
+            thruster.setDepthWrite(False)
+            thruster.setTwoSided(True)
+            thruster.setAttrib(
+                ColorBlendAttrib.make(
+                    ColorBlendAttrib.MAdd,
+                    ColorBlendAttrib.OIncomingAlpha,
+                    ColorBlendAttrib.OOne,
+                )
+            )
+            thruster.setBin("transparent", 16)
+            thruster.setColor(
+                min(1.0, rgb[0] * 0.62 + 0.38),
+                min(1.0, rgb[1] * 0.62 + 0.38),
+                min(1.0, rgb[2] * 0.62 + 0.38),
+                0.84,
+            )
+            is_real_asset = True
+        else:
+            real_chassis_nodes = ()
+            real_neon_nodes = ()
+            is_real_asset = False
+            chassis = _build_sculpted_chassis(f"bike_{pid}_chassis", self.quality)
+            chassis.reparentTo(body_pivot)
+            chassis.setMaterial(self._mat_chassis_alive, 1)
+            chassis.setColorScale(0.95, 0.98, 1.0, 1.0)
             self._apply_metallic_shader(
-                rear_tire,
-                base_col=(0.036, 0.042, 0.056),
+                chassis,
+                base_col=(0.075, 0.096, 0.145),
                 accent_col=rgb,
-                shininess=14.0,
-                is_tire=True,
+                shininess=115.0,
+                is_tire=False,
             )
-        rear_rim.setLightOff()
-        rear_rim.setMaterial(_make_emissive_material(rgb, 1.28), 1)
-        rear_rim.setColor(rgb[0], rgb[1], rgb[2], 1.0)
 
-        front_wheel, front_rim = _build_hubless_wheel(
-            f"bike_{pid}_front_wheel", _WHEEL_FRONT_R, _WHEEL_FRONT_HW, _WHEEL_FRONT_IN, segs
-        )
-        front_wheel.reparentTo(body_pivot)
-        front_wheel.setPos(0.0, _WHEEL_FRONT_Y, _WHEEL_FRONT_R)
-        front_tire = front_wheel.find(f"**/bike_{pid}_front_wheel_tire")
-        if not front_tire.isEmpty():
-            self._apply_metallic_shader(
-                front_tire,
-                base_col=(0.036, 0.042, 0.056),
-                accent_col=rgb,
-                shininess=14.0,
-                is_tire=True,
+            canopy = _build_canopy(f"bike_{pid}_canopy", self.quality)
+            canopy.reparentTo(body_pivot)
+            canopy.setTransparency(TransparencyAttrib.MAlpha)
+            canopy.setDepthWrite(False)
+            canopy.setBin("transparent", 20)
+            canopy.setColor(
+                0.06 + 0.24 * rgb[0],
+                0.10 + 0.24 * rgb[1],
+                0.16 + 0.30 * rgb[2],
+                0.42,
             )
-        front_rim.setLightOff()
-        front_rim.setMaterial(_make_emissive_material(rgb, 1.28), 1)
-        front_rim.setColor(rgb[0], rgb[1], rgb[2], 1.0)
+
+            strips = _build_neon_strips(f"bike_{pid}_strips", self.quality)
+            strips.reparentTo(body_pivot)
+            strips.setLightOff()
+            strips.setMaterial(_make_emissive_material(rgb, 1.32), 1)
+            strips.setColor(rgb[0], rgb[1], rgb[2], 1.0)
+
+            headlight = _build_headlight_bar(f"bike_{pid}_headlight")
+            headlight.reparentTo(body_pivot)
+            headlight.setLightOff()
+            hl_col = (
+                min(1.0, 0.65 + 0.35 * rgb[0]),
+                min(1.0, 0.68 + 0.32 * rgb[1]),
+                min(1.0, 0.72 + 0.28 * rgb[2]),
+            )
+            headlight.setMaterial(_make_emissive_material(hl_col, 1.45), 1)
+            headlight.setColor(hl_col[0], hl_col[1], hl_col[2], 1.0)
+
+            thruster = _build_thruster_plume(f"bike_{pid}_thruster")
+            thruster.reparentTo(body_pivot)
+            thruster.setPos(0.0, -0.402, 0.165)
+            thruster.setLightOff()
+            thruster.setDepthWrite(False)
+            thruster.setTwoSided(True)
+            thruster.setAttrib(
+                ColorBlendAttrib.make(
+                    ColorBlendAttrib.MAdd,
+                    ColorBlendAttrib.OIncomingAlpha,
+                    ColorBlendAttrib.OOne,
+                )
+            )
+            thruster.setBin("transparent", 16)
+            thruster.setColor(
+                min(1.0, rgb[0] * 0.62 + 0.38),
+                min(1.0, rgb[1] * 0.62 + 0.38),
+                min(1.0, rgb[2] * 0.62 + 0.38),
+                0.84,
+            )
+
+            rear_wheel, rear_rim = _build_hubless_wheel(
+                f"bike_{pid}_rear_wheel", _WHEEL_REAR_R, _WHEEL_REAR_HW, _WHEEL_REAR_IN, segs
+            )
+            rear_wheel.reparentTo(body_pivot)
+            rear_wheel.setPos(0.0, _WHEEL_REAR_Y, _WHEEL_REAR_R)
+            rear_tire = rear_wheel.find(f"**/bike_{pid}_rear_wheel_tire")
+            if not rear_tire.isEmpty():
+                self._apply_metallic_shader(
+                    rear_tire,
+                    base_col=(0.036, 0.042, 0.056),
+                    accent_col=rgb,
+                    shininess=14.0,
+                    is_tire=True,
+                )
+            rear_rim.setLightOff()
+            rear_rim.setMaterial(_make_emissive_material(rgb, 1.28), 1)
+            rear_rim.setColor(rgb[0], rgb[1], rgb[2], 1.0)
+
+            front_wheel, front_rim = _build_hubless_wheel(
+                f"bike_{pid}_front_wheel", _WHEEL_FRONT_R, _WHEEL_FRONT_HW, _WHEEL_FRONT_IN, segs
+            )
+            front_wheel.reparentTo(body_pivot)
+            front_wheel.setPos(0.0, _WHEEL_FRONT_Y, _WHEEL_FRONT_R)
+            front_tire = front_wheel.find(f"**/bike_{pid}_front_wheel_tire")
+            if not front_tire.isEmpty():
+                self._apply_metallic_shader(
+                    front_tire,
+                    base_col=(0.036, 0.042, 0.056),
+                    accent_col=rgb,
+                    shininess=14.0,
+                    is_tire=True,
+                )
+            front_rim.setLightOff()
+            front_rim.setMaterial(_make_emissive_material(rgb, 1.28), 1)
+            front_rim.setColor(rgb[0], rgb[1], rgb[2], 1.0)
 
         underglow = _build_textured_quad(
             f"bike_{pid}_underglow", -0.44, 0.44, -0.46, 0.78, self._tex_glow
@@ -1068,6 +1227,7 @@ class BikeManager:
             rgb,
             self.quality,
             bike_shader=self._bike_shader,
+            real_cockpit=is_real_asset,
         )
 
         vis = _BikeVisual(
@@ -1092,6 +1252,9 @@ class BikeManager:
             rear_tire=rear_tire if not rear_tire.isEmpty() else None,
             thruster=thruster,
             pilot=pilot,
+            is_real_asset=is_real_asset,
+            real_chassis_nodes=real_chassis_nodes,
+            real_neon_nodes=real_neon_nodes,
         )
         self._bikes[pid] = vis
         self._atualizar_etiqueta(vis)
@@ -1102,10 +1265,14 @@ class BikeManager:
         poses: dict[int, Pose],
         frame: FrameState | None = None,
         dt: float = 0.0,
+        camera_mode: str = "OVERVIEW",
     ) -> None:
-        """Atualiza posição, heading, roll, rotação das rodas hubless, pulso, propulsor e glitch."""
+        """Atualiza posição, heading, roll, rotação das rodas, pulso, propulsor e glitch."""
         if self._destroyed:
             return
+        cam_norm = str(camera_mode or "OVERVIEW").strip().upper()
+        cam_changed = cam_norm != self._last_camera_mode
+        self._last_camera_mode = cam_norm
         now_mono = time.monotonic()
         if dt > 0.0:
             eff_dt = min(float(dt), 0.15)
@@ -1131,14 +1298,17 @@ class BikeManager:
                     except (TypeError, ValueError):
                         continue
                 self._names = clean_names
-            if meta_mudou:
+            if meta_mudou or cam_changed:
                 self._sync_meta_visuals()
+        elif cam_changed:
+            self._sync_meta_visuals()
 
         for pid, pose in poses.items():
             vis = self._bikes.get(pid)
             if vis is None:
                 self.spawn(pid, player_color(pid))
                 vis = self._bikes[pid]
+                self._sync_label_visibility(vis)
 
             wx, wy = self.scene.grid_to_world(pose.x, pose.y)
             vis.root.setPos(wx, wy, 0.0)
@@ -1153,7 +1323,14 @@ class BikeManager:
                 self.kill(pid, reason)
 
             if self._bike_shader is not None:
-                vis.chassis.setShaderInput("u_time", self._anim_t)
+                if vis.is_real_asset:
+                    for cn in vis.real_chassis_nodes:
+                        cn.setShaderInput("u_time", self._anim_t)
+                    if self._real_neon_shader is not None:
+                        for nn in vis.real_neon_nodes:
+                            nn.setShaderInput("u_time", self._anim_t)
+                else:
+                    vis.chassis.setShaderInput("u_time", self._anim_t)
 
             if vis.alive:
                 update_pilot_pose(
@@ -1212,16 +1389,26 @@ class BikeManager:
             if vis.thruster is not None:
                 vis.thruster.hide()
             # Ativa holograma translúcido ordenado (armadura mantém depthWrite para silhueta nítida!)
-            for np in (vis.chassis, vis.front_wheel, vis.rear_wheel):
+            chassis_set = (
+                vis.real_chassis_nodes
+                if vis.is_real_asset
+                else (vis.chassis, vis.front_wheel, vis.rear_wheel)
+            )
+            emissive_set = (
+                tuple(vis.real_neon_nodes) + (vis.headlight,)
+                if vis.is_real_asset
+                else (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight)
+            )
+            for np in chassis_set:
                 np.setTransparency(TransparencyAttrib.MAlpha)
                 np.setDepthWrite(True)
                 np.setBin("transparent", 18)
-            for em in (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight):
+            for em in emissive_set:
                 em.setTransparency(TransparencyAttrib.MAlpha)
                 em.setDepthWrite(False)
                 em.setBin("transparent", 20)
             if self._glitch_emissive_shader is not None:
-                for em in (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight):
+                for em in emissive_set:
                     em.setShader(self._glitch_emissive_shader)
                     em.setShaderInput("u_accent_col", vis.color)
                     em.setShaderInput("u_tint_scale", (1.0, 1.0, 1.0, 0.85))
@@ -1240,25 +1427,36 @@ class BikeManager:
             return
 
         # Colisão (WALL, TRAIL, HEAD): destroço tombado chamuscado com fissuras incandescentes
-        vis.chassis.setMaterial(self._mat_chassis_dead, 1)
-        vis.chassis.setColorScale(0.58, 0.60, 0.66, 1.0)
-        if self._bike_shader is not None:
-            vis.chassis.setShaderInput("u_damage", 1.0)
-            for tire in (vis.front_tire, vis.rear_tire):
-                if tire is not None and not tire.isEmpty():
-                    tire.setShaderInput("u_damage", 1.0)
-        vis.canopy.setColor(0.10, 0.12, 0.16, 0.28)
+        if vis.is_real_asset:
+            for cn in vis.real_chassis_nodes:
+                cn.setMaterial(self._mat_chassis_dead, 1)
+                cn.setColorScale(0.58, 0.60, 0.66, 1.0)
+                if self._bike_shader is not None:
+                    cn.setShaderInput("u_damage", 1.0)
+            for nn in vis.real_neon_nodes:
+                nn.setMaterial(self._mat_emissive_dead, 1)
+                nn.setColor(0.15, 0.16, 0.20, 1.0)
+                if self._real_neon_shader is not None:
+                    nn.setShaderInput("u_damage", 1.0)
+        else:
+            vis.chassis.setMaterial(self._mat_chassis_dead, 1)
+            vis.chassis.setColorScale(0.58, 0.60, 0.66, 1.0)
+            if self._bike_shader is not None:
+                vis.chassis.setShaderInput("u_damage", 1.0)
+                for tire in (vis.front_tire, vis.rear_tire):
+                    if tire is not None and not tire.isEmpty():
+                        tire.setShaderInput("u_damage", 1.0)
+            vis.canopy.setColor(0.10, 0.12, 0.16, 0.28)
+            for em in (vis.strips, vis.front_rim, vis.rear_rim):
+                em.setMaterial(self._mat_emissive_dead, 1)
+                em.setColor(0.15, 0.16, 0.20, 1.0)
+                em.setColorScale(1.0, 1.0, 1.0, 1.0)
 
         # Postura inequívoca de destroço tombado sobre o piso (sem atravessar z=0)
         tilt = 58.0 if (pid % 2 == 0) else -58.0
         vis.body_pivot.setR(tilt)
         vis.body_pivot.setP(-7.0)
         vis.body_pivot.setZ(0.095)
-
-        for em in (vis.strips, vis.front_rim, vis.rear_rim):
-            em.setMaterial(self._mat_emissive_dead, 1)
-            em.setColor(0.15, 0.16, 0.20, 1.0)
-            em.setColorScale(1.0, 1.0, 1.0, 1.0)
 
         kill_pilot(
             vis.pilot,
@@ -1299,22 +1497,32 @@ class BikeManager:
 
         glitch_val = min(1.0, 0.50 + 0.50 * p)
         if self._bike_shader is not None:
-            vis.chassis.setShaderInput("u_glitch", glitch_val)
-            vis.chassis.setShaderInput("u_time", self._anim_t)
-            for tire in (vis.front_tire, vis.rear_tire):
-                if tire is not None and not tire.isEmpty():
-                    tire.setShaderInput("u_glitch", glitch_val)
-                    tire.setShaderInput("u_time", self._anim_t)
+            if vis.is_real_asset:
+                for cn in vis.real_chassis_nodes:
+                    cn.setShaderInput("u_glitch", glitch_val)
+                    cn.setShaderInput("u_time", self._anim_t)
+            else:
+                vis.chassis.setShaderInput("u_glitch", glitch_val)
+                vis.chassis.setShaderInput("u_time", self._anim_t)
+                for tire in (vis.front_tire, vis.rear_tire):
+                    if tire is not None and not tire.isEmpty():
+                        tire.setShaderInput("u_glitch", glitch_val)
+                        tire.setShaderInput("u_time", self._anim_t)
         alpha = max(0.32, 0.86 * (1.0 - p * 0.55))
         r, g, b = vis.color
         tint = (0.55, 0.98, 1.0, alpha) if (passo % 2 == 0) else (r * 0.6 + 0.4, g * 0.6 + 0.4, b * 0.6 + 0.4, alpha * 0.88)
+        emissive_set = (
+            tuple(vis.real_neon_nodes) + (vis.headlight,)
+            if vis.is_real_asset
+            else (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight)
+        )
         if self._glitch_emissive_shader is not None:
-            for em in (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight):
+            for em in emissive_set:
                 em.setShaderInput("u_glitch", glitch_val)
                 em.setShaderInput("u_time", self._anim_t)
                 em.setShaderInput("u_tint_scale", tint)
 
-        for em in (vis.strips, vis.front_rim, vis.rear_rim, vis.headlight):
+        for em in emissive_set:
             em.setColorScale(*tint)
         update_pilot_glitch(
             vis.pilot,
@@ -1330,10 +1538,20 @@ class BikeManager:
         if vis.name_np is not None:
             vis.name_np.setColorScale(0.92, 1.0, 1.0, max(0.90, alpha))
 
+    def _sync_label_visibility(self, vis: _BikeVisual) -> None:
+        if vis.name_np is None or vis.name_np.isEmpty():
+            return
+        is_me = self._my_pid is not None and vis.pid == self._my_pid
+        if self._last_camera_mode == "CHASE" and is_me:
+            vis.name_np.hide()
+        else:
+            vis.name_np.show()
+
     def _sync_meta_visuals(self) -> None:
         for vis in self._bikes.values():
             self._atualizar_etiqueta(vis)
             self._atualizar_destaque(vis)
+            self._sync_label_visibility(vis)
 
     def _atualizar_destaque(self, vis: _BikeVisual) -> None:
         if vis.alive and self._my_pid is not None and vis.pid == self._my_pid:

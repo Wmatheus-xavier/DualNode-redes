@@ -28,10 +28,10 @@ VERTS_PER_POINT = 5
 INDICES_PER_SEGMENT = 18  # 3 quads (faixa no chão + cortina inf + cortina sup) * 2 tris * 3
 DEFAULT_MAX_POINTS = 2048
 
-TRAIL_HEIGHT = 0.44
-TRAIL_MID_HEIGHT = 0.18
-TRAIL_Z_BASE = 0.006
-TRAIL_BASE_HALF_WIDTH = 0.022
+TRAIL_HEIGHT = 0.37
+TRAIL_MID_HEIGHT = 0.17
+TRAIL_Z_BASE = 0.004
+TRAIL_BASE_HALF_WIDTH = 0.19
 
 _COLLINEAR_ANGLE_RAD = math.radians(1.5)
 _COLLINEAR_PERP_EPS = 0.008
@@ -68,23 +68,28 @@ void main() {
     float flicker_mod = mix(1.0, 0.62 + 0.38 * sin(u_time * 44.0 + v_uv.x * 4.2), u_flicker);
     vec3 base_col = u_trail_color;
 
-    // Funil aerodinamico na saida do emissor traseiro (emerge da fenda z=0.10..0.23 sem degrau reto)
+    // Funil aerodinamico na saida do emissor traseiro (emerge suavemente sem degrau reto)
     float lead_s = 1.0;
+    float lead_alpha = 1.0;
     if (u_head_u > 0.05) {
         float dist_tip = max(0.0, u_head_u - v_uv.x);
-        lead_s = smoothstep(0.0, 1.0, clamp(dist_tip / 0.36, 0.0, 1.0));
+        lead_s = smoothstep(0.0, 1.0, clamp(dist_tip / 0.48, 0.0, 1.0));
+        lead_alpha = smoothstep(0.0, 0.15, dist_tip);
     }
 
     if (is_floor > 0.5) {
-        // Ancoragem luminosa fina rente ao piso (zero fresta sobre o reflexo, zero Z-fighting)
-        float f_alpha = clamp(0.20 * lead_s * u_intensity * flicker_mod, 0.0, 0.40);
-        vec3 f_rgb = base_col * (0.68 * u_intensity * flicker_mod);
+        // Ancoragem luminosa fina rente ao piso com decaimento lateral suave (zero borda quadrada)
+        float lat = clamp((v_color.a - 0.70) / 0.14, 0.0, 1.0);
+        float edge_fall = clamp(1.0 - abs(lat * 2.0 - 1.0), 0.0, 1.0);
+        float fall = edge_fall * edge_fall;
+        float f_alpha = clamp(0.48 * fall * lead_alpha * lead_s * u_intensity * flicker_mod, 0.0, 0.64);
+        vec3 f_rgb = mix(base_col, vec3(1.0, 1.0, 1.0), 0.30 * edge_fall) * (1.22 * u_intensity * flicker_mod);
         gl_FragColor = vec4(f_rgb * f_alpha, f_alpha);
         return;
     }
 
-    float h_min = mix(0.21, 0.0, lead_s);
-    float h_max = mix(0.52, 1.0, lead_s);
+    float h_min = mix(0.06, 0.0, lead_s);
+    float h_max = mix(0.62, 1.0, lead_s);
     if (u_head_u > 0.05 && (h < h_min || h > h_max)) {
         discard;
     }
@@ -95,8 +100,8 @@ void main() {
     float h_ribs = 0.93 + 0.07 * sin(hn * 30.0 + u_time * 2.4);
     float v_grid = 0.96 + 0.04 * sin(v_uv.x * 14.0);
 
-    // Corpo semitransparente calibrado (~46% a 56% de opacidade para enxergar grade e motos atras)
-    float mid_dip = 0.46 + 0.10 * pow(abs(hn - 0.50) * 2.0, 1.8);
+    // Corpo semitransparente calibrado para evitar blowout branco em sobreposicoes
+    float mid_dip = 0.38 + 0.08 * pow(abs(hn - 0.50) * 2.0, 1.8);
 
     // Bordas superior e inferior luminosas finas e bem definidas (acompanham o funil na saida do emissor)
     float top_edge = smoothstep(0.925, 0.992, hn);
@@ -104,14 +109,21 @@ void main() {
     float bot_edge = exp(-hn * 26.0);
     float bot_halo = exp(-hn * 11.0);
 
-    float alpha = clamp((mid_dip + top_edge * 0.42 + bot_edge * 0.34) * u_intensity * flicker_mod, 0.0, 0.94);
+    float alpha = clamp((mid_dip + top_edge * 0.34 + bot_edge * 0.30) * lead_alpha * u_intensity * flicker_mod, 0.0, 0.76);
 
-    vec3 body_col = base_col * (0.88 * flow * h_ribs * v_grid);
-    vec3 rail_col = mix(base_col * 1.24, vec3(1.0, 1.0, 1.0), 0.34);
+    // Nucleo incandescente branco-quente (overbright > 1.0 para bloom real) + aura neon
+    float core_band = exp(-pow((hn - 0.42) / 0.10, 2.0));
+    float floor_streak = exp(-pow((hn - 0.07) / 0.08, 2.0));
+    float speed_streaks = 0.90 + 0.14 * sin(v_uv.x * 16.0 - u_time * 24.0 + hn * 6.0);
 
-    // Blending pre-multiplicado: translucidez real no corpo + brilho nitido nas duas bordas
+    vec3 body_col = base_col * (0.94 * flow * h_ribs * v_grid * speed_streaks);
+    vec3 hot_core = mix(base_col, vec3(1.0, 1.0, 1.0), 0.68) * ((0.96 * core_band + 0.38 * floor_streak) * speed_streaks);
+    vec3 rail_col = mix(base_col * 1.25, vec3(1.0, 1.0, 1.0), 0.44);
+
+    // Blending pre-multiplicado: nucleo branco-quente + aura neon semitransparente
     vec3 out_rgb = body_col * alpha
-        + rail_col * (top_edge * 0.52 + top_halo * 0.14 + bot_edge * 0.42 + bot_halo * 0.10)
+        + hot_core * lead_alpha * (0.65 + 0.35 * lead_s) * u_intensity * flicker_mod
+        + rail_col * lead_alpha * (top_edge * 0.54 + top_halo * 0.14 + bot_edge * 0.46 + bot_halo * 0.12)
         * u_intensity * flicker_mod;
 
     gl_FragColor = vec4(out_rgb, alpha);
@@ -572,8 +584,8 @@ class RibbonBuilder:
         mid_v = self.mid_height / self.height
 
         base = idx * VERTS_PER_POINT
-        self._verts[base + 0] = (wx - nx * hw, wy - ny * hw, z0, r, g, b, 0.72, u, 0.0)
-        self._verts[base + 1] = (wx + nx * hw, wy + ny * hw, z0, r, g, b, 0.72, u, 0.0)
+        self._verts[base + 0] = (wx - nx * hw, wy - ny * hw, z0, r, g, b, 0.70, u, 0.0)
+        self._verts[base + 1] = (wx + nx * hw, wy + ny * hw, z0, r, g, b, 0.84, u, 0.0)
         self._verts[base + 2] = (wx, wy, z0, core_r, core_g, core_b, 1.0, u, 0.0)
         self._verts[base + 3] = (wx, wy, z1, r, g, b, 0.52, u, mid_v)
         self._verts[base + 4] = (wx, wy, z2, core_r, core_g, core_b, 0.90, u, 1.0)

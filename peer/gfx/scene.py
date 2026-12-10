@@ -263,10 +263,12 @@ void main() {
         refl4 += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y * 1.3), vec2(0.0), max_uv)) * 0.26;
 
         vec3 view_dir = normalize(u_cam_pos - vec3(v_world_xy, 0.0));
-        float fresnel = 0.22 + 0.50 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.2);
-        float refl_mix = clamp(fresnel * u_refl_strength * 0.78, 0.0, 0.68);
+        float fresnel = 0.30 + 0.44 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.0);
+        float refl_mix = clamp(fresnel * u_refl_strength * 0.80, 0.0, 0.70);
         refl_occ = clamp(refl4.a * refl_mix, 0.0, 0.68);
-        base_col = mix(base_col, refl4.rgb * 0.86, refl_mix);
+        float refl_lum = max(refl4.r, max(refl4.g, refl4.b));
+        float neon_boost = smoothstep(0.28, 0.90, refl_lum) * refl_mix * 0.48;
+        base_col = mix(base_col, refl4.rgb * 0.88, refl_mix) + refl4.rgb * neon_boost;
     }
 
     // Iluminação integrada no piso sob cada moto (substitui anéis chapados)

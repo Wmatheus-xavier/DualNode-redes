@@ -8,7 +8,7 @@ qualquer camada lógica, visual ou de testes.
 CELL_SIZE = 1.0
 
 # Distância atrás do centro da moto onde nasce o rastro (em células, alinhado à traseira da TRON MOTO SDC)
-TAIL_OFFSET = 0.62
+TAIL_OFFSET = 0.74
 
 # Orientação (heading H no Panda3D, em graus anti-horário visto de cima)
 DIR_HEADING = {

@@ -245,11 +245,13 @@ def _build_dual_lod_from_gltf(gltf_path: str):
         items = buckets[b_name]
         if not items:
             continue
-        h_gn = _weld_and_merge_bucket(items, weld_eps_raw=4.8, bucket_name=b_name)
+        h_eps = 4.8 if b_name == "neon_emissive" else 6.5
+        h_gn = _weld_and_merge_bucket(items, weld_eps_raw=h_eps, bucket_name=b_name)
         hero_lod.attachNewNode(h_gn)
         hero_tris += h_gn.getGeom(0).getPrimitive(0).getNumFaces()
 
-        r_gn = _weld_and_merge_bucket(items, weld_eps_raw=12.0, bucket_name=b_name)
+        r_eps = 5.2 if b_name == "neon_emissive" else 14.0
+        r_gn = _weld_and_merge_bucket(items, weld_eps_raw=r_eps, bucket_name=b_name)
         refl_lod.attachNewNode(r_gn)
         refl_tris += r_gn.getGeom(0).getPrimitive(0).getNumFaces()
 
