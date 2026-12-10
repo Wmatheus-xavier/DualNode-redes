@@ -214,6 +214,7 @@ class FxSimulation:
         self._r_cursor = 0
         self._sim_time = 0.0
         self._curve_last_emit: dict[int, float] = {}
+        self._wreck_last_emit: dict[int, float] = {}
 
         self._init_ambient()
 
@@ -360,34 +361,37 @@ class FxSimulation:
         motivo = (reason or "TRAIL").upper()
 
         if motivo == "DISC":
-            # Glitch digital: fatias horizontais subindo e piscando, sem explosão
-            count = max(8, int(round(26 * self.burst_scale)))
+            # Glitch digital: filetes holográficos discretos em torno da moto (sem cobrir a silhueta/etiqueta)
+            count = max(8, int(round(18 * self.burst_scale)))
             for i in range(count):
-                ox = self._rng.uniform(-0.38, 0.38)
-                oy = self._rng.uniform(-0.38, 0.38)
-                oz = self._rng.uniform(0.06, 0.55)
-                mix_w = 0.65 if i % 3 == 0 else 0.2
-                pr = min(1.0, r * (1.0 - mix_w) + 0.75 * mix_w)
-                pg = min(1.0, g * (1.0 - mix_w) + 0.98 * mix_w)
-                pb = min(1.0, b * (1.0 - mix_w) + 1.0 * mix_w)
+                ang = (math.tau * i) / float(count) + self._rng.uniform(-0.2, 0.2)
+                rad = self._rng.uniform(0.32, 0.72)
+                ox = math.cos(ang) * rad
+                oy = math.sin(ang) * rad
+                oz = self._rng.uniform(0.08, 0.48)
+                mix_w = 0.45 if i % 3 == 0 else 0.20
+                pr = min(1.0, r * (1.0 - mix_w) + 0.55 * mix_w) * 0.82
+                pg = min(1.0, g * (1.0 - mix_w) + 0.96 * mix_w) * 0.82
+                pb = min(1.0, b * (1.0 - mix_w) + 1.00 * mix_w) * 0.82
                 self._spawn_particle(
                     shape=SHAPE_GLITCH,
                     x=wx + ox,
                     y=wy + oy,
                     z=oz,
-                    vx=self._rng.uniform(-0.45, 0.45),
-                    vy=self._rng.uniform(-0.45, 0.45),
-                    vz=self._rng.uniform(0.9, 2.8),
-                    gravity=-0.35,
+                    vx=math.cos(ang) * self._rng.uniform(0.25, 0.85),
+                    vy=math.sin(ang) * self._rng.uniform(0.25, 0.85),
+                    vz=self._rng.uniform(0.45, 1.45),
+                    gravity=-0.20,
                     drag=1.4,
                     bounce=0.0,
-                    size=self._rng.uniform(0.08, 0.16),
-                    end_size=0.015,
+                    size=self._rng.uniform(0.026, 0.052),
+                    end_size=0.008,
                     r=pr,
                     g=pg,
                     b=pb,
-                    max_age=self._rng.uniform(0.45, 0.90),
+                    max_age=self._rng.uniform(0.45, 0.85),
                     flicker_hz=self._rng.uniform(22.0, 42.0),
+                    base_alpha=0.52,
                 )
             return (0.0, color, 0.0)
 
@@ -486,34 +490,35 @@ class FxSimulation:
             self._spawn_ring(wx, wy, max_radius=2.4, color=(r, g, b), max_age=0.38)
             return (0.95, color, 0.55)
 
-        # TRAIL (padrão): chuva energética de estilhaços cubos/triângulos + faíscas
-        count = max(14, int(round(36 * self.burst_scale)))
+        # TRAIL (padrão): chuva energética de micro-estilhaços cubos/triângulos + faíscas
+        count = max(16, int(round(40 * self.burst_scale)))
         for i in range(count):
             ang = self._rng.uniform(0.0, math.tau)
-            spd = self._rng.uniform(1.6, 7.6)
-            vz = self._rng.uniform(3.2, 9.6)
+            spd = self._rng.uniform(2.2, 8.8)
+            vz = self._rng.uniform(2.2, 7.6)
             shape = SHAPE_CUBE if i % 3 == 0 else (SHAPE_TRI if i % 3 == 1 else SHAPE_SPARK)
-            mix_w = 0.45 if i % 4 == 0 else 0.15
-            pr = min(1.0, r * (1.0 - mix_w) + mix_w)
-            pg = min(1.0, g * (1.0 - mix_w) + mix_w)
-            pb = min(1.0, b * (1.0 - mix_w) + mix_w)
+            mix_w = 0.28 if i % 4 == 0 else 0.12
+            pr = min(1.0, r * (1.0 - mix_w) + mix_w) * 0.88
+            pg = min(1.0, g * (1.0 - mix_w) + mix_w) * 0.88
+            pb = min(1.0, b * (1.0 - mix_w) + mix_w) * 0.88
             self._spawn_particle(
                 shape=shape,
-                x=wx + self._rng.uniform(-0.14, 0.14),
-                y=wy + self._rng.uniform(-0.14, 0.14),
-                z=self._rng.uniform(0.12, 0.40),
+                x=wx + math.cos(ang) * self._rng.uniform(0.15, 0.45),
+                y=wy + math.sin(ang) * self._rng.uniform(0.15, 0.45),
+                z=self._rng.uniform(0.10, 0.36),
                 vx=math.cos(ang) * spd,
                 vy=math.sin(ang) * spd,
                 vz=vz,
-                gravity=14.0,
-                drag=0.6,
+                gravity=13.0,
+                drag=0.55,
                 bounce=0.42,
-                size=self._rng.uniform(0.065, 0.135),
-                end_size=0.012,
+                size=self._rng.uniform(0.032, 0.068),
+                end_size=0.008,
                 r=pr,
                 g=pg,
                 b=pb,
-                max_age=self._rng.uniform(0.55, 1.05),
+                max_age=self._rng.uniform(0.50, 0.95),
+                base_alpha=0.64,
             )
         self._spawn_ring(wx, wy, max_radius=3.2, color=(r, g, b), max_age=0.45)
         return (1.0, color, 0.65)
@@ -571,6 +576,45 @@ class FxSimulation:
             emitted += 1
         return emitted
 
+    def emit_wreck_sparks(
+        self,
+        pid: int,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float] = (1.0, 0.52, 0.12),
+    ) -> int:
+        """Emite faíscas elétricas residuais em carcaças abatidas visíveis."""
+        last_t = self._wreck_last_emit.get(pid, -999.0)
+        if (self._sim_time - last_t) < 0.18:
+            return 0
+        self._wreck_last_emit[pid] = self._sim_time
+        wx, wy = float(world_xy[0]), float(world_xy[1])
+        r, g, b = float(color[0]), float(color[1]), float(color[2])
+        count = 2 if self.quality == "low" else 4
+        for _ in range(count):
+            ang = self._rng.uniform(0.0, math.tau)
+            spd = self._rng.uniform(0.6, 2.2)
+            self._spawn_particle(
+                shape=SHAPE_SPARK,
+                x=wx + self._rng.uniform(-0.18, 0.18),
+                y=wy + self._rng.uniform(-0.18, 0.18),
+                z=self._rng.uniform(0.12, 0.26),
+                vx=math.cos(ang) * spd,
+                vy=math.sin(ang) * spd,
+                vz=self._rng.uniform(1.0, 2.8),
+                gravity=9.5,
+                drag=0.8,
+                bounce=0.25,
+                size=self._rng.uniform(0.022, 0.040),
+                end_size=0.005,
+                r=min(1.0, 0.72 + 0.28 * r),
+                g=min(1.0, 0.42 + 0.28 * g),
+                b=min(1.0, 0.10 + 0.15 * b),
+                max_age=self._rng.uniform(0.22, 0.42),
+                flicker_hz=26.0,
+                base_alpha=0.72,
+            )
+        return count
+
     def celebrate(
         self,
         pid: int | None,
@@ -627,6 +671,7 @@ class FxSimulation:
             ring.active = False
         self.celebration.active = False
         self._curve_last_emit.clear()
+        self._wreck_last_emit.clear()
         self._sim_time = 0.0
         self._init_ambient()
 
@@ -1181,6 +1226,17 @@ class FxManager:
         if self._destroyed:
             return
         self.sim.emit_curve_sparks(pid, world_xy, heading_deg, roll_deg, color)
+
+    def emit_wreck_sparks(
+        self,
+        pid: int,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float] = (1.0, 0.52, 0.12),
+    ) -> None:
+        """Emite faíscas elétricas residuais em carcaças abatidas visíveis."""
+        if self._destroyed:
+            return
+        self.sim.emit_wreck_sparks(pid, world_xy, color)
 
     def celebrate(
         self,

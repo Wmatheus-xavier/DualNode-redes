@@ -434,10 +434,10 @@ def run_renderer(conn, options: dict | None = None) -> None:
                     else:
                         fx.celebrate(None, (0.0, 0.0), WALL_COLOR)
 
-            # Faíscas em curvas acentuadas para motos vivas
+            # Faíscas em curvas acentuadas para motos vivas e faíscas residuais em carcaças abatidas
             for pid, pose in poses.items():
+                wx, wy = scene.grid_to_world(pose.x, pose.y)
                 if pose.alive:
-                    wx, wy = scene.grid_to_world(pose.x, pose.y)
                     fx.emit_curve_sparks(
                         pid,
                         (wx, wy),
@@ -445,6 +445,10 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         pose.roll_deg,
                         player_color(pid),
                     )
+                else:
+                    bike_st = frame.bikes.get(pid) if frame is not None else None
+                    if bike_st is not None and bike_st.reason != "DISC":
+                        fx.emit_wreck_sparks(pid, (wx, wy), player_color(pid))
 
             bikes.apply(poses, frame=frame, dt=dt)
             scene.set_bike_lights(bikes.active_bike_lights(frame))

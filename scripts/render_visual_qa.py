@@ -243,11 +243,13 @@ def _build_showcase_state(scene: ArenaScene, bikes: BikeManager, trails: TrailMa
     bikes.kill(3, "DISC")
     trails.on_eliminated(3)
 
-    # Dispara faiscas de curva no player 0 e explosao na moto abatida
+    # Dispara faiscas de curva no player 0, explosao na moto abatida e glitch DISC na moto 3
     wx0, wy0 = scene.grid_to_world(poses[0].x, poses[0].y)
     fx.emit_curve_sparks(0, (wx0, wy0), poses[0].heading_deg, poses[0].roll_deg, player_color(0))
     wx2, wy2 = scene.grid_to_world(poses[2].x, poses[2].y)
-    fx.explode(2, (wx2, wy2), player_color(2), "TRAIL")
+    fx.emit_wreck_sparks(2, (wx2, wy2), player_color(2))
+    wx3, wy3 = scene.grid_to_world(poses[3].x, poses[3].y)
+    fx.explode(3, (wx3, wy3), player_color(3), "DISC")
 
     return frame, poses
 
@@ -345,17 +347,17 @@ def run_qa(
             hud._root.hide()
 
         wx_h, wy_h = scene.grid_to_world(20.0, 10.0)
-        # Vista A: Close-up 3/4 frontal-lateral baixo
-        base.camera.setPos(wx_h + 1.05, wy_h - 0.98, 0.52)
-        base.camera.lookAt(wx_h + 0.02, wy_h, 0.24)
+        # Vista A: Close-up 3/4 frontal-lateral baixo (centrado no chassi 1.12m apontando +X)
+        base.camera.setPos(wx_h + 1.38, wy_h - 1.12, 0.56)
+        base.camera.lookAt(wx_h + 0.16, wy_h, 0.24)
         fx.emit_curve_sparks(0, (wx_h, wy_h), 270.0, -18.0, player_color(0))
         _step_frames(base, scene, bikes, trails, fx, None, hero_pose, hero_frame, count=8)
         _capture_png(base, path_a)
 
-        # Vista B: Vista lateral pura (sem inclinacao para inspecionar proporcao de rodas + piloto)
+        # Vista B: Vista lateral pura (sem inclinacao para inspecionar proporcao de rodas hubless + piloto)
         hero_pose_flat = {0: Pose(x=20.0, y=10.0, heading_deg=270.0, roll_deg=0.0, speed=11.0, alive=True)}
-        base.camera.setPos(wx_h, wy_h - 1.48, 0.30)
-        base.camera.lookAt(wx_h, wy_h, 0.27)
+        base.camera.setPos(wx_h + 0.16, wy_h - 1.82, 0.30)
+        base.camera.lookAt(wx_h + 0.16, wy_h, 0.28)
         _step_frames(base, scene, bikes, trails, fx, None, hero_pose_flat, hero_frame, count=6)
         _capture_png(base, path_b)
 

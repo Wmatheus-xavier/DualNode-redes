@@ -49,6 +49,39 @@ def _quantize_pos(p: tuple[float, float, float]) -> tuple[int, int, int]:
     return (int(round(p[0] * 10000.0)), int(round(p[1] * 10000.0)), int(round(p[2] * 10000.0)))
 
 
+def catmull_rom_chain(
+    points: list[tuple[float, ...]],
+    subdivs: int = 3,
+) -> list[tuple[float, ...]]:
+    """Interpola suavemente uma sequência de tuplas N-dimensionais via Catmull-Rom."""
+    n = len(points)
+    if n < 2 or subdivs <= 1:
+        return list(points)
+    dims = len(points[0])
+    out: list[tuple[float, ...]] = []
+    for i in range(n - 1):
+        p0 = points[max(0, i - 1)]
+        p1 = points[i]
+        p2 = points[i + 1]
+        p3 = points[min(n - 1, i + 2)]
+        for s in range(subdivs):
+            t = s / float(subdivs)
+            t2 = t * t
+            t3 = t2 * t
+            coords = []
+            for d in range(dims):
+                v = 0.5 * (
+                    (2.0 * p1[d])
+                    + (-p0[d] + p2[d]) * t
+                    + (2.0 * p0[d] - 5.0 * p1[d] + 4.0 * p2[d] - p3[d]) * t2
+                    + (-p0[d] + 3.0 * p1[d] - 3.0 * p2[d] + p3[d]) * t3
+                )
+                coords.append(v)
+            out.append(tuple(coords))
+    out.append(points[-1])
+    return out
+
+
 class SmoothMeshBuilder:
     """Acumula triângulos e gera `NodePath` V3n3 com normais suaves por ângulo de vinco."""
 
@@ -147,8 +180,13 @@ class SmoothMeshBuilder:
         closed_ang: bool = True,
         closed_profile: bool = True,
         cap_ends: bool = False,
+        flip: bool = True,
     ) -> None:
-        """Revoluciona perfil 2D `(x, radius)` em torno do eixo X centrado em `(0, center_y, center_z)`."""
+        """Revoluciona perfil 2D `(x, radius)` em torno do eixo X centrado em `(0, center_y, center_z)`.
+
+        Com `flip=True` (padrão), perfis que percorrem a banda externa de `-x -> +x`
+        geram normais apontando estritamente para fora em todas as faces.
+        """
         if len(profile_xr) < 2 or segs < 3:
             return
         steps = segs if closed_ang else (segs + 1)
@@ -169,7 +207,7 @@ class SmoothMeshBuilder:
             closed_u=closed_profile,
             cap_start=(cap_ends and not closed_ang),
             cap_end=(cap_ends and not closed_ang),
-            flip=False,
+            flip=flip,
         )
 
     def add_tube(
