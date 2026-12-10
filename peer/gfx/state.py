@@ -74,3 +74,4 @@ class FrameState:
     result: dict | None
     confirming: bool
     cells: dict[tuple[int, int], int] = field(default_factory=dict)
+    trail_fade: dict[int, list[tuple[int, int]]] = field(default_factory=dict)

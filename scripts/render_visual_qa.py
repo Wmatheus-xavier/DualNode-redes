@@ -311,7 +311,7 @@ def run_qa(
 
         scene = ArenaScene(base, 40, 20, quality=quality)
         bikes = BikeManager(base, scene, quality=quality)
-        trails = TrailManager(base, scene, quality=quality)
+        trails = TrailManager(base, scene, quality=quality, trail_fade_percent=0.15)
         fx = FxManager(base, scene, quality=quality)
         hud = Hud(base, quality=quality)
 

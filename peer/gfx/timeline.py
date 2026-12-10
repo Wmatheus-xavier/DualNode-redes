@@ -53,6 +53,7 @@ class Timeline:
         self._result: dict | None = None
         self._deferred_result: dict | None = None
         self._confirming: bool = False
+        self._trail_fade: dict[int, list[tuple[int, int]]] = {}
 
         # Contagem regressiva (host via status; client via countdown_ms/t_welcome)
         self._host_countdown_active = False
@@ -187,6 +188,12 @@ class Timeline:
             "el": [list(e) for e in rec.get("el", ())],
             "end": dict(rec["end"]) if isinstance(rec.get("end"), dict) else rec.get("end"),
         }
+        # Extrai trail_fade (células na zona de fade da cauda do rastro)
+        if "trail_fade" in rec and isinstance(rec["trail_fade"], dict):
+            self._trail_fade = {
+                int(pid): [(int(cx), int(cy)) for cx, cy in cells]
+                for pid, cells in rec["trail_fade"].items()
+            }
 
         if self._active is None or self._active_finished:
             self._activate_record(copia, agora)
@@ -416,4 +423,5 @@ class Timeline:
             result=dict(self._result) if isinstance(self._result, dict) else self._result,
             confirming=self._confirming,
             cells=dict(self._cells),
+            trail_fade=dict(self._trail_fade),
         )

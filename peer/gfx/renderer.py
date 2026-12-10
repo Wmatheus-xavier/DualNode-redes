@@ -228,7 +228,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
         motion = MotionModel()
         scene = ArenaScene(base, 40, 20, quality=quality)
         bikes = BikeManager(base, scene, quality=quality)
-        trails = TrailManager(base, scene, quality=quality)
+        trails = TrailManager(base, scene, quality=quality, trail_fade_percent=0.15)
         camera = CameraRig(base, scene)
         fx = FxManager(base, scene, quality=quality, on_shake=camera.shake)
         hud = Hud(base, quality=quality)
@@ -462,6 +462,14 @@ def run_renderer(conn, options: dict | None = None) -> None:
             scene.update(dt, frame)
             trails.update(poses, frame)
             fx.update(dt)
+            # Emite particulas de dissipacao nas caudas dos rastros (trail_fade)
+            if frame.trail_fade:
+                for pid, fade_cells in frame.trail_fade.items():
+                    if fade_cells:
+                        # Emite na ultima celula da zona de fade (a que esta sendo removida)
+                        last_cell = fade_cells[-1]
+                        wx, wy = scene.grid_to_world(last_cell[0], last_cell[1])
+                        fx.emit_trail_dissipation((wx, wy), player_color(pid), intensity=0.8)
             camera.update(dt, frame, poses)
             hud.set_camera_mode(camera.mode)
             hud.update(frame, dt)

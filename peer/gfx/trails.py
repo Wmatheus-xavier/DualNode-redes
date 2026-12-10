@@ -57,6 +57,7 @@ uniform float u_time;
 uniform float u_intensity;
 uniform float u_flicker;
 uniform float u_head_u;
+uniform float u_trail_fade_percent;
 uniform vec3 u_trail_color;
 varying vec4 v_color;
 varying vec2 v_uv;
@@ -77,19 +78,33 @@ void main() {
         lead_alpha = smoothstep(0.0, 0.15, dist_tip);
     }
 
+    // Fade progressivo na cauda (ultimos 15-20% do rastro)
+    float fade_factor = 1.0;
+    if (u_trail_fade_percent > 0.0 && u_head_u > 0.05) {
+        float fade_start_u = u_head_u * (1.0 - u_trail_fade_percent);
+        float tail_progress = smoothstep(fade_start_u, u_head_u, v_uv.x);
+        // Reducao suave de altura, brilho e alpha
+        fade_factor = mix(1.0, 0.0, tail_progress);
+        // Ajusta limites verticais para encolher a cortina na cauda
+        h_min = mix(0.06, 0.0, lead_s) + tail_progress * 0.35;
+        h_max = mix(0.62, 1.0, lead_s) - tail_progress * 0.35;
+    } else {
+        float h_min = mix(0.06, 0.0, lead_s);
+        float h_max = mix(0.62, 1.0, lead_s);
+    }
+
     if (is_floor > 0.5) {
         // Ancoragem luminosa fina rente ao piso com decaimento lateral suave (zero borda quadrada)
         float lat = clamp((v_color.a - 0.70) / 0.14, 0.0, 1.0);
         float edge_fall = clamp(1.0 - abs(lat * 2.0 - 1.0), 0.0, 1.0);
         float fall = edge_fall * edge_fall;
-        float f_alpha = clamp(0.48 * fall * lead_alpha * lead_s * u_intensity * flicker_mod, 0.0, 0.64);
-        vec3 f_rgb = mix(base_col, vec3(1.0, 1.0, 1.0), 0.30 * edge_fall) * (1.22 * u_intensity * flicker_mod);
+        float f_alpha = clamp(0.48 * fall * lead_alpha * lead_s * u_intensity * flicker_mod * fade_factor, 0.0, 0.64);
+        vec3 f_rgb = mix(base_col, vec3(1.0, 1.0, 1.0), 0.30 * edge_fall) * (1.22 * u_intensity * flicker_mod * fade_factor);
         gl_FragColor = vec4(f_rgb * f_alpha, f_alpha);
         return;
     }
 
-    float h_min = mix(0.06, 0.0, lead_s);
-    float h_max = mix(0.62, 1.0, lead_s);
+    // h_min/h_max ja definidos acima no bloco de fade
     if (u_head_u > 0.05 && (h < h_min || h > h_max)) {
         discard;
     }
@@ -109,15 +124,15 @@ void main() {
     float bot_edge = exp(-hn * 26.0);
     float bot_halo = exp(-hn * 11.0);
 
-    float alpha = clamp((mid_dip + top_edge * 0.34 + bot_edge * 0.30) * lead_alpha * u_intensity * flicker_mod, 0.0, 0.76);
+    float alpha = clamp((mid_dip + top_edge * 0.34 + bot_edge * 0.30) * lead_alpha * u_intensity * flicker_mod * fade_factor, 0.0, 0.76);
 
     // Nucleo incandescente branco-quente (overbright > 1.0 para bloom real) + aura neon
     float core_band = exp(-pow((hn - 0.42) / 0.10, 2.0));
     float floor_streak = exp(-pow((hn - 0.07) / 0.08, 2.0));
     float speed_streaks = 0.90 + 0.14 * sin(v_uv.x * 16.0 - u_time * 24.0 + hn * 6.0);
 
-    vec3 body_col = base_col * (0.94 * flow * h_ribs * v_grid * speed_streaks);
-    vec3 hot_core = mix(base_col, vec3(1.0, 1.0, 1.0), 0.68) * ((0.96 * core_band + 0.38 * floor_streak) * speed_streaks);
+    vec3 body_col = base_col * (0.94 * flow * h_ribs * v_grid * speed_streaks) * fade_factor;
+    vec3 hot_core = mix(base_col, vec3(1.0, 1.0, 1.0), 0.68) * ((0.96 * core_band + 0.38 * floor_streak) * speed_streaks) * fade_factor;
     vec3 rail_col = mix(base_col * 1.25, vec3(1.0, 1.0, 1.0), 0.44);
 
     // Blending pre-multiplicado: nucleo branco-quente + aura neon semitransparente
@@ -656,12 +671,15 @@ class _PlayerTrail:
 
         self.np: NodePath = root_np.attachNewNode(gnode)
         self._has_shader = shader is not None and quality != "low"
+        # trail_fade_percent padrao 0.15 (15%) - sera atualizado pelo TrailManager
+        self._trail_fade_percent = 0.15
         if self._has_shader:
             self.np.setShader(shader)
             self.np.setShaderInput("u_time", 0.0)
             self.np.setShaderInput("u_intensity", 1.0)
             self.np.setShaderInput("u_flicker", 0.0)
             self.np.setShaderInput("u_head_u", -1.0)
+            self.np.setShaderInput("u_trail_fade_percent", self._trail_fade_percent)
             self.np.setShaderInput("u_trail_color", color)
 
     def reset(self, color: tuple[float, float, float]) -> None:
@@ -678,9 +696,16 @@ class _PlayerTrail:
             self.np.setShaderInput("u_intensity", 1.0)
             self.np.setShaderInput("u_flicker", 0.0)
             self.np.setShaderInput("u_head_u", -1.0)
+            self.np.setShaderInput("u_trail_fade_percent", self._trail_fade_percent)
             self.np.setShaderInput("u_trail_color", color)
         else:
             self.np.clearColorScale()
+
+    def set_trail_fade_percent(self, fade_percent: float) -> None:
+        """Atualiza a porcentagem de fade do rastro (0.0 a 1.0)."""
+        self._trail_fade_percent = max(0.0, min(1.0, fade_percent))
+        if self._has_shader:
+            self.np.setShaderInput("u_trail_fade_percent", self._trail_fade_percent)
 
     def sync_gpu(self) -> None:
         """Envia para a GPU apenas os vértices e índices modificados."""
@@ -760,13 +785,14 @@ class _PlayerTrail:
 class TrailManager:
     """Constrói e atualiza as cortinas de luz procedurais atrás de cada moto."""
 
-    def __init__(self, base, scene, quality: str = "medium") -> None:
+    def __init__(self, base, scene, quality: str = "medium", trail_fade_percent: float = 0.15) -> None:
         self.base = base
         self.scene = scene
         q = str(quality or "medium").lower()
         self.quality = q if q in ("low", "medium", "high") else "medium"
         self._width = int(getattr(scene, "width", 40) or 40)
         self._height = int(getattr(scene, "height", 20) or 20)
+        self._trail_fade_percent = max(0.0, min(1.0, trail_fade_percent))
         self._tracks: dict[int, _PlayerTrail] = {}
         self._shader = None
         self._root = None
@@ -832,6 +858,7 @@ class TrailManager:
                 shader=self._shader,
                 quality=self.quality,
             )
+            track.set_trail_fade_percent(self._trail_fade_percent)
             self._tracks[pid] = track
         return track
 
@@ -843,6 +870,7 @@ class TrailManager:
         self._last_update_t = None
         for pid, track in self._tracks.items():
             track.reset(player_color(pid))
+            track.set_trail_fade_percent(self._trail_fade_percent)
 
     def rebuild_from_cells(
         self,

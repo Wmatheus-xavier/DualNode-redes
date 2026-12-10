@@ -665,6 +665,47 @@ class FxSimulation:
             )
         return count
 
+    def emit_trail_dissipation(
+        self,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float],
+        intensity: float = 1.0,
+    ) -> int:
+        """Emite partículas sutis de dissipação na extremidade final da cauda do rastro.
+        
+        Partículas finas tipo faísca que sobem e desaparecem rapidamente,
+        simulando a evaporação da energia do rastro.
+        """
+        wx, wy = float(world_xy[0]), float(world_xy[1])
+        r, g, b = float(color[0]), float(color[1]), float(color[2])
+        count = 3 if self.quality == "low" else 6
+        emitted = 0
+        for i in range(count):
+            ang = self._rng.uniform(0.0, math.tau)
+            spd = self._rng.uniform(0.4, 1.2) * intensity
+            self._spawn_particle(
+                shape=SHAPE_SPARK,
+                x=wx + self._rng.uniform(-0.08, 0.08),
+                y=wy + self._rng.uniform(-0.08, 0.08),
+                z=self._rng.uniform(0.02, 0.12),
+                vx=math.cos(ang) * spd,
+                vy=math.sin(ang) * spd,
+                vz=self._rng.uniform(0.6, 1.8),
+                gravity=6.0,
+                drag=0.9,
+                bounce=0.1,
+                size=self._rng.uniform(0.010, 0.020),
+                end_size=0.002,
+                r=min(1.0, r * 0.6 + 0.4),
+                g=min(1.0, g * 0.6 + 0.4),
+                b=min(1.0, b * 0.6 + 0.4),
+                max_age=self._rng.uniform(0.15, 0.30),
+                flicker_hz=18.0,
+                base_alpha=0.75,
+            )
+            emitted += 1
+        return emitted
+
     def celebrate(
         self,
         pid: int | None,
@@ -1292,6 +1333,17 @@ class FxManager:
         if self._destroyed:
             return
         self.sim.emit_wreck_sparks(pid, world_xy, color)
+
+    def emit_trail_dissipation(
+        self,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float],
+        intensity: float = 1.0,
+    ) -> None:
+        """Emite partículas sutis de dissipação na extremidade final da cauda do rastro."""
+        if self._destroyed:
+            return
+        self.sim.emit_trail_dissipation(world_xy, color, intensity)
 
     def emit_thruster_pulse(
         self,
