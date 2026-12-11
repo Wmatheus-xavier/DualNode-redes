@@ -1,10 +1,10 @@
 {
   "algorithm": "sha256",
-  "bundle_hash": "58b0343d2eee2d03c7acae5586c92de99fd137d5a2ecffb3e8604808f67097cd",
+  "bundle_hash": "555072955773e2e27ad1b0ff872853780ab0a10406ad28a75d6fb1bab462ca08",
   "files": {
     "common/anticheat.py": "71cb957b8324ee45beb55730a669bc66aecea3e823621de1a439dc8676fdbd5e",
     "common/config.py": "1ddad28e6c925b50704d9bfa828c9313b252a73535a42e4a7a272c0edb44cfb1",
-    "common/game_logic.py": "41705002df9fb7c0f9b6239a6964095b8f18bb49d297fba3d81d2cdac9ea5d27",
+    "common/game_logic.py": "d2d4f281b93cceb26d605e89b6609a69ab0a3db09c11346d32f5ff77540f6168",
     "common/integrity.py": "c6fea60bf0f23118d1df9edf9d7a281e031f36bbca19bf694eac6ad8183bbe62",
     "common/protocol.py": "ea92b70ea72e312cf0a5365d6b5637c10db7906e27dc45d9a0dcb4343af643a2",
     "main.py": "df10bc67eec33e24a17e4b0b309f24a5732a14380c3476b6ad359ac536ca63f5",

@@ -124,13 +124,8 @@ def _line_cells(x0, y0, x1, y1, width):
     return cells
 
 
-def gerar_obstaculos_mapa2(width, height):
-    """Gera o conjunto de obstáculos sólidos do Mapa 2.2 (Arquipélago TRON).
-
-    TUDO que NÃO for ilha ou ponte = ABISMO (obstáculo sólido / WALL).
-    Retorna set de (x, y) que são células BLOQUEADAS (void/abismo).
-    Inclui: vazio fora das ilhas/pontes + pilares internos nas ilhas.
-    """
+def area_jogavel_mapa2(width, height):
+    """Área jogável (ilhas ∪ pontes) do Mapa 2.2. Fonte única para lógica e render."""
     if width != 200 or height != 140:
         return set()
 
@@ -232,8 +227,21 @@ def gerar_obstaculos_mapa2(width, height):
     # ============================================================
     # ÁREA JOGÁVEL = ILHAS ∪ PONTES
     # ============================================================
-    area_jogavel = ilhas | pontes
-    
+    return {(x, y) for (x, y) in (ilhas | pontes) if 0 <= x < width and 0 <= y < height}
+
+
+def gerar_obstaculos_mapa2(width, height):
+    """Gera o conjunto de obstáculos sólidos do Mapa 2.2 (Arquipélago TRON).
+
+    TUDO que NÃO for ilha ou ponte = ABISMO (obstáculo sólido / WALL).
+    Retorna set de (x, y) que são células BLOQUEADAS (void/abismo).
+    Inclui: vazio fora das ilhas/pontes + pilares internos nas ilhas.
+    """
+    if width != 200 or height != 140:
+        return set()
+
+    area_jogavel = area_jogavel_mapa2(width, height)
+
     # ============================================================
     # OBSTÁCULOS = TUDO FORA DA ÁREA JOGÁVEL (ABISMO) + PILARES INTERNOS
     # ============================================================

@@ -747,6 +747,61 @@ def _criar_quad_xy(nome: str, min_x: float, max_x: float, min_y: float, max_y: f
     return NodePath(gnode)
 
 
+def _criar_piso_celulas(nome: str, cells, width: int, height: int, cell_size: float = CELL_SIZE):
+    """Piso plano em z=0 cobrindo SOMENTE as células de `cells` (runs horizontais por linha)."""
+    from panda3d.core import (
+        Geom,
+        GeomNode,
+        GeomTriangles,
+        GeomVertexData,
+        GeomVertexFormat,
+        GeomVertexWriter,
+        NodePath,
+    )
+
+    half_w = width * cell_size * 0.5
+    half_h = height * cell_size * 0.5
+    rows: dict[int, list[int]] = {}
+    for gx, gy in cells:
+        rows.setdefault(gy, []).append(gx)
+    runs = []
+    for gy in sorted(rows):
+        xs = sorted(rows[gy])
+        x0 = prev = xs[0]
+        for gx in xs[1:]:
+            if gx != prev + 1:
+                runs.append((x0, prev, gy))
+                x0 = gx
+            prev = gx
+        runs.append((x0, prev, gy))
+
+    vdata = GeomVertexData(nome, GeomVertexFormat.getV3n3t2(), Geom.UHStatic)
+    vdata.setNumRows(4 * len(runs))
+    vw = GeomVertexWriter(vdata, "vertex")
+    nw = GeomVertexWriter(vdata, "normal")
+    tw = GeomVertexWriter(vdata, "texcoord")
+    tris = GeomTriangles(Geom.UHStatic)
+    tris.setIndexType(Geom.NTUint32)
+    idx = 0
+    for x0, x1, gy in runs:
+        wx0, wy = grid_to_world(x0, gy, width, height, cell_size)
+        wx1, _ = grid_to_world(x1, gy, width, height, cell_size)
+        min_x, max_x = wx0 - 0.5 * cell_size, wx1 + 0.5 * cell_size
+        min_y, max_y = wy - 0.5 * cell_size, wy + 0.5 * cell_size
+        for vx, vy in ((min_x, min_y), (max_x, min_y), (max_x, max_y), (min_x, max_y)):
+            vw.addData3(vx, vy, 0.0)
+            nw.addData3(0.0, 0.0, 1.0)
+            tw.addData2((vx + half_w) / (2 * half_w), (vy + half_h) / (2 * half_h))
+        tris.addVertices(idx, idx + 1, idx + 2)
+        tris.addVertices(idx, idx + 2, idx + 3)
+        idx += 4
+    geom = Geom(vdata)
+    geom.addPrimitive(tris)
+    gnode = GeomNode(nome)
+    gnode.addGeom(geom)
+    return NodePath(gnode)
+
+
 def _criar_textura_grade_procedural(size: int = 128):
     """Gera textura tileable escura com grade azul elétrica para fallback/`low`."""
     from panda3d.core import PNMImage, Texture
@@ -898,6 +953,7 @@ class ArenaScene:
 
         # Mapa 2.0 features (obstacles, boost pads, portals)
         self._mapa2_obstacles_np = None
+        self._mapa2_abyss_rim_np = None
         self._mapa2_boost_pads_np = None
         self._mapa2_portals_np = None
         if self.width == 200 and self.height == 140:
@@ -1607,7 +1663,15 @@ class ArenaScene:
 
         # Piso espelhado único contínuo APENAS na área da arena (sem extensão falsa para outer_x/outer_y)
         # Isso remove a "caixa quadrada" visual que prendia a moto dentro de limites retangulares artificiais
-        floor_np = _criar_quad_xy("arena_floor", -half_w, half_w, -half_h, half_h, z=0.0)
+        if self.width == 200 and self.height == 140:
+            # Mapa 2.2: piso SOMENTE onde é jogável (ilhas + pontes); abismo = vazio real
+            from common.game_logic import area_jogavel_mapa2
+
+            floor_np = _criar_piso_celulas(
+                "arena_floor", area_jogavel_mapa2(self.width, self.height), self.width, self.height
+            )
+        else:
+            floor_np = _criar_quad_xy("arena_floor", -half_w, half_w, -half_h, half_h, z=0.0)
         floor_np.reparentTo(self.root)
         floor_np.setLightOff()
         floor_np.hide(self.refl_mask)
@@ -1954,70 +2018,14 @@ class ArenaScene:
             gerar_obstaculos_mapa2,
             gerar_boost_pads_mapa2,
             gerar_portais_mapa2,
-            _ellipse_cells,
-            _circle_cells,
-            _rect_cells,
-            _line_cells,
+            area_jogavel_mapa2,
         )
 
         obstacles = gerar_obstaculos_mapa2(self.width, self.height)
         boost_pads = gerar_boost_pads_mapa2(self.width, self.height)
         portals = gerar_portais_mapa2(self.width, self.height)
 
-        # --- Reconstroi área jogável (ilhas + pontes) para filtrar apenas pilares INTERNOS ---
-        # Mesmo código de gerar_obstaculos_mapa2, mas retorna a área jogável
-        ilhas = set()
-        pontes = set()
-        
-        # ILHA CENTRAL: Octogonal gigante no centro (100, 70)
-        cx, cy = 100, 70
-        ilhas.update(_ellipse_cells(cx, cy, 50, 35))
-        for dx, dy in [(-50, -35), (50, -35), (-50, 35), (50, 35)]:
-            for ddx in range(-8, 9):
-                for ddy in range(-8, 9):
-                    ilhas.discard((cx + dx + ddx, cy + dy + ddy))
-        
-        # ILHA NORTE
-        cx_n, cy_n = 100, 20
-        ilhas.update(_ellipse_cells(cx_n, cy_n, 28, 18))
-        
-        # ILHA SUL
-        cx_s, cy_s = 100, 120
-        ilhas.update(_ellipse_cells(cx_s, cy_s, 28, 18))
-        
-        # ILHA OESTE
-        cx_w, cy_w = 35, 70
-        ilhas.update(_ellipse_cells(cx_w, cy_w, 22, 25))
-        
-        # ILHA LESTE
-        cx_e, cy_e = 165, 70
-        ilhas.update(_ellipse_cells(cx_e, cy_e, 22, 25))
-        
-        # ILHAS PERIFÉRICAS
-        ilhas.update(_circle_cells(50, 35, 15))    # Noroeste
-        ilhas.update(_circle_cells(150, 35, 15))   # Nordeste
-        ilhas.update(_circle_cells(50, 105, 15))   # Sudoeste
-        ilhas.update(_circle_cells(150, 105, 15))  # Sudeste
-        
-        # PONTES
-        pontes.update(_rect_cells(92, 38, 108, 55))    # Central ↔ Norte
-        pontes.update(_rect_cells(92, 85, 108, 102))   # Central ↔ Sul
-        pontes.update(_rect_cells(57, 62, 77, 78))     # Central ↔ Oeste
-        pontes.update(_rect_cells(123, 62, 143, 78))   # Central ↔ Leste
-        pontes.update(_line_cells(72, 32, 55, 35, 8))  # Norte ↔ Noroeste
-        pontes.update(_line_cells(128, 32, 145, 35, 8)) # Norte ↔ Nordeste
-        pontes.update(_line_cells(72, 108, 55, 105, 8)) # Sul ↔ Sudoeste
-        pontes.update(_line_cells(128, 108, 145, 105, 8)) # Sul ↔ Sudeste
-        pontes.update(_line_cells(45, 55, 50, 38, 8))   # Oeste ↔ Noroeste
-        pontes.update(_line_cells(155, 55, 150, 38, 8)) # Leste ↔ Nordeste
-        pontes.update(_line_cells(45, 85, 50, 102, 8))  # Oeste ↔ Sudoeste
-        pontes.update(_line_cells(155, 85, 150, 102, 8)) # Leste ↔ Sudeste
-        pontes.update(_line_cells(50, 25, 150, 25, 6))  # Noroeste → Nordeste
-        pontes.update(_line_cells(160, 35, 160, 105, 6)) # Nordeste → Sudeste
-        pontes.update(_line_cells(150, 115, 50, 115, 6)) # Sudeste → Sudoeste
-        pontes.update(_line_cells(40, 105, 40, 35, 6))  # Sudoeste → Noroeste
-        
-        area_jogavel = ilhas | pontes
+        area_jogavel = area_jogavel_mapa2(self.width, self.height)
         
         # Pilares internos = obstáculos QUE ESTÃO DENTRO da área jogável
         pilares_internos = {(x, y) for (x, y) in obstacles if (x, y) in area_jogavel}
@@ -2069,70 +2077,98 @@ class ArenaScene:
         amber_accent = (0.95, 0.65, 0.15, 1.0)
         cyan_glow = (0.04, 0.92, 1.00, 1.0)
 
-        # Agrupa células de pilares em componentes conexos (BFS) para encontrar centros dos pilares
-        # Cada pilar no game_logic é um círculo de raio 2 (5x5 células) ou raio 1 (3x3 células)
-        visitados = set()
-        clusters = []  # lista de (centro_x, centro_y, raio_estimado, num_celulas)
-        
+        # Pilares 1:1: extrusão célula a célula (faces somente nas arestas expostas)
+        h_pilar = 7.5
+        hc = 0.5 * CELL_SIZE
+        eps = 0.01
         for (gx, gy) in pilares_internos:
-            if (gx, gy) in visitados:
-                continue
-            # BFS para encontrar componente conexo
-            queue = [(gx, gy)]
-            visitados.add((gx, gy))
-            componente = [(gx, gy)]
-            
-            while queue:
-                cx, cy = queue.pop(0)
-                for dx, dy in [(1,0), (-1,0), (0,1), (0,-1)]:
-                    nx, ny = cx + dx, cy + dy
-                    if (nx, ny) in pilares_internos and (nx, ny) not in visitados:
-                        visitados.add((nx, ny))
-                        queue.append((nx, ny))
-                        componente.append((nx, ny))
-            
-            # Calcula centroide do cluster
-            if componente:
-                soma_x = sum(c[0] for c in componente)
-                soma_y = sum(c[1] for c in componente)
-                centro_x = soma_x / len(componente)
-                centro_y = soma_y / len(componente)
-                # Estima raio baseado no número de células (raio 2 = ~21 células, raio 1 = ~9 células)
-                num_celulas = len(componente)
-                if num_celulas >= 18:
-                    raio_celulas = 2
-                elif num_celulas >= 7:
-                    raio_celulas = 1.5
+            wx, wy = self.grid_to_world(gx, gy)
+            for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if (gx + ddx, gy + ddy) in pilares_internos:
+                    continue
+                # grid +y = mundo -y
+                nx_w, ny_w = ddx, -ddy
+                if nx_w != 0:
+                    ex = wx + nx_w * hc
+                    ox = nx_w * eps
+                    ya, yb = wy - hc, wy + hc
+                    def face(z0, z1, col, o=0.0, ex=ex, ox=ox, ya=ya, yb=yb):
+                        add_obs_quad((ex + ox * (1 + o), ya, z0), (ex + ox * (1 + o), yb, z0),
+                                     (ex + ox * (1 + o), yb, z1), (ex + ox * (1 + o), ya, z1), col)
                 else:
-                    raio_celulas = 1
-                clusters.append((centro_x, centro_y, raio_celulas, num_celulas))
-
-        # Renderiza um pilar monumental 3D para cada cluster
-        for centro_gx, centro_gy, raio_celulas, num_celulas in clusters:
-            wx, wy = self.grid_to_world(centro_gx, centro_gy)
-            # Raio visual em unidades mundo (CELL_SIZE por célula)
-            r_base = raio_celulas * CELL_SIZE * 0.95  # ligeiramente menor para espaço de passagem
-            h_pilar = 7.5  # altura do pilar
-            
-            # Base mais larga
-            add_oct_pillar(wx, wy, -0.02, 0.5, r_base * 1.15, dark_steel)
-            # Anel âmbar na base
-            add_oct_pillar(wx, wy, 0.1, 0.4, r_base * 1.2, amber_accent)
-            # Coluna principal
-            add_oct_pillar(wx, wy, 0.4, h_pilar * 0.7, r_base * 0.9, mid_steel)
-            # Anel ciano no meio
-            add_oct_pillar(wx, wy, h_pilar * 0.65, h_pilar * 0.75, r_base * 1.1, cyan_glow)
-            # Topo da coluna
-            add_oct_pillar(wx, wy, h_pilar * 0.7, h_pilar, r_base * 0.85, dark_steel)
-            # Coroa luminosa
-            add_oct_pillar(wx, wy, h_pilar - 0.3, h_pilar, r_base * 1.05, cyan_glow)
+                    ey = wy + ny_w * hc
+                    oy = ny_w * eps
+                    xa, xb = wx - hc, wx + hc
+                    def face(z0, z1, col, o=0.0, ey=ey, oy=oy, xa=xa, xb=xb):
+                        add_obs_quad((xa, ey + oy * (1 + o), z0), (xb, ey + oy * (1 + o), z0),
+                                     (xb, ey + oy * (1 + o), z1), (xa, ey + oy * (1 + o), z1), col)
+                face(-0.02, h_pilar, mid_steel)
+                face(0.1, 0.4, amber_accent, 1)
+                face(h_pilar * 0.65, h_pilar * 0.75, cyan_glow, 1)
+                face(h_pilar - 0.3, h_pilar, cyan_glow, 1)
+            # tampa
+            add_obs_quad((wx - hc, wy - hc, h_pilar), (wx + hc, wy - hc, h_pilar),
+                         (wx + hc, wy + hc, h_pilar), (wx - hc, wy + hc, h_pilar), dark_steel)
 
         g_obs = Geom(obs_v)
         g_obs.addPrimitive(obs_tris)
         gn_obs = GeomNode("mapa2_obs_node")
         gn_obs.addGeom(g_obs)
         self._mapa2_obstacles_np = obs_root.attachNewNode(gn_obs)
+        self._mapa2_obstacles_np.setTwoSided(True)
         self._mapa2_obstacles_np.flattenStrong()
+
+        # --- BORDA DE ABISMO: faixa neon + penhasco exatamente nas arestas jogável/vazio ---
+        rim_v = GeomVertexData("mapa2_abyss_rim", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+        rim_vw = GeomVertexWriter(rim_v, "vertex")
+        rim_cw = GeomVertexWriter(rim_v, "color")
+        rim_tris = GeomTriangles(Geom.UHStatic)
+        rim_tris.setIndexType(Geom.NTUint32)
+        r_idx = 0
+
+        def rim_quad(pts, cols):
+            nonlocal r_idx
+            for pt, col in zip(pts, cols):
+                rim_vw.addData3(*pt)
+                rim_cw.addData4(*col)
+            rim_tris.addVertices(r_idx, r_idx + 1, r_idx + 2)
+            rim_tris.addVertices(r_idx, r_idx + 2, r_idx + 3)
+            r_idx += 4
+
+        neon = (0.04, 0.85, 1.0, 1.0)
+        cl_top = (0.02, 0.10, 0.18, 1.0)
+        cl_bot = (0.0, 0.0, 0.0, 1.0)
+        strip = 0.14 * CELL_SIZE
+        for (gx, gy) in area_jogavel:
+            wx, wy = self.grid_to_world(gx, gy)
+            for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if (gx + ddx, gy + ddy) in area_jogavel:
+                    continue
+                nx_w, ny_w = ddx, -ddy
+                if nx_w != 0:
+                    ex = wx + nx_w * hc
+                    ix = ex - nx_w * strip
+                    ya, yb = wy - hc, wy + hc
+                    rim_quad([(ex, ya, 0.006), (ex, yb, 0.006), (ix, yb, 0.006), (ix, ya, 0.006)], [neon] * 4)
+                    rim_quad([(ex, ya, 0.0), (ex, yb, 0.0), (ex, yb, -2.0), (ex, ya, -2.0)],
+                             [cl_top, cl_top, cl_bot, cl_bot])
+                else:
+                    ey = wy + ny_w * hc
+                    iy = ey - ny_w * strip
+                    xa, xb = wx - hc, wx + hc
+                    rim_quad([(xa, ey, 0.006), (xb, ey, 0.006), (xb, iy, 0.006), (xa, iy, 0.006)], [neon] * 4)
+                    rim_quad([(xa, ey, 0.0), (xb, ey, 0.0), (xb, ey, -2.0), (xa, ey, -2.0)],
+                             [cl_top, cl_top, cl_bot, cl_bot])
+        g_rim = Geom(rim_v)
+        g_rim.addPrimitive(rim_tris)
+        gn_rim = GeomNode("mapa2_abyss_rim")
+        gn_rim.addGeom(g_rim)
+        rim_np = self.root.attachNewNode(gn_rim)
+        rim_np.setLightOff()
+        rim_np.setTwoSided(True)
+        rim_np.hide(self.refl_mask)
+        rim_np.flattenStrong()
+        self._mapa2_abyss_rim_np = rim_np
 
         # --- BOOST PADS: Áreas 3x3 brilhantes no piso com shader emissivo ---
         boost_root = self.root.attachNewNode("mapa2_boost_pads")
@@ -2686,7 +2722,7 @@ class ArenaScene:
         self._bike_lights.clear()
 
         # Mapa 2.0 cleanup
-        for attr in ('_mapa2_obstacles_np', '_mapa2_boost_pads_np', '_mapa2_portals_np'):
+        for attr in ('_mapa2_obstacles_np', '_mapa2_abyss_rim_np', '_mapa2_boost_pads_np', '_mapa2_portals_np'):
             np = getattr(self, attr, None)
             if np is not None and not np.isEmpty():
                 try:
