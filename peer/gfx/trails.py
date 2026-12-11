@@ -11,6 +11,7 @@ import logging
 import math
 import time
 
+from common.game_logic import MAX_TRAIL_LENGTH_MAPA2
 from peer.gfx.palette import (
     CELL_SIZE,
     DIR_DELTA,
@@ -488,6 +489,101 @@ class RibbonBuilder:
         self._mark_dirty_points(idx_b, idx_c + 1)
         return True
 
+    def trim_to_length(self, max_length: float) -> bool:
+        """Encurta a cauda (pontos mais antigos) para manter comprimento total <= `max_length`."""
+        if max_length <= 0.0 or len(self._points) < 2:
+            return False
+
+        # Calcula comprimento de cada polilinha
+        poly_spans: list[tuple[int, int, float]] = []
+        total_length = 0.0
+        for p_i, start in enumerate(self._polylines):
+            end = self._polylines[p_i + 1] if p_i + 1 < len(self._polylines) else len(self._points)
+            if end - start >= 2:
+                plen = self._cum_dist[end - 1] - self._cum_dist[start]
+            else:
+                plen = 0.0
+            poly_spans.append((start, end, plen))
+            total_length += plen
+
+        if total_length <= max_length + 1e-6:
+            return False
+
+        excess = total_length - max_length
+        new_polylines_pts: list[list[tuple[float, float]]] = []
+        new_polylines_u0: list[float] = []
+
+        for start, end, plen in poly_spans:
+            if excess > 0.0:
+                if plen <= excess:
+                    excess -= plen
+                    continue
+                # O corte cai dentro desta polilinha
+                base_u = self._cum_dist[start]
+                target_u = base_u + excess
+                excess = 0.0
+
+                kept_pts: list[tuple[float, float]] = []
+                u0 = target_u
+                for i in range(start, end - 1):
+                    u_a = self._cum_dist[i]
+                    u_b = self._cum_dist[i + 1]
+                    if u_b >= target_u - 1e-9:
+                        seg_len = u_b - u_a
+                        if seg_len > 1e-9:
+                            t = max(0.0, min(1.0, (target_u - u_a) / seg_len))
+                        else:
+                            t = 0.0
+                        ax, ay = self._points[i]
+                        bx, by = self._points[i + 1]
+                        interp_pt = (ax + (bx - ax) * t, ay + (by - ay) * t)
+                        kept_pts.append(interp_pt)
+                        kept_pts.extend(self._points[i + 1 : end])
+                        break
+                if len(kept_pts) >= 2:
+                    new_polylines_pts.append(kept_pts)
+                    new_polylines_u0.append(u0)
+            else:
+                if end - start >= 1:
+                    new_polylines_pts.append(list(self._points[start:end]))
+                    new_polylines_u0.append(self._cum_dist[start])
+
+        # Reconstrói buffers preservando continuidade de `u`
+        self._points.clear()
+        self._polylines = []
+        self._cum_dist.clear()
+        self._verts.clear()
+        self._indices.clear()
+
+        if not new_polylines_pts:
+            self._polylines = [0]
+        else:
+            for pts, u0 in zip(new_polylines_pts, new_polylines_u0):
+                p_start = len(self._points)
+                self._polylines.append(p_start)
+                acc = u0
+                for j, (wx, wy) in enumerate(pts):
+                    if j > 0:
+                        px, py = pts[j - 1]
+                        acc += math.hypot(wx - px, wy - py)
+                    self._points.append((wx, wy))
+                    self._cum_dist.append(acc)
+                    self._verts.extend([(0.0,) * 9] * VERTS_PER_POINT)
+
+            for idx in range(len(self._points)):
+                self._update_point_vertices(idx)
+
+            for p_i, start in enumerate(self._polylines):
+                end = self._polylines[p_i + 1] if p_i + 1 < len(self._polylines) else len(self._points)
+                for idx in range(start, end - 1):
+                    self._append_segment_indices(idx, idx + 1)
+
+        self._dirty_pt_start = 0
+        self._dirty_pt_end = len(self._points)
+        self._dirty_idx_start = 0
+        self._dirty_idx_reset = True
+        return True
+
     def dirty_range(self) -> tuple[int, int, int, bool]:
         """Retorna `(pt_start, pt_end, idx_start, idx_reset)` pendente de upload."""
         return (
@@ -927,6 +1023,12 @@ class TrailManager:
             for p_data in frame.portals_used:
                 portal_pids.add(int(p_data[0]))
 
+        max_trail_world = (
+            max(1.0, (MAX_TRAIL_LENGTH_MAPA2 - 0.5 - TAIL_OFFSET)) * CELL_SIZE
+            if (self._width == 200 and self._height == 140)
+            else None
+        )
+
         for pid, pose in poses.items():
             track = self._ensure_track(pid)
             if track is None:
@@ -975,7 +1077,13 @@ class TrailManager:
                     awx, awy = self._grid_to_world(anc_gx, anc_gy)
                     track.builder.push_point(awx, awy)
 
-                if track.builder.push_point(twx, twy):
+                pushed = track.builder.push_point(twx, twy)
+                trimmed = (
+                    track.builder.trim_to_length(max_trail_world)
+                    if max_trail_world is not None
+                    else False
+                )
+                if pushed or trimmed:
                     track.sync_gpu()
             elif track.pending_single_cell is not None and track.builder.point_count == 0:
                 # Moto morreu antes mesmo de andar da célula inicial: desenha pequeno marcador

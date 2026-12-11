@@ -162,10 +162,19 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
         x1 = x0 + card_w
         cards.append((x0, x1, top_z0, top_z1))
 
-    # Feed de eventos na faixa logo abaixo dos cartões, ainda acima de 0.68
+    # Minimapa no canto superior esquerdo, abaixo dos cartões do placar
+    map_x0 = -asp + margin_x
+    map_w = min(0.46, asp * 0.27)
+    map_h = map_w * 0.70
+    map_z1 = 0.838
+    map_z0 = map_z1 - map_h
+    map_x1 = map_x0 + map_w
+
+    # Feed de eventos na faixa logo abaixo dos cartões, à direita do minimapa
+    feed_x = map_x1 + 0.03
     feed_positions = [
-        (-asp + margin_x, 0.805),
-        (-asp + margin_x, 0.748),
+        (feed_x, 0.805),
+        (feed_x, 0.748),
     ]
 
     # Painel F3 no canto superior direito, abaixo do badge e acima de 0.68
@@ -186,6 +195,7 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
         "aspect": asp,
         "cards": cards,
         "badge": (badge_x0, badge_x1, top_z0, top_z1),
+        "minimap": (map_x0, map_x1, map_z0, map_z1),
         "feed_positions": feed_positions,
         "debug_box": debug_box,
         "debug_text_pos": debug_text_pos,
@@ -195,6 +205,122 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
         "countdown_pos": (0.0, 0.02),
         "end_box": end_box,
     }
+
+
+def build_minimap_base_rgba(
+    width: int,
+    height: int,
+    obstacles: set[tuple[int, int]] | None = None,
+    portals: dict[tuple[int, int], tuple[int, int]] | None = None,
+) -> bytes:
+    """Constrói buffer RGBA (bottom-up para Panda3D) com fundo, grade, borda, pilares e portais."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    buf = bytearray(w * h * 4)
+    # Fundo escuro semitransparente
+    bg = bytes((8, 16, 28, 220))
+    for i in range(0, len(buf), 4):
+        buf[i : i + 4] = bg
+
+    def _set_px(gx: int, gy: int, r: int, g: int, b: int, a: int) -> None:
+        if 0 <= gx < w and 0 <= gy < h:
+            row = h - 1 - gy
+            idx = (row * w + gx) * 4
+            buf[idx] = r
+            buf[idx + 1] = g
+            buf[idx + 2] = b
+            buf[idx + 3] = a
+
+    # Grade sutil a cada 20 células
+    for gx in range(0, w, 20):
+        for gy in range(h):
+            _set_px(gx, gy, 16, 36, 56, 225)
+    for gy in range(0, h, 20):
+        for gx in range(w):
+            _set_px(gx, gy, 16, 36, 56, 225)
+
+    # Borda externa 1px ciano
+    for gx in range(w):
+        _set_px(gx, 0, 40, 220, 255, 255)
+        _set_px(gx, h - 1, 40, 220, 255, 255)
+    for gy in range(h):
+        _set_px(0, gy, 40, 220, 255, 255)
+        _set_px(w - 1, gy, 40, 220, 255, 255)
+
+    # Pilares
+    if obstacles:
+        for gx, gy in obstacles:
+            _set_px(int(gx), int(gy), 210, 160, 80, 255)
+
+    # Portais
+    if portals:
+        for px, py in portals:
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    _set_px(int(px) + dx, int(py) + dy, 60, 220, 255, 255)
+
+    return bytes(buf)
+
+
+def render_minimap_rgba(
+    width: int,
+    height: int,
+    base_rgba: bytes,
+    cells: dict[tuple[int, int], int] | None,
+    bikes: dict | None,
+    my_pid: int | None = None,
+) -> bytearray:
+    """Pinta rastros e posições atuais das motos sobre o buffer base do minimapa."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    buf = bytearray(base_rgba)
+
+    def _set_px(gx: int, gy: int, r: int, g: int, b: int, a: int) -> None:
+        if 0 <= gx < w and 0 <= gy < h:
+            row = h - 1 - gy
+            idx = (row * w + gx) * 4
+            buf[idx] = r
+            buf[idx + 1] = g
+            buf[idx + 2] = b
+            buf[idx + 3] = a
+
+    if cells:
+        for (gx, gy), pid in cells.items():
+            if pid < 0:
+                _set_px(int(gx), int(gy), 180, 220, 255, 255)
+            else:
+                cr, cg, cb = player_color(int(pid))
+                _set_px(
+                    int(gx),
+                    int(gy),
+                    max(0, min(255, int(cr * 255))),
+                    max(0, min(255, int(cg * 255))),
+                    max(0, min(255, int(cb * 255))),
+                    255,
+                )
+
+    if bikes:
+        for pid, bike in bikes.items():
+            if not getattr(bike, "alive", False):
+                continue
+            bx, by = bike.cell
+            cr, cg, cb = player_color(int(pid))
+            r8 = max(0, min(255, int(min(1.0, cr * 0.65 + 0.35) * 255)))
+            g8 = max(0, min(255, int(min(1.0, cg * 0.65 + 0.35) * 255)))
+            b8 = max(0, min(255, int(min(1.0, cb * 0.65 + 0.35) * 255)))
+            if my_pid is not None and int(pid) == int(my_pid):
+                for dx in range(-2, 3):
+                    for dy in range(-2, 3):
+                        _set_px(int(bx) + dx, int(by) + dy, r8, g8, b8, 255)
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        _set_px(int(bx) + dx, int(by) + dy, 255, 255, 255, 255)
+            else:
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        _set_px(int(bx) + dx, int(by) + dy, r8, g8, b8, 255)
+
+    return buf
 
 
 @dataclass
@@ -370,6 +496,10 @@ class Hud:
         self._countdown_tn = None
         self._countdown_np = None
         self._end_group: dict = {}
+        self._minimap: dict = {}
+        self._minimap_base: bytes = b""
+        self._minimap_dims: tuple[int, int] = (0, 0)
+        self._minimap_last_tick: int = -1
 
         if getattr(self.base, "aspect2d", None) is not None:
             self._build_nodes()
@@ -475,6 +605,26 @@ class Hud:
         d_grp.hide()
         self._debug_group = {"root": d_grp, "bg": d_bg, "border": d_bd, "tn": d_tn, "np": d_np}
 
+        # Minimapa no canto superior esquerdo
+        from panda3d.core import CardMaker, SamplerState, Texture, TransparencyAttrib
+
+        m_grp = self._root.attachNewNode("hud_minimap")
+        m_bg = _make_card_np(m_grp, "minimap_bg", (0.0, 1.0, 0.0, 1.0), (0.008, 0.016, 0.036, 0.62), 10)
+        m_bd = _make_border_np(m_grp, "minimap_bd", (0.0, 1.0, 0.0, 1.0), (0.08, 0.80, 1.0, 0.55), 1.4, 12)
+        m_tex = Texture("hud_minimap_tex")
+        m_tex.setMagfilter(SamplerState.FTNearest)
+        m_tex.setMinfilter(SamplerState.FTNearest)
+        m_tex.setWrapU(SamplerState.WMClamp)
+        m_tex.setWrapV(SamplerState.WMClamp)
+        cm = CardMaker("minimap_quad")
+        cm.setFrame(0.0, 1.0, 0.0, 1.0)
+        m_quad = m_grp.attachNewNode(cm.generate())
+        m_quad.setTexture(m_tex)
+        m_quad.setTransparency(TransparencyAttrib.MAlpha)
+        m_quad.setBin("fixed", 11)
+        m_grp.hide()
+        self._minimap = {"root": m_grp, "bg": m_bg, "border": m_bd, "quad": m_quad, "tex": m_tex}
+
         # Linha de status + dica de controles na faixa inferior
         s_grp = self._root.attachNewNode("hud_status")
         s_bg = _make_card_np(s_grp, "status_bg", (-1.0, 1.0, -0.032, 0.032), (0.008, 0.018, 0.038, 0.48), 10)
@@ -575,6 +725,14 @@ class Hud:
         self._debug_group["border"].setPos(dx0, 0.0, dz0)
         self._debug_group["border"].setScale(dx1 - dx0, 1.0, dz1 - dz0)
         self._debug_group["np"].setPos(lay["debug_text_pos"][0], 0.0, lay["debug_text_pos"][1])
+
+        if self._minimap:
+            mx0, mx1, mz0, mz1 = lay["minimap"]
+            mw, mh = mx1 - mx0, mz1 - mz0
+            self._minimap["root"].setPos(mx0, 0.0, mz0)
+            self._minimap["bg"].setScale(mw, 1.0, mh)
+            self._minimap["border"].setScale(mw, 1.0, mh)
+            self._minimap["quad"].setScale(mw, 1.0, mh)
 
         sx, sz = lay["status_pos"]
         self._status_group["root"].setPos(sx, 0.0, sz)
@@ -837,6 +995,42 @@ class Hud:
         self._update_status_and_controls(frame)
         self._update_countdown(frame, step_dt)
         self._update_end_overlay(frame)
+        self._update_minimap(frame)
+
+    def _update_minimap(self, frame: FrameState) -> None:
+        if not self._minimap:
+            return
+        w, h = int(getattr(frame, "width", 0) or 0), int(getattr(frame, "height", 0) or 0)
+        if w <= 0 or h <= 0:
+            self._minimap["root"].hide()
+            return
+        self._minimap["root"].show()
+        tex = self._minimap["tex"]
+        if (w, h) != self._minimap_dims:
+            from panda3d.core import Texture
+            obs = set()
+            portals = {}
+            if w == 200 and h == 140:
+                from common.game_logic import gerar_obstaculos_mapa2, gerar_portais_mapa2
+                obs = gerar_obstaculos_mapa2(w, h)
+                portals = gerar_portais_mapa2(w, h)
+            self._minimap_base = build_minimap_base_rgba(w, h, obs, portals)
+            self._minimap_dims = (w, h)
+            self._minimap_last_tick = -1
+            tex.setup2dTexture(w, h, Texture.TUnsignedByte, Texture.FRgba)
+
+        if frame.tick == self._minimap_last_tick:
+            return
+        self._minimap_last_tick = frame.tick
+        rgba = render_minimap_rgba(
+            w,
+            h,
+            self._minimap_base,
+            getattr(frame, "cells", None),
+            getattr(frame, "bikes", None),
+            getattr(frame, "my_pid", None),
+        )
+        tex.setRamImage(bytes(rgba))
 
     def destroy(self) -> None:
         """Remove os nós de HUD da árvore 2D do Panda3D."""
@@ -849,6 +1043,7 @@ class Hud:
         self._debug_group.clear()
         self._status_group.clear()
         self._end_group.clear()
+        self._minimap.clear()
 
 
 __all__ = [
@@ -858,11 +1053,13 @@ __all__ = [
     "FeedItem",
     "FpsTracker",
     "Hud",
+    "build_minimap_base_rgba",
     "compute_hud_layout",
     "controls_hint_text",
     "format_countdown_text",
     "format_reason_text",
     "format_result_texts",
     "format_short_reason",
+    "render_minimap_rgba",
     "truncate_name",
 ]

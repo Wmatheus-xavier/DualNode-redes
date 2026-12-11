@@ -39,9 +39,9 @@ try:
 except ImportError:
     TEM_HOST = False
 
-STATE = {"width": 200, "height": 140, "tick_ms": 100, "players": [{"pid": 0, "x": 15, "y": 20, "dir": "R"},
-    {"pid": 1, "x": 184, "y": 119, "dir": "L"},
-    {"pid": 2, "x": 100, "y": 5, "dir": "D"},
+STATE = {"width": 200, "height": 140, "tick_ms": 100, "players": [{"pid": 0, "x": 45, "y": 70, "dir": "R"},
+    {"pid": 1, "x": 154, "y": 70, "dir": "L"},
+    {"pid": 2, "x": 100, "y": 18, "dir": "D"},
 ]}
 WELCOME = proto.welcome("m7", STATE, 3000)
 CFG = {"peer": {"bind_host": "127.0.0.1"},
@@ -49,8 +49,8 @@ CFG = {"peer": {"bind_host": "127.0.0.1"},
 
 
 def rec(n, mv=None, el=None, end=None):
-    # Spawns do Mapa 2.0 (200x140): P0=(15,20,R), P1=(184,119,L), P2=(100,5,D), P3=(100,134,U)
-    return {"n": n, "mv": mv if mv is not None else [[0, 15 + n, 20]],
+    # Spawns do Mapa 2.2 (200x140): P0=(45,70,R), P1=(154,70,L), P2=(100,18,D), P3=(100,121,U)
+    return {"n": n, "mv": mv if mv is not None else [[0, 45 + n, 70]],
             "el": el or [], "end": end}
 
 
@@ -151,12 +151,12 @@ class TestAplicarTick(Base):
         self.cli.aplicar_tick(self.tick(rec(1), rec(2)))
         n = self.cli.aplicar_tick(self.tick(rec(1), rec(2), rec(3), rec(4)))
         self.assertEqual((n, self.cli.ack), (2, 4))
-        self.assertEqual(self.cli.view.heads[0], (19, 20))
+        self.assertEqual(self.cli.view.heads[0], (49, 70))
 
     def test_buraco_nao_aplica_nada(self):
         n = self.cli.aplicar_tick(self.tick(rec(3), rec(4)))
         self.assertEqual((n, self.cli.ack, self.cli.view.tick), (0, 0, 0))
-        self.assertEqual(self.cli.view.heads[0], (15, 20))
+        self.assertEqual(self.cli.view.heads[0], (45, 70))
         self.assertEqual(self.cli.descartados.get("tick_com_buraco"), 1)
 
     def test_buraco_depois_de_aplicar_mantem_o_ack(self):
@@ -172,11 +172,11 @@ class TestAplicarTick(Base):
         self.assertEqual(self.cli.descartados, {})
 
     def test_eliminacao_marca_a_moto_como_morta_e_o_rastro_fica(self):
-        self.cli.aplicar_tick(self.tick(rec(1, mv=[[0, 16, 20]], el=[[1, "WALL"]])))
+        self.cli.aplicar_tick(self.tick(rec(1, mv=[[0, 46, 70]], el=[[1, "WALL"]])))
         v = self.cli.view
         self.assertFalse(v.alive[1])
         self.assertTrue(v.alive[0])
-        self.assertEqual(v.cells[(184, 119)], 1)                # rastro continua (spawn P1)
+        self.assertEqual(v.cells[(154, 70)], 1)                # rastro continua (spawn P1)
         self.assertEqual(len(v.events), 1)
 
     def test_fim_define_o_resultado_e_para_de_aplicar(self):
@@ -313,7 +313,7 @@ class TestRodarPartida(Base):
         r = self.cli.rodar_partida()
         self.assertTrue(r["ok"])
         self.assertEqual(self.cli.ack, 3)
-        self.assertEqual(self.cli.view.heads[0], (18, 20))
+        self.assertEqual(self.cli.view.heads[0], (48, 70))
 
     def test_abort(self):
         self.do_host(proto.abort("m7", "host saiu"))

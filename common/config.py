@@ -13,7 +13,6 @@ DEFAULTS = {
     "lobby": {
         "host": "127.0.0.1",
         "port": 5000,
-        "game": {"width": 200, "height": 140, "tick_ms": 100},
     },
     "peer": {
         "name": None,
@@ -129,9 +128,6 @@ def _texto(cfg, caminho, pode_nulo=False):
 def validar(cfg):
     _texto(cfg, "lobby.host")
     _inteiro(cfg, "lobby.port", 1, 65535)
-    _inteiro(cfg, "lobby.game.width", 5)
-    _inteiro(cfg, "lobby.game.height", 5)
-    _inteiro(cfg, "lobby.game.tick_ms", 10)
 
     _texto(cfg, "peer.bind_host")
     _texto(cfg, "peer.advertise_host", pode_nulo=True)

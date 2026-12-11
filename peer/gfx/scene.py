@@ -747,6 +747,61 @@ def _criar_quad_xy(nome: str, min_x: float, max_x: float, min_y: float, max_y: f
     return NodePath(gnode)
 
 
+def _criar_piso_celulas(nome: str, cells, width: int, height: int, cell_size: float = CELL_SIZE):
+    """Piso plano em z=0 cobrindo SOMENTE as células de `cells` (runs horizontais por linha)."""
+    from panda3d.core import (
+        Geom,
+        GeomNode,
+        GeomTriangles,
+        GeomVertexData,
+        GeomVertexFormat,
+        GeomVertexWriter,
+        NodePath,
+    )
+
+    half_w = width * cell_size * 0.5
+    half_h = height * cell_size * 0.5
+    rows: dict[int, list[int]] = {}
+    for gx, gy in cells:
+        rows.setdefault(gy, []).append(gx)
+    runs = []
+    for gy in sorted(rows):
+        xs = sorted(rows[gy])
+        x0 = prev = xs[0]
+        for gx in xs[1:]:
+            if gx != prev + 1:
+                runs.append((x0, prev, gy))
+                x0 = gx
+            prev = gx
+        runs.append((x0, prev, gy))
+
+    vdata = GeomVertexData(nome, GeomVertexFormat.getV3n3t2(), Geom.UHStatic)
+    vdata.setNumRows(4 * len(runs))
+    vw = GeomVertexWriter(vdata, "vertex")
+    nw = GeomVertexWriter(vdata, "normal")
+    tw = GeomVertexWriter(vdata, "texcoord")
+    tris = GeomTriangles(Geom.UHStatic)
+    tris.setIndexType(Geom.NTUint32)
+    idx = 0
+    for x0, x1, gy in runs:
+        wx0, wy = grid_to_world(x0, gy, width, height, cell_size)
+        wx1, _ = grid_to_world(x1, gy, width, height, cell_size)
+        min_x, max_x = wx0 - 0.5 * cell_size, wx1 + 0.5 * cell_size
+        min_y, max_y = wy - 0.5 * cell_size, wy + 0.5 * cell_size
+        for vx, vy in ((min_x, min_y), (max_x, min_y), (max_x, max_y), (min_x, max_y)):
+            vw.addData3(vx, vy, 0.0)
+            nw.addData3(0.0, 0.0, 1.0)
+            tw.addData2((vx + half_w) / (2 * half_w), (vy + half_h) / (2 * half_h))
+        tris.addVertices(idx, idx + 1, idx + 2)
+        tris.addVertices(idx, idx + 2, idx + 3)
+        idx += 4
+    geom = Geom(vdata)
+    geom.addPrimitive(tris)
+    gnode = GeomNode(nome)
+    gnode.addGeom(geom)
+    return NodePath(gnode)
+
+
 def _criar_textura_grade_procedural(size: int = 128):
     """Gera textura tileable escura com grade azul elétrica para fallback/`low`."""
     from panda3d.core import PNMImage, Texture
@@ -898,6 +953,7 @@ class ArenaScene:
 
         # Mapa 2.0 features (obstacles, boost pads, portals)
         self._mapa2_obstacles_np = None
+        self._mapa2_abyss_rim_np = None
         self._mapa2_boost_pads_np = None
         self._mapa2_portals_np = None
         if self.width == 200 and self.height == 140:
@@ -1604,11 +1660,9 @@ class ArenaScene:
 
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
-        outer_x = max(half_w + 24.0, 44.0)
-        outer_y = max(half_h + 24.0, 34.0)
 
-        # Piso espelhado único contínuo (área jogável + deck até os pilares sem faixa preta)
-        floor_np = _criar_quad_xy("arena_floor", -outer_x, outer_x, -outer_y, outer_y, z=0.0)
+        # Piso espelhado único contínuo em toda a extensão da arena
+        floor_np = _criar_quad_xy("arena_floor", -half_w, half_w, -half_h, half_h, z=0.0)
         floor_np.reparentTo(self.root)
         floor_np.setLightOff()
         floor_np.hide(self.refl_mask)
@@ -1799,6 +1853,7 @@ class ArenaScene:
 
     def _build_perimeter_edge(self) -> None:
         """Acabamento luminoso rente ao plano do piso (ZERO paredes verticais)."""
+
         from panda3d.core import (
             ColorBlendAttrib,
             Geom,
@@ -1923,7 +1978,12 @@ class ArenaScene:
             self._fallback_flash_nodes.append(np)
 
     def _build_mapa2_features(self) -> None:
-        """Constrói os elementos visuais do Mapa 2.0: obstáculos, boost pads, portais."""
+        """Constrói os elementos visuais do Mapa 2.2: pilares internos 1:1 com colisão, boost pads, portais.
+        
+        Os pilares são renderizados EXATAMENTE nas posições dos obstáculos internos de game_logic.py
+        (obstáculos que estão DENTRO da área jogável = ilhas + pontes).
+        Alinhamento 1:1: passar do lado não morre; bater no pilar morre.
+        """
         from panda3d.core import (
             ColorBlendAttrib,
             Geom,
@@ -1948,10 +2008,13 @@ class ArenaScene:
         boost_pads = gerar_boost_pads_mapa2(self.width, self.height)
         portals = gerar_portais_mapa2(self.width, self.height)
 
+        # Pilares internos 1:1 com a colisão
+        pilares_internos = obstacles
+
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
 
-        # --- OBSTÁCULOS: Pilares sólidos (mesma geometria dos pilares da megaestrutura) ---
+        # --- OBSTÁCULOS: Pilares monumentais 3D nas posições EXATAS da colisão ---
         obs_root = self.root.attachNewNode("mapa2_obstacles")
         obs_v = GeomVertexData("mapa2_obs", GeomVertexFormat.getV3n3c4(), Geom.UHStatic)
         obs_vw = GeomVertexWriter(obs_v, "vertex")
@@ -1989,54 +2052,51 @@ class ArenaScene:
                 p3 = (cx + c0 * r, cy + s0 * r, z1)
                 add_obs_quad(p0, p1, p2, p3, col)
 
-        # Cor dos obstáculos: aço escuro com detalhes âmbar
+        # Cor dos pilares: aço escuro com detalhes âmbar (estilo monumental)
         dark_steel = (0.10, 0.16, 0.22, 1.0)
         mid_steel = (0.16, 0.24, 0.32, 1.0)
         amber_accent = (0.95, 0.65, 0.15, 1.0)
+        cyan_glow = (0.04, 0.92, 1.00, 1.0)
 
-        # Agrupa células de obstáculos por pilar (aproximação: cada grupo contíguo é um pilar)
-        # Para simplicidade, renderiza cada célula como um pilar fino (1x1 célula = 1x1 unidade)
-        # Pilares do núcleo (raio 2) - 4 pilares maiores
-        nucleo_pilares = [(85, 55), (114, 55), (85, 84), (114, 84)]
-        for gx, gy in nucleo_pilares:
+        # Pilares 1:1: extrusão célula a célula (faces somente nas arestas expostas)
+        h_pilar = 7.5
+        hc = 0.5 * CELL_SIZE
+        eps = 0.01
+        for (gx, gy) in pilares_internos:
             wx, wy = self.grid_to_world(gx, gy)
-            add_oct_pillar(wx, wy, -0.02, 3.5, 2.2, dark_steel)
-            add_oct_pillar(wx, wy, 3.5, 3.8, 2.5, amber_accent)
-            add_oct_pillar(wx, wy, 3.8, 7.5, 1.8, mid_steel)
-            add_oct_pillar(wx, wy, 7.5, 8.0, 2.0, amber_accent)
-
-        # Pilares dos corredores (raio 1) - grade 6x10 cada lado
-        cols_oeste = [24, 32, 40, 48, 56, 64]
-        rows = [24, 32, 40, 48, 56, 64, 72, 80, 88, 96]
-        for gx in cols_oeste:
-            for gy in rows:
-                wx, wy = self.grid_to_world(gx, gy)
-                add_oct_pillar(wx, wy, -0.02, 2.0, 1.1, dark_steel)
-                add_oct_pillar(wx, wy, 2.0, 2.2, 1.3, amber_accent)
-        # Leste espelhado
-        for gx in cols_oeste:
-            for gy in rows:
-                wx, wy = self.grid_to_world(199 - gx, gy)
-                add_oct_pillar(wx, wy, -0.02, 2.0, 1.1, dark_steel)
-                add_oct_pillar(wx, wy, 2.0, 2.2, 1.3, amber_accent)
-
-        # Bases das pontes (raio 3)
-        bases_pontes = [
-            (100, 35), (100, 45),  # Ponte NS Norte
-            (100, 95), (100, 105), # Ponte NS Sul
-            (40, 70), (50, 70),    # Ponte EO Oeste
-            (160, 70), (150, 70),  # Ponte EO Leste
-        ]
-        for gx, gy in bases_pontes:
-            wx, wy = self.grid_to_world(gx, gy)
-            add_oct_pillar(wx, wy, -0.02, 1.5, 3.2, dark_steel)
-            add_oct_pillar(wx, wy, 1.5, 1.8, 3.5, amber_accent)
+            for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if (gx + ddx, gy + ddy) in pilares_internos:
+                    continue
+                # grid +y = mundo -y
+                nx_w, ny_w = ddx, -ddy
+                if nx_w != 0:
+                    ex = wx + nx_w * hc
+                    ox = nx_w * eps
+                    ya, yb = wy - hc, wy + hc
+                    def face(z0, z1, col, o=0.0, ex=ex, ox=ox, ya=ya, yb=yb):
+                        add_obs_quad((ex + ox * (1 + o), ya, z0), (ex + ox * (1 + o), yb, z0),
+                                     (ex + ox * (1 + o), yb, z1), (ex + ox * (1 + o), ya, z1), col)
+                else:
+                    ey = wy + ny_w * hc
+                    oy = ny_w * eps
+                    xa, xb = wx - hc, wx + hc
+                    def face(z0, z1, col, o=0.0, ey=ey, oy=oy, xa=xa, xb=xb):
+                        add_obs_quad((xa, ey + oy * (1 + o), z0), (xb, ey + oy * (1 + o), z0),
+                                     (xb, ey + oy * (1 + o), z1), (xa, ey + oy * (1 + o), z1), col)
+                face(-0.02, h_pilar, mid_steel)
+                face(0.1, 0.4, amber_accent, 1)
+                face(h_pilar * 0.65, h_pilar * 0.75, cyan_glow, 1)
+                face(h_pilar - 0.3, h_pilar, cyan_glow, 1)
+            # tampa
+            add_obs_quad((wx - hc, wy - hc, h_pilar), (wx + hc, wy - hc, h_pilar),
+                         (wx + hc, wy + hc, h_pilar), (wx - hc, wy + hc, h_pilar), dark_steel)
 
         g_obs = Geom(obs_v)
         g_obs.addPrimitive(obs_tris)
         gn_obs = GeomNode("mapa2_obs_node")
         gn_obs.addGeom(g_obs)
         self._mapa2_obstacles_np = obs_root.attachNewNode(gn_obs)
+        self._mapa2_obstacles_np.setTwoSided(True)
         self._mapa2_obstacles_np.flattenStrong()
 
         # --- BOOST PADS: Áreas 3x3 brilhantes no piso com shader emissivo ---
@@ -2591,7 +2651,7 @@ class ArenaScene:
         self._bike_lights.clear()
 
         # Mapa 2.0 cleanup
-        for attr in ('_mapa2_obstacles_np', '_mapa2_boost_pads_np', '_mapa2_portals_np'):
+        for attr in ('_mapa2_obstacles_np', '_mapa2_abyss_rim_np', '_mapa2_boost_pads_np', '_mapa2_portals_np'):
             np = getattr(self, attr, None)
             if np is not None and not np.isEmpty():
                 try:

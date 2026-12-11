@@ -598,26 +598,26 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
 
     def test_detecta_reversao_ilegal_180_graus(self):
         auditor, estado = self._novo_auditor((0, 1, 2))
-        # Host (pid 0) começa em (15,20) indo para "R"; ir para (14,20) é "L" (oposto!)
-        rec = {"n": 1, "mv": [[0, 14, 20], [1, 183, 119], [2, 101, 5]], "el": [], "end": None}
+        # Host (pid 0) começa em (45,70) indo para "R"; ir para (44,70) é "L" (oposto!)
+        rec = {"n": 1, "mv": [[0, 44, 70], [1, 155, 70], [2, 101, 18]], "el": [], "end": None}
         res = auditor.verify_record(rec)
         self.assertFalse(res.ok)
         self.assertEqual(res.code, "REVERSAO_ILEGAL")
 
     def test_detecta_atravessar_parede_sem_morrer(self):
         auditor, estado = self._novo_auditor((0, 1, 2))
-        # Move pid 0 para cima até y=0 (spawn y=20, wall em y=-1)
-        # Spawn em (15, 20), wall em y=-1 -> 20 ciclos de "U" para chegar em y=0, ciclo 21 elimina
-        for n in range(1, 21):
+        # Move pid 0 para cima até y=0 (spawn y=70, wall em y=-1)
+        # Spawn em (45, 70), wall em y=-1 -> 70 ciclos de "U" para chegar em y=0, ciclo 71 elimina
+        for n in range(1, 71):
             rec = game_logic.step(estado, {0: "U"}, set(), n)
             self.assertTrue(auditor.verify_record(rec).ok)
             estado = game_logic.aplicar_registro(estado, rec)
-        self.assertEqual(estado["heads"][0], (15, 0))
-        # Agora no ciclo 21, host tenta ir para (15, -1) sem morrer
-        legit = game_logic.step(estado, {0: "U"}, set(), 21)
+        self.assertEqual(estado["heads"][0], (45, 0))
+        # Agora no ciclo 71, host tenta ir para (45, -1) sem morrer
+        legit = game_logic.step(estado, {0: "U"}, set(), 71)
         cheat = copy.deepcopy(legit)
         cheat["el"] = [e for e in cheat["el"] if e[0] != 0]
-        cheat["mv"].append([0, 15, -1])
+        cheat["mv"].append([0, 45, -1])
         cheat["end"] = None
         res = auditor.verify_record(cheat)
         self.assertFalse(res.ok)
@@ -627,7 +627,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         # Testa detecção de TRAIL falso: host remove eliminação TRAIL e finge que jogador sobreviveu
         auditor, estado = self._novo_auditor((0, 1, 2))
         # Cria um loop que retorna à célula inicial no ciclo 4
-        # Spawn (15, 20) facing R -> R(16,20) D(16,21) L(15,21) U(15,20) = volta ao spawn
+        # Spawn (45, 70) facing R -> R(46,70) D(46,71) L(45,71) U(45,70) = volta ao spawn
         seq = [(1, "R"), (2, "D"), (3, "L"), (4, "U")]
         legit = None
         for n, d in seq:
@@ -638,11 +638,11 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
                 legit = rec  # Captura o registro do ciclo 4 (morte por TRAIL)
         self.assertIsNotNone(legit)
         self.assertTrue(any(e[0] == 0 and e[1] == "TRAIL" for e in legit["el"]))
-        # Trapaça: remove eliminação e finge que jogador moveu para (15, 20)
+        # Trapaça: remove eliminação e finge que jogador moveu para (45, 70)
         cheat = copy.deepcopy(legit)
         cheat["el"] = [e for e in cheat["el"] if e[0] != 0]
         # legit["mv"] NÃO tem jogador 0 (morreu), então adicionamos o movimento falso
-        cheat["mv"].append([0, 15, 20])
+        cheat["mv"].append([0, 45, 70])
         cheat["end"] = None
         # Novo auditor para verificar a trapaça (estado limpo até ciclo 3)
         auditor2, estado2 = self._novo_auditor((0, 1, 2))
@@ -681,15 +681,15 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
 
     def test_detecta_eliminacao_falsa_wall_trail_head(self):
         auditor, estado = self._novo_auditor((0, 1, 2))
-        # pid 1 está em (184, 119) longe de paredes e rastros
-        rec_wall = {"n": 1, "mv": [[0, 16, 20], [2, 101, 5]], "el": [[1, "WALL"]], "end": None}
+        # pid 1 está em (154, 70) longe de paredes e rastros
+        rec_wall = {"n": 1, "mv": [[0, 46, 70], [2, 101, 18]], "el": [[1, "WALL"]], "end": None}
         self.assertEqual(auditor.verify_record(rec_wall).code, "ELIMINACAO_FALSA_WALL")
 
-        rec_trail = {"n": 1, "mv": [[0, 16, 20], [2, 101, 5]], "el": [[1, "TRAIL"]], "end": None}
+        rec_trail = {"n": 1, "mv": [[0, 46, 70], [2, 101, 18]], "el": [[1, "TRAIL"]], "end": None}
         self.assertEqual(auditor.verify_record(rec_trail).code, "ELIMINACAO_FALSA_TRAIL")
 
         # HEAD sozinho ou entre motos distantes é fisicamente impossível
-        rec_head = {"n": 1, "mv": [[0, 16, 20]], "el": [[1, "HEAD"], [2, "HEAD"]], "end": {"result": "WIN", "winner": 0}}
+        rec_head = {"n": 1, "mv": [[0, 46, 70]], "el": [[1, "HEAD"], [2, "HEAD"]], "end": {"result": "WIN", "winner": 0}}
         self.assertEqual(auditor.verify_record(rec_head).code, "ELIMINACAO_FALSA_HEAD")
 
     def test_detecta_vencedor_falso_e_fim_prematuro(self):
@@ -697,7 +697,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         # Todos vivos, mas host declara vitória para si
         rec_premature = {
             "n": 1,
-            "mv": [[0, 16, 20], [1, 183, 119], [2, 101, 5]],
+            "mv": [[0, 46, 70], [1, 155, 70], [2, 101, 18]],
             "el": [],
             "end": {"result": "WIN", "winner": 0},
         }
@@ -706,7 +706,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         # pid 0 e pid 2 desconectam; só pid 1 sobra, mas host declara pid 0 vencedor!
         rec_wrong_winner = {
             "n": 1,
-            "mv": [[1, 183, 119]],
+            "mv": [[1, 155, 70]],
             "el": [[0, "DISC"], [2, "DISC"]],
             "end": {"result": "WIN", "winner": 0},
         }
@@ -749,8 +749,8 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         estado = game_logic.novo_estado(200, 140, [0, 1, 2])
         rec1 = game_logic.step(estado, {}, set(), 1)
         estado2 = game_logic.aplicar_registro(estado, rec1)
-        # No ciclo 2, host se teleporta de (6,5) para (25,5)!
-        rec2_cheat = {"n": 2, "mv": [[0, 25, 5], [1, 32, 14], [2, 20, 3]], "el": [], "end": None}
+        # No ciclo 2, host se teleporta de (46,70) para (100,70)!
+        rec2_cheat = {"n": 2, "mv": [[0, 100, 70], [1, 153, 70], [2, 100, 19]], "el": [], "end": None}
         parar = threading.Event()
 
         def host_trapaceiro():

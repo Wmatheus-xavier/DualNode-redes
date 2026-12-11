@@ -85,6 +85,8 @@ class GameView:
         self.portals = {}          # (x, y) -> (tx, ty) portais
         self.boost_timers = {}     # pid -> ticks restantes de boost
         self.portal_cooldowns = {} # pid -> ticks cooldown portal
+        self.trails = {}           # pid -> [(x, y), ...] ordem FIFO
+        self.max_trail_length = None
 
     def _notify(self, kind, payload):
         for obs in list(self.observers):
@@ -132,6 +134,7 @@ class GameView:
         self.initial_dirs = {}
         self.dirs = {}
         self.reasons = {}
+        self.trails = {}
         self.tick = 0
         self.result = None
         self.confirming = False
@@ -142,11 +145,13 @@ class GameView:
             d = p.get("dir", "R")
             self.heads[pid] = pos
             self.cells[pos] = pid
+            self.trails[pid] = [pos]
             self.alive[pid] = True
             self.initial_dirs[pid] = d
             self.dirs[pid] = d
         # Mapa 2.0 features - gerados localmente de forma determinística para 200x140
         from common.game_logic import (
+            MAX_TRAIL_LENGTH_MAPA2,
             gerar_obstaculos_mapa2,
             gerar_boost_pads_mapa2,
             gerar_portais_mapa2,
@@ -155,9 +160,11 @@ class GameView:
             self.obstacles = gerar_obstaculos_mapa2(self.width, self.height)
             self.boost_pads = gerar_boost_pads_mapa2(self.width, self.height)
             self.portals = gerar_portais_mapa2(self.width, self.height)
+            self.max_trail_length = MAX_TRAIL_LENGTH_MAPA2
         else:
             # Compatibilidade: arenas antigas recebem do WELCOME (se houver)
             self.obstacles = set()
+            self.max_trail_length = None
             if "obstacles" in state:
                 for obs in state["obstacles"]:
                     self.obstacles.add((obs[0], obs[1]))
@@ -187,6 +194,12 @@ class GameView:
         self.heads = dict(estado["heads"])
         self.cells = dict(estado["cells"])
         self.alive = dict(estado["alive"])
+        from common.game_logic import MAX_TRAIL_LENGTH_MAPA2
+        self.trails = {int(k): list(v) for k, v in estado.get("trails", {}).items()}
+        self.max_trail_length = estado.get(
+            "max_trail_length",
+            MAX_TRAIL_LENGTH_MAPA2 if (self.width == 200 and self.height == 140) else None,
+        )
         if "dirs" in estado:
             self.dirs = dict(estado["dirs"])
         else:
@@ -235,6 +248,13 @@ class GameView:
             # A célula de saída JÁ está em mv e será adicionada
             # Se houver portals_used, a entrada não está em mv -> não vira rastro
             self.cells[(x, y)] = pid
+            trail = self.trails.setdefault(pid, [])
+            trail.append((x, y))
+            if self.max_trail_length is not None:
+                while len(trail) > self.max_trail_length:
+                    oldest = trail.pop(0)
+                    if self.cells.get(oldest) == pid:
+                        del self.cells[oldest]
         for pid, reason in rec["el"]:
             self.alive[pid] = False
             self.reasons[pid] = reason
@@ -552,28 +572,51 @@ def print_room(players):
 def demo(ui=None):
     """Demonstracao LOCAL, sem rede, so para testar a tela.
 
+    Usa Mapa 2.2 (200x140 - Arquipélago) com spawns corretos e features do jogo.
     A 'simulacao' abaixo e apenas um enfeite para gerar registros de ciclo;
     NAO e a logica oficial do jogo (essa fica em common/game_logic.py).
     """
     import random
     from collections import Counter
+    from common.game_logic import (
+        celulas_cauda_liberadas,
+        posicoes_iniciais,
+        gerar_obstaculos_mapa2,
+        gerar_boost_pads_mapa2,
+        gerar_portais_mapa2,
+    )
 
-    W, H = 40, 20
-    inicio = {0: (5, 5, "R"), 1: (34, 14, "L"), 2: (20, 1, "D")}
+    W, H = 200, 140  # Mapa 2.2 - Arquipélago
+    spawns = posicoes_iniciais(W, H)
+    inicio = {p: (x, y, d) for p, (x, y, d) in spawns.items()}
 
     delta = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
     oposto = {"U": "D", "D": "U", "L": "R", "R": "L"}
 
-    view = GameView(0, {0: "Voce", 1: "Bot1", 2: "Bot2"})
+    view = GameView(0, {0: "Voce", 1: "Bot1", 2: "Bot2", 3: "Bot3"})
 
     view.load_welcome({"width": W, "height": H, "tick_ms": 100, "players": [
         {"pid": p, "x": x, "y": y, "dir": d} for p, (x, y, d) in inicio.items()]})
     direcao = {p: d for p, (_, _, d) in inicio.items()}
 
+    # Carrega features do Mapa 2.2 para colisão na demo
+    view.obstacles = gerar_obstaculos_mapa2(W, H)
+    view.boost_pads = gerar_boost_pads_mapa2(W, H)
+    view.portals = gerar_portais_mapa2(W, H)
+
     def livre(pid, d):
         x, y = view.heads[pid]
         nx, ny = x + delta[d][0], y + delta[d][1]
-        return 0 <= nx < W and 0 <= ny < H and (nx, ny) not in view.cells
+        if not (0 <= nx < W and 0 <= ny < H):
+            return False
+        caudas_livres = celulas_cauda_liberadas(
+            view.alive, view.trails, view.max_trail_length, view.cells
+        )
+        if (nx, ny) in view.cells and (nx, ny) not in caudas_livres:
+            return False
+        if (nx, ny) in view.obstacles:
+            return False
+        return True
 
     with (ui if ui is not None else TerminalUI()) as ui_ctx:
         n = 0
@@ -584,7 +627,7 @@ def demo(ui=None):
                 return
             if tecla and tecla != oposto[direcao[0]]:
                 direcao[0] = tecla
-            for bot in (1, 2):
+            for bot in (1, 2, 3):
                 if view.alive[bot] and (not livre(bot, direcao[bot]) or random.random() < 0.08):
                     opcoes = [d for d in "UDLR" if d != oposto[direcao[bot]] and livre(bot, d)]
                     if opcoes:
@@ -596,12 +639,17 @@ def demo(ui=None):
                     x, y = view.heads[p]
                     alvos[p] = (x + delta[direcao[p]][0], y + delta[direcao[p]][1])
             cont = Counter(alvos.values())
+            caudas_livres = celulas_cauda_liberadas(
+                view.alive, view.trails, view.max_trail_length, view.cells
+            )
             mv, el = [], []
             for p, (x, y) in alvos.items():
                 if not (0 <= x < W and 0 <= y < H):
                     el.append([p, "WALL"])
-                elif (x, y) in view.cells:
+                elif (x, y) in view.cells and (x, y) not in caudas_livres:
                     el.append([p, "TRAIL"])
+                elif (x, y) in view.obstacles:
+                    el.append([p, "WALL"])
                 elif cont[(x, y)] > 1:
                     el.append([p, "HEAD"])
                 else:
