@@ -20,9 +20,9 @@ try:
 except ImportError:                      # curses indisponivel (ex.: Windows sem windows-curses)
     TEM_UI = False
 
-STATE = {"width": 200, "height": 140, "tick_ms": 100, "players": [{"pid": 0, "x": 15, "y": 20, "dir": "R"},
-    {"pid": 1, "x": 184, "y": 119, "dir": "L"},
-    {"pid": 2, "x": 100, "y": 5, "dir": "D"},
+STATE = {"width": 200, "height": 140, "tick_ms": 100, "players": [{"pid": 0, "x": 45, "y": 70, "dir": "R"},
+    {"pid": 1, "x": 154, "y": 70, "dir": "L"},
+    {"pid": 2, "x": 100, "y": 18, "dir": "D"},
 ]}
 WELCOME = proto.welcome("m7", STATE, 3000)
 CFG = {"peer": {"bind_host": "127.0.0.1"},
@@ -30,7 +30,7 @@ CFG = {"peer": {"bind_host": "127.0.0.1"},
 
 
 def rec(n):
-    return {"n": n, "mv": [[0, 15 + n, 20]], "el": [], "end": None}
+    return {"n": n, "mv": [[0, 45 + n, 70]], "el": [], "end": None}
 
 
 def porta_livre():
@@ -102,9 +102,9 @@ class TestMontarView(Base):
         v = self.cli.montar_view()
         self.assertEqual((v.width, v.height), (200, 140))
         self.assertEqual(v.my_pid, 1)
-        self.assertEqual(v.heads, {0: (15, 20), 1: (184, 119), 2: (100, 5)})
+        self.assertEqual(v.heads, {0: (45, 70), 1: (154, 70), 2: (100, 18)})
         self.assertEqual(v.alive, {0: True, 1: True, 2: True})
-        self.assertEqual(v.cells[(184, 119)], 1)       # a celula inicial ja e rastro
+        self.assertEqual(v.cells[(154, 70)], 1)       # a celula inicial ja e rastro
         self.assertEqual(v.tick, 0)
         self.assertIsNone(v.result)
 
@@ -132,7 +132,7 @@ class TestAguardarInicio(Base):
         self.do_host(proto.tick("m7", [rec(1)]))
         self.cli.aguardar_inicio()
         self.assertEqual(self.cli.view.tick, 0)
-        self.assertEqual(self.cli.view.heads[0], (15, 20))
+        self.assertEqual(self.cli.view.heads[0], (45, 70))
 
     def test_tick_vazio_nao_inicia(self):
         for _ in range(3):
