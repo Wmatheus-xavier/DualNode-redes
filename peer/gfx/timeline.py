@@ -10,6 +10,7 @@ import re
 import time
 
 from peer.gfx.palette import DEFAULT_TICK_MS, DELTA_TO_DIR
+from common.game_logic import MAX_TRAIL_LENGTH_MAPA2
 from peer.gfx.state import (
     EVENT_ELIMINATED,
     EVENT_END,
@@ -39,6 +40,8 @@ class Timeline:
         self._alpha = 0.0
         self._bikes: dict[int, BikeState] = {}
         self._cells: dict[tuple[int, int], int] = {}
+        self._trails: dict[int, list[tuple[int, int]]] = {}
+        self._max_trail_length: int | None = None
         self._queue: deque[dict] = deque()
         self._active: dict | None = None
         self._active_finished = False
@@ -110,6 +113,12 @@ class Timeline:
 
         self._bikes = {}
         self._cells = {}
+        self._trails = {}
+        self._max_trail_length = (
+            MAX_TRAIL_LENGTH_MAPA2
+            if (self._width == 200 and self._height == 140)
+            else None
+        )
         alive_map = alive or {}
         reasons_map = reasons or {}
 
@@ -126,6 +135,7 @@ class Timeline:
                 reason=motivo,
             )
             self._cells[pos] = pid
+            self._trails[pid] = [pos]
 
         if cells is not None:
             self._cells = {(int(cx), int(cy)): int(cpid) for (cx, cy), cpid in cells.items()}
@@ -315,7 +325,16 @@ class Timeline:
         self._alpha = 1.0
         self._active_finished = True
         for pid, x, y in self._active["mv"]:
-            self._cells[(int(x), int(y))] = int(pid)
+            ipid = int(pid)
+            pos = (int(x), int(y))
+            self._cells[pos] = ipid
+            trail = self._trails.setdefault(ipid, [])
+            trail.append(pos)
+            if self._max_trail_length is not None:
+                while len(trail) > self._max_trail_length:
+                    oldest = trail.pop(0)
+                    if self._cells.get(oldest) == ipid:
+                        del self._cells[oldest]
         end = self._active.get("end")
         if end is not None:
             fim = dict(end) if isinstance(end, dict) else end

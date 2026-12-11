@@ -85,6 +85,8 @@ class GameView:
         self.portals = {}          # (x, y) -> (tx, ty) portais
         self.boost_timers = {}     # pid -> ticks restantes de boost
         self.portal_cooldowns = {} # pid -> ticks cooldown portal
+        self.trails = {}           # pid -> [(x, y), ...] ordem FIFO
+        self.max_trail_length = None
 
     def _notify(self, kind, payload):
         for obs in list(self.observers):
@@ -132,6 +134,7 @@ class GameView:
         self.initial_dirs = {}
         self.dirs = {}
         self.reasons = {}
+        self.trails = {}
         self.tick = 0
         self.result = None
         self.confirming = False
@@ -142,11 +145,13 @@ class GameView:
             d = p.get("dir", "R")
             self.heads[pid] = pos
             self.cells[pos] = pid
+            self.trails[pid] = [pos]
             self.alive[pid] = True
             self.initial_dirs[pid] = d
             self.dirs[pid] = d
         # Mapa 2.0 features - gerados localmente de forma determinística para 200x140
         from common.game_logic import (
+            MAX_TRAIL_LENGTH_MAPA2,
             gerar_obstaculos_mapa2,
             gerar_boost_pads_mapa2,
             gerar_portais_mapa2,
@@ -155,9 +160,11 @@ class GameView:
             self.obstacles = gerar_obstaculos_mapa2(self.width, self.height)
             self.boost_pads = gerar_boost_pads_mapa2(self.width, self.height)
             self.portals = gerar_portais_mapa2(self.width, self.height)
+            self.max_trail_length = MAX_TRAIL_LENGTH_MAPA2
         else:
             # Compatibilidade: arenas antigas recebem do WELCOME (se houver)
             self.obstacles = set()
+            self.max_trail_length = None
             if "obstacles" in state:
                 for obs in state["obstacles"]:
                     self.obstacles.add((obs[0], obs[1]))
@@ -187,6 +194,12 @@ class GameView:
         self.heads = dict(estado["heads"])
         self.cells = dict(estado["cells"])
         self.alive = dict(estado["alive"])
+        from common.game_logic import MAX_TRAIL_LENGTH_MAPA2
+        self.trails = {int(k): list(v) for k, v in estado.get("trails", {}).items()}
+        self.max_trail_length = estado.get(
+            "max_trail_length",
+            MAX_TRAIL_LENGTH_MAPA2 if (self.width == 200 and self.height == 140) else None,
+        )
         if "dirs" in estado:
             self.dirs = dict(estado["dirs"])
         else:
@@ -235,6 +248,13 @@ class GameView:
             # A célula de saída JÁ está em mv e será adicionada
             # Se houver portals_used, a entrada não está em mv -> não vira rastro
             self.cells[(x, y)] = pid
+            trail = self.trails.setdefault(pid, [])
+            trail.append((x, y))
+            if self.max_trail_length is not None:
+                while len(trail) > self.max_trail_length:
+                    oldest = trail.pop(0)
+                    if self.cells.get(oldest) == pid:
+                        del self.cells[oldest]
         for pid, reason in rec["el"]:
             self.alive[pid] = False
             self.reasons[pid] = reason

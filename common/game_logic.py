@@ -414,9 +414,6 @@ def step(estado, direcoes, desconectados, n):
                 portal_cooldowns[p] = 20  # 2s cooldown
                 # IMPORTANTE: NÃO adiciona célula de entrada do portal ao rastro
                 # O rastro é cortado - não há segmento conectando antes/depois do portal
-            else:
-                # Portal bloqueado: trata como colisão normal na entrada
-                eliminados[p] = "WALL"
 
     # 6) Boost pads: ativa boost se passar por cima (e não está em cooldown)
     boost_pads = estado.get("boost_pads", set())
@@ -495,9 +492,12 @@ def aplicar_registro(estado, registro):
     # Quem se moveu: atualiza posição, rastro e direção
     for p, x, y in registro["mv"]:
         antigo_x, antigo_y = heads[p]
+        dx_m, dy_m = x - antigo_x, y - antigo_y
+        if abs(dx_m) + abs(dy_m) == 2 and (dx_m == 0 or dy_m == 0):
+            dx_m, dy_m = dx_m // 2, dy_m // 2
         # A direção é deduzida de quanto a moto andou (ex.: +1 em x = "R")
         for nome, delta in DELTA.items():
-            if delta == (x - antigo_x, y - antigo_y):
+            if delta == (dx_m, dy_m):
                 dirs[p] = nome
                 break
         heads[p] = (x, y)
