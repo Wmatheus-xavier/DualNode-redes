@@ -552,28 +552,47 @@ def print_room(players):
 def demo(ui=None):
     """Demonstracao LOCAL, sem rede, so para testar a tela.
 
+    Usa Mapa 2.2 (200x140 - Arquipélago) com spawns corretos e features do jogo.
     A 'simulacao' abaixo e apenas um enfeite para gerar registros de ciclo;
     NAO e a logica oficial do jogo (essa fica em common/game_logic.py).
     """
     import random
     from collections import Counter
+    from common.game_logic import (
+        posicoes_iniciais,
+        gerar_obstaculos_mapa2,
+        gerar_boost_pads_mapa2,
+        gerar_portais_mapa2,
+    )
 
-    W, H = 40, 20
-    inicio = {0: (5, 5, "R"), 1: (34, 14, "L"), 2: (20, 1, "D")}
+    W, H = 200, 140  # Mapa 2.2 - Arquipélago
+    spawns = posicoes_iniciais(W, H)
+    inicio = {p: (x, y, d) for p, (x, y, d) in spawns.items()}
 
     delta = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
     oposto = {"U": "D", "D": "U", "L": "R", "R": "L"}
 
-    view = GameView(0, {0: "Voce", 1: "Bot1", 2: "Bot2"})
+    view = GameView(0, {0: "Voce", 1: "Bot1", 2: "Bot2", 3: "Bot3"})
 
     view.load_welcome({"width": W, "height": H, "tick_ms": 100, "players": [
         {"pid": p, "x": x, "y": y, "dir": d} for p, (x, y, d) in inicio.items()]})
     direcao = {p: d for p, (_, _, d) in inicio.items()}
 
+    # Carrega features do Mapa 2.2 para colisão na demo
+    view.obstacles = gerar_obstaculos_mapa2(W, H)
+    view.boost_pads = gerar_boost_pads_mapa2(W, H)
+    view.portals = gerar_portais_mapa2(W, H)
+
     def livre(pid, d):
         x, y = view.heads[pid]
         nx, ny = x + delta[d][0], y + delta[d][1]
-        return 0 <= nx < W and 0 <= ny < H and (nx, ny) not in view.cells
+        if not (0 <= nx < W and 0 <= ny < H):
+            return False
+        if (nx, ny) in view.cells:
+            return False
+        if (nx, ny) in view.obstacles:
+            return False
+        return True
 
     with (ui if ui is not None else TerminalUI()) as ui_ctx:
         n = 0
@@ -584,7 +603,7 @@ def demo(ui=None):
                 return
             if tecla and tecla != oposto[direcao[0]]:
                 direcao[0] = tecla
-            for bot in (1, 2):
+            for bot in (1, 2, 3):
                 if view.alive[bot] and (not livre(bot, direcao[bot]) or random.random() < 0.08):
                     opcoes = [d for d in "UDLR" if d != oposto[direcao[bot]] and livre(bot, d)]
                     if opcoes:
@@ -602,6 +621,8 @@ def demo(ui=None):
                     el.append([p, "WALL"])
                 elif (x, y) in view.cells:
                     el.append([p, "TRAIL"])
+                elif (x, y) in view.obstacles:
+                    el.append([p, "WALL"])
                 elif cont[(x, y)] > 1:
                     el.append([p, "HEAD"])
                 else:

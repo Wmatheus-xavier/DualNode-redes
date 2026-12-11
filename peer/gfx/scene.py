@@ -1604,11 +1604,10 @@ class ArenaScene:
 
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
-        outer_x = max(half_w + 24.0, 44.0)
-        outer_y = max(half_h + 24.0, 34.0)
 
-        # Piso espelhado único contínuo (área jogável + deck até os pilares sem faixa preta)
-        floor_np = _criar_quad_xy("arena_floor", -outer_x, outer_x, -outer_y, outer_y, z=0.0)
+        # Piso espelhado único contínuo APENAS na área da arena (sem extensão falsa para outer_x/outer_y)
+        # Isso remove a "caixa quadrada" visual que prendia a moto dentro de limites retangulares artificiais
+        floor_np = _criar_quad_xy("arena_floor", -half_w, half_w, -half_h, half_h, z=0.0)
         floor_np.reparentTo(self.root)
         floor_np.setLightOff()
         floor_np.hide(self.refl_mask)
@@ -1798,7 +1797,15 @@ class ArenaScene:
         self._spawn_pads_np = pads_np
 
     def _build_perimeter_edge(self) -> None:
-        """Acabamento luminoso rente ao plano do piso (ZERO paredes verticais)."""
+        """Acabamento luminoso rente ao plano do piso (ZERO paredes verticais).
+        
+        Para Mapa 2.2 (200x140 - Arquipélago), NÃO cria borda retangular falsa.
+        A área jogável são ilhas e pontes orgânicas, não um retângulo.
+        """
+        # Mapa 2.2: sem perímetro retangular - a borda real é o abismo ao redor das ilhas/pontes
+        if self.width == 200 and self.height == 140:
+            return
+
         from panda3d.core import (
             ColorBlendAttrib,
             Geom,
@@ -1923,7 +1930,12 @@ class ArenaScene:
             self._fallback_flash_nodes.append(np)
 
     def _build_mapa2_features(self) -> None:
-        """Constrói os elementos visuais do Mapa 2.0: obstáculos, boost pads, portais."""
+        """Constrói os elementos visuais do Mapa 2.2: pilares internos 1:1 com colisão, boost pads, portais.
+        
+        Os pilares são renderizados EXATAMENTE nas posições dos obstáculos internos de game_logic.py
+        (obstáculos que estão DENTRO da área jogável = ilhas + pontes).
+        Alinhamento 1:1: passar do lado não morre; bater no pilar morre.
+        """
         from panda3d.core import (
             ColorBlendAttrib,
             Geom,
@@ -1942,16 +1954,78 @@ class ArenaScene:
             gerar_obstaculos_mapa2,
             gerar_boost_pads_mapa2,
             gerar_portais_mapa2,
+            _ellipse_cells,
+            _circle_cells,
+            _rect_cells,
+            _line_cells,
         )
 
         obstacles = gerar_obstaculos_mapa2(self.width, self.height)
         boost_pads = gerar_boost_pads_mapa2(self.width, self.height)
         portals = gerar_portais_mapa2(self.width, self.height)
 
+        # --- Reconstroi área jogável (ilhas + pontes) para filtrar apenas pilares INTERNOS ---
+        # Mesmo código de gerar_obstaculos_mapa2, mas retorna a área jogável
+        ilhas = set()
+        pontes = set()
+        
+        # ILHA CENTRAL: Octogonal gigante no centro (100, 70)
+        cx, cy = 100, 70
+        ilhas.update(_ellipse_cells(cx, cy, 50, 35))
+        for dx, dy in [(-50, -35), (50, -35), (-50, 35), (50, 35)]:
+            for ddx in range(-8, 9):
+                for ddy in range(-8, 9):
+                    ilhas.discard((cx + dx + ddx, cy + dy + ddy))
+        
+        # ILHA NORTE
+        cx_n, cy_n = 100, 20
+        ilhas.update(_ellipse_cells(cx_n, cy_n, 28, 18))
+        
+        # ILHA SUL
+        cx_s, cy_s = 100, 120
+        ilhas.update(_ellipse_cells(cx_s, cy_s, 28, 18))
+        
+        # ILHA OESTE
+        cx_w, cy_w = 35, 70
+        ilhas.update(_ellipse_cells(cx_w, cy_w, 22, 25))
+        
+        # ILHA LESTE
+        cx_e, cy_e = 165, 70
+        ilhas.update(_ellipse_cells(cx_e, cy_e, 22, 25))
+        
+        # ILHAS PERIFÉRICAS
+        ilhas.update(_circle_cells(50, 35, 15))    # Noroeste
+        ilhas.update(_circle_cells(150, 35, 15))   # Nordeste
+        ilhas.update(_circle_cells(50, 105, 15))   # Sudoeste
+        ilhas.update(_circle_cells(150, 105, 15))  # Sudeste
+        
+        # PONTES
+        pontes.update(_rect_cells(92, 38, 108, 55))    # Central ↔ Norte
+        pontes.update(_rect_cells(92, 85, 108, 102))   # Central ↔ Sul
+        pontes.update(_rect_cells(57, 62, 77, 78))     # Central ↔ Oeste
+        pontes.update(_rect_cells(123, 62, 143, 78))   # Central ↔ Leste
+        pontes.update(_line_cells(72, 32, 55, 35, 8))  # Norte ↔ Noroeste
+        pontes.update(_line_cells(128, 32, 145, 35, 8)) # Norte ↔ Nordeste
+        pontes.update(_line_cells(72, 108, 55, 105, 8)) # Sul ↔ Sudoeste
+        pontes.update(_line_cells(128, 108, 145, 105, 8)) # Sul ↔ Sudeste
+        pontes.update(_line_cells(45, 55, 50, 38, 8))   # Oeste ↔ Noroeste
+        pontes.update(_line_cells(155, 55, 150, 38, 8)) # Leste ↔ Nordeste
+        pontes.update(_line_cells(45, 85, 50, 102, 8))  # Oeste ↔ Sudoeste
+        pontes.update(_line_cells(155, 85, 150, 102, 8)) # Leste ↔ Sudeste
+        pontes.update(_line_cells(50, 25, 150, 25, 6))  # Noroeste → Nordeste
+        pontes.update(_line_cells(160, 35, 160, 105, 6)) # Nordeste → Sudeste
+        pontes.update(_line_cells(150, 115, 50, 115, 6)) # Sudeste → Sudoeste
+        pontes.update(_line_cells(40, 105, 40, 35, 6))  # Sudoeste → Noroeste
+        
+        area_jogavel = ilhas | pontes
+        
+        # Pilares internos = obstáculos QUE ESTÃO DENTRO da área jogável
+        pilares_internos = {(x, y) for (x, y) in obstacles if (x, y) in area_jogavel}
+
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
 
-        # --- OBSTÁCULOS: Pilares sólidos (mesma geometria dos pilares da megaestrutura) ---
+        # --- OBSTÁCULOS: Pilares monumentais 3D nas posições EXATAS da colisão ---
         obs_root = self.root.attachNewNode("mapa2_obstacles")
         obs_v = GeomVertexData("mapa2_obs", GeomVertexFormat.getV3n3c4(), Geom.UHStatic)
         obs_vw = GeomVertexWriter(obs_v, "vertex")
@@ -1989,48 +2063,69 @@ class ArenaScene:
                 p3 = (cx + c0 * r, cy + s0 * r, z1)
                 add_obs_quad(p0, p1, p2, p3, col)
 
-        # Cor dos obstáculos: aço escuro com detalhes âmbar
+        # Cor dos pilares: aço escuro com detalhes âmbar (estilo monumental)
         dark_steel = (0.10, 0.16, 0.22, 1.0)
         mid_steel = (0.16, 0.24, 0.32, 1.0)
         amber_accent = (0.95, 0.65, 0.15, 1.0)
+        cyan_glow = (0.04, 0.92, 1.00, 1.0)
 
-        # Agrupa células de obstáculos por pilar (aproximação: cada grupo contíguo é um pilar)
-        # Para simplicidade, renderiza cada célula como um pilar fino (1x1 célula = 1x1 unidade)
-        # Pilares do núcleo (raio 2) - 4 pilares maiores
-        nucleo_pilares = [(85, 55), (114, 55), (85, 84), (114, 84)]
-        for gx, gy in nucleo_pilares:
-            wx, wy = self.grid_to_world(gx, gy)
-            add_oct_pillar(wx, wy, -0.02, 3.5, 2.2, dark_steel)
-            add_oct_pillar(wx, wy, 3.5, 3.8, 2.5, amber_accent)
-            add_oct_pillar(wx, wy, 3.8, 7.5, 1.8, mid_steel)
-            add_oct_pillar(wx, wy, 7.5, 8.0, 2.0, amber_accent)
+        # Agrupa células de pilares em componentes conexos (BFS) para encontrar centros dos pilares
+        # Cada pilar no game_logic é um círculo de raio 2 (5x5 células) ou raio 1 (3x3 células)
+        visitados = set()
+        clusters = []  # lista de (centro_x, centro_y, raio_estimado, num_celulas)
+        
+        for (gx, gy) in pilares_internos:
+            if (gx, gy) in visitados:
+                continue
+            # BFS para encontrar componente conexo
+            queue = [(gx, gy)]
+            visitados.add((gx, gy))
+            componente = [(gx, gy)]
+            
+            while queue:
+                cx, cy = queue.pop(0)
+                for dx, dy in [(1,0), (-1,0), (0,1), (0,-1)]:
+                    nx, ny = cx + dx, cy + dy
+                    if (nx, ny) in pilares_internos and (nx, ny) not in visitados:
+                        visitados.add((nx, ny))
+                        queue.append((nx, ny))
+                        componente.append((nx, ny))
+            
+            # Calcula centroide do cluster
+            if componente:
+                soma_x = sum(c[0] for c in componente)
+                soma_y = sum(c[1] for c in componente)
+                centro_x = soma_x / len(componente)
+                centro_y = soma_y / len(componente)
+                # Estima raio baseado no número de células (raio 2 = ~21 células, raio 1 = ~9 células)
+                num_celulas = len(componente)
+                if num_celulas >= 18:
+                    raio_celulas = 2
+                elif num_celulas >= 7:
+                    raio_celulas = 1.5
+                else:
+                    raio_celulas = 1
+                clusters.append((centro_x, centro_y, raio_celulas, num_celulas))
 
-        # Pilares dos corredores (raio 1) - grade 6x10 cada lado
-        cols_oeste = [24, 32, 40, 48, 56, 64]
-        rows = [24, 32, 40, 48, 56, 64, 72, 80, 88, 96]
-        for gx in cols_oeste:
-            for gy in rows:
-                wx, wy = self.grid_to_world(gx, gy)
-                add_oct_pillar(wx, wy, -0.02, 2.0, 1.1, dark_steel)
-                add_oct_pillar(wx, wy, 2.0, 2.2, 1.3, amber_accent)
-        # Leste espelhado
-        for gx in cols_oeste:
-            for gy in rows:
-                wx, wy = self.grid_to_world(199 - gx, gy)
-                add_oct_pillar(wx, wy, -0.02, 2.0, 1.1, dark_steel)
-                add_oct_pillar(wx, wy, 2.0, 2.2, 1.3, amber_accent)
-
-        # Bases das pontes (raio 3)
-        bases_pontes = [
-            (100, 35), (100, 45),  # Ponte NS Norte
-            (100, 95), (100, 105), # Ponte NS Sul
-            (40, 70), (50, 70),    # Ponte EO Oeste
-            (160, 70), (150, 70),  # Ponte EO Leste
-        ]
-        for gx, gy in bases_pontes:
-            wx, wy = self.grid_to_world(gx, gy)
-            add_oct_pillar(wx, wy, -0.02, 1.5, 3.2, dark_steel)
-            add_oct_pillar(wx, wy, 1.5, 1.8, 3.5, amber_accent)
+        # Renderiza um pilar monumental 3D para cada cluster
+        for centro_gx, centro_gy, raio_celulas, num_celulas in clusters:
+            wx, wy = self.grid_to_world(centro_gx, centro_gy)
+            # Raio visual em unidades mundo (CELL_SIZE por célula)
+            r_base = raio_celulas * CELL_SIZE * 0.95  # ligeiramente menor para espaço de passagem
+            h_pilar = 7.5  # altura do pilar
+            
+            # Base mais larga
+            add_oct_pillar(wx, wy, -0.02, 0.5, r_base * 1.15, dark_steel)
+            # Anel âmbar na base
+            add_oct_pillar(wx, wy, 0.1, 0.4, r_base * 1.2, amber_accent)
+            # Coluna principal
+            add_oct_pillar(wx, wy, 0.4, h_pilar * 0.7, r_base * 0.9, mid_steel)
+            # Anel ciano no meio
+            add_oct_pillar(wx, wy, h_pilar * 0.65, h_pilar * 0.75, r_base * 1.1, cyan_glow)
+            # Topo da coluna
+            add_oct_pillar(wx, wy, h_pilar * 0.7, h_pilar, r_base * 0.85, dark_steel)
+            # Coroa luminosa
+            add_oct_pillar(wx, wy, h_pilar - 0.3, h_pilar, r_base * 1.05, cyan_glow)
 
         g_obs = Geom(obs_v)
         g_obs.addPrimitive(obs_tris)
