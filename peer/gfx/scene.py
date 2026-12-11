@@ -1661,17 +1661,8 @@ class ArenaScene:
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
 
-        # Piso espelhado único contínuo APENAS na área da arena (sem extensão falsa para outer_x/outer_y)
-        # Isso remove a "caixa quadrada" visual que prendia a moto dentro de limites retangulares artificiais
-        if self.width == 200 and self.height == 140:
-            # Mapa 2.2: piso SOMENTE onde é jogável (ilhas + pontes); abismo = vazio real
-            from common.game_logic import area_jogavel_mapa2
-
-            floor_np = _criar_piso_celulas(
-                "arena_floor", area_jogavel_mapa2(self.width, self.height), self.width, self.height
-            )
-        else:
-            floor_np = _criar_quad_xy("arena_floor", -half_w, half_w, -half_h, half_h, z=0.0)
+        # Piso espelhado único contínuo em toda a extensão da arena
+        floor_np = _criar_quad_xy("arena_floor", -half_w, half_w, -half_h, half_h, z=0.0)
         floor_np.reparentTo(self.root)
         floor_np.setLightOff()
         floor_np.hide(self.refl_mask)
@@ -1861,14 +1852,7 @@ class ArenaScene:
         self._spawn_pads_np = pads_np
 
     def _build_perimeter_edge(self) -> None:
-        """Acabamento luminoso rente ao plano do piso (ZERO paredes verticais).
-        
-        Para Mapa 2.2 (200x140 - Arquipélago), NÃO cria borda retangular falsa.
-        A área jogável são ilhas e pontes orgânicas, não um retângulo.
-        """
-        # Mapa 2.2: sem perímetro retangular - a borda real é o abismo ao redor das ilhas/pontes
-        if self.width == 200 and self.height == 140:
-            return
+        """Acabamento luminoso rente ao plano do piso (ZERO paredes verticais)."""
 
         from panda3d.core import (
             ColorBlendAttrib,
@@ -2018,17 +2002,14 @@ class ArenaScene:
             gerar_obstaculos_mapa2,
             gerar_boost_pads_mapa2,
             gerar_portais_mapa2,
-            area_jogavel_mapa2,
         )
 
         obstacles = gerar_obstaculos_mapa2(self.width, self.height)
         boost_pads = gerar_boost_pads_mapa2(self.width, self.height)
         portals = gerar_portais_mapa2(self.width, self.height)
 
-        area_jogavel = area_jogavel_mapa2(self.width, self.height)
-        
-        # Pilares internos = obstáculos QUE ESTÃO DENTRO da área jogável
-        pilares_internos = {(x, y) for (x, y) in obstacles if (x, y) in area_jogavel}
+        # Pilares internos 1:1 com a colisão
+        pilares_internos = obstacles
 
         half_w = self.width * CELL_SIZE * 0.5
         half_h = self.height * CELL_SIZE * 0.5
@@ -2117,58 +2098,6 @@ class ArenaScene:
         self._mapa2_obstacles_np = obs_root.attachNewNode(gn_obs)
         self._mapa2_obstacles_np.setTwoSided(True)
         self._mapa2_obstacles_np.flattenStrong()
-
-        # --- BORDA DE ABISMO: faixa neon + penhasco exatamente nas arestas jogável/vazio ---
-        rim_v = GeomVertexData("mapa2_abyss_rim", GeomVertexFormat.getV3c4(), Geom.UHStatic)
-        rim_vw = GeomVertexWriter(rim_v, "vertex")
-        rim_cw = GeomVertexWriter(rim_v, "color")
-        rim_tris = GeomTriangles(Geom.UHStatic)
-        rim_tris.setIndexType(Geom.NTUint32)
-        r_idx = 0
-
-        def rim_quad(pts, cols):
-            nonlocal r_idx
-            for pt, col in zip(pts, cols):
-                rim_vw.addData3(*pt)
-                rim_cw.addData4(*col)
-            rim_tris.addVertices(r_idx, r_idx + 1, r_idx + 2)
-            rim_tris.addVertices(r_idx, r_idx + 2, r_idx + 3)
-            r_idx += 4
-
-        neon = (0.04, 0.85, 1.0, 1.0)
-        cl_top = (0.02, 0.10, 0.18, 1.0)
-        cl_bot = (0.0, 0.0, 0.0, 1.0)
-        strip = 0.14 * CELL_SIZE
-        for (gx, gy) in area_jogavel:
-            wx, wy = self.grid_to_world(gx, gy)
-            for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                if (gx + ddx, gy + ddy) in area_jogavel:
-                    continue
-                nx_w, ny_w = ddx, -ddy
-                if nx_w != 0:
-                    ex = wx + nx_w * hc
-                    ix = ex - nx_w * strip
-                    ya, yb = wy - hc, wy + hc
-                    rim_quad([(ex, ya, 0.006), (ex, yb, 0.006), (ix, yb, 0.006), (ix, ya, 0.006)], [neon] * 4)
-                    rim_quad([(ex, ya, 0.0), (ex, yb, 0.0), (ex, yb, -2.0), (ex, ya, -2.0)],
-                             [cl_top, cl_top, cl_bot, cl_bot])
-                else:
-                    ey = wy + ny_w * hc
-                    iy = ey - ny_w * strip
-                    xa, xb = wx - hc, wx + hc
-                    rim_quad([(xa, ey, 0.006), (xb, ey, 0.006), (xb, iy, 0.006), (xa, iy, 0.006)], [neon] * 4)
-                    rim_quad([(xa, ey, 0.0), (xb, ey, 0.0), (xb, ey, -2.0), (xa, ey, -2.0)],
-                             [cl_top, cl_top, cl_bot, cl_bot])
-        g_rim = Geom(rim_v)
-        g_rim.addPrimitive(rim_tris)
-        gn_rim = GeomNode("mapa2_abyss_rim")
-        gn_rim.addGeom(g_rim)
-        rim_np = self.root.attachNewNode(gn_rim)
-        rim_np.setLightOff()
-        rim_np.setTwoSided(True)
-        rim_np.hide(self.refl_mask)
-        rim_np.flattenStrong()
-        self._mapa2_abyss_rim_np = rim_np
 
         # --- BOOST PADS: Áreas 3x3 brilhantes no piso com shader emissivo ---
         boost_root = self.root.attachNewNode("mapa2_boost_pads")

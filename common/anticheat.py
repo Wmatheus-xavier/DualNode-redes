@@ -66,6 +66,8 @@ class RuntimeAntiCheat:
         self.dirs = {}
         self.alive = {}
         self.cells = {}
+        self.trails = {}
+        self.max_trail_length = None
         self.boost_timers = {}  # pid -> ticks restantes de boost ativo
         self.boost_pads = set()  # centros dos boost pads (para Mapa 2.0)
         self.portals = {}  # (x, y) -> (tx, ty)
@@ -146,6 +148,7 @@ class RuntimeAntiCheat:
         self.dirs = dirs
         self.alive = alive
         self.cells = cells
+        self.trails = {pid: [heads[pid]] for pid in heads}
         self.last_tick = 0
         self.finished = False
         self.initialized = True
@@ -154,6 +157,7 @@ class RuntimeAntiCheat:
         # Mapa 2.0: carrega boost pads, portais e obstáculos determinísticos para 200x140
         if w == 200 and h == 140:
             from common.game_logic import (
+                MAX_TRAIL_LENGTH_MAPA2,
                 gerar_boost_pads_mapa2,
                 gerar_portais_mapa2,
                 gerar_obstaculos_mapa2,
@@ -161,10 +165,12 @@ class RuntimeAntiCheat:
             self.boost_pads = gerar_boost_pads_mapa2(w, h)
             self.portals = gerar_portais_mapa2(w, h)
             self.obstacles = gerar_obstaculos_mapa2(w, h)
+            self.max_trail_length = MAX_TRAIL_LENGTH_MAPA2
         else:
             self.boost_pads = set()
             self.portals = {}
             self.obstacles = set()
+            self.max_trail_length = None
 
         return AuditResult(True, "OK", "Estado inicial válido", tick=0)
 
@@ -575,6 +581,13 @@ class RuntimeAntiCheat:
             self.heads[pid] = pos
             self.dirs[pid] = novas_dirs[pid]
             self.cells[pos] = pid
+            trail = self.trails.setdefault(pid, [])
+            trail.append(pos)
+            if self.max_trail_length is not None:
+                while len(trail) > self.max_trail_length:
+                    oldest = trail.pop(0)
+                    if self.cells.get(oldest) == pid:
+                        del self.cells[oldest]
         
         # Adiciona células intermediárias de boost ao rastro
         for cell in intermediate_cells:

@@ -20,8 +20,10 @@ OPOSTO = {"U": "D", "D": "U", "L": "R", "R": "L"}
 # Quanto cada direção mexe em (x, y). O y cresce para baixo, por isso "U" é -1.
 DELTA = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
 
-# Spawns para arena 200x140 (Mapa 2.2 - Arquipélago)
-# 4 jogadores nas ilhas principais
+# Limite finito de células do rastro no Mapa 2.2 (200x140)
+MAX_TRAIL_LENGTH_MAPA2 = 40
+
+# Spawns para arena 200x140 (Mapa 2.2)
 START_200x140 = {
     0: (45, 70, "R"),      # Ilha Oeste - centro oeste
     1: (154, 70, "L"),     # Ilha Leste - centro leste
@@ -67,275 +69,77 @@ def posicoes_iniciais(width, height):
     }
 
 
-def _circle_cells(cx, cy, r):
-    """Retorna células dentro de um círculo centrado em (cx, cy) com raio r."""
-    cells = set()
-    for dx in range(-r, r + 1):
-        for dy in range(-r, r + 1):
-            if dx * dx + dy * dy <= r * r:
-                cells.add((cx + dx, cy + dy))
-    return cells
-
-
-def _ellipse_cells(cx, cy, rx, ry):
-    """Retorna células dentro de uma elipse centrada em (cx, cy) com raios rx, ry."""
-    cells = set()
-    for dx in range(-rx, rx + 1):
-        for dy in range(-ry, ry + 1):
-            if (dx * dx) * (ry * ry) + (dy * dy) * (rx * rx) <= (rx * rx) * (ry * ry):
-                cells.add((cx + dx, cy + dy))
-    return cells
-
-
-def _rect_cells(x0, y0, x1, y1):
-    """Retorna células dentro de um retângulo inclusivo."""
-    cells = set()
-    for x in range(min(x0, x1), max(x0, x1) + 1):
-        for y in range(min(y0, y1), max(y0, y1) + 1):
-            cells.add((x, y))
-    return cells
-
-
-def _line_cells(x0, y0, x1, y1, width):
-    """Retorna células de uma linha grossa (largura = width células) entre dois pontos."""
-    cells = set()
-    # Bresenham para linha
-    dx = abs(x1 - x0)
-    dy = abs(y1 - y0)
-    sx = 1 if x0 < x1 else -1
-    sy = 1 if y0 < y1 else -1
-    err = dx - dy
-    
-    x, y = x0, y0
-    half_w = width // 2
-    while True:
-        for wx in range(-half_w, half_w + 1):
-            for wy in range(-half_w, half_w + 1):
-                cells.add((x + wx, y + wy))
-        if x == x1 and y == y1:
-            break
-        e2 = 2 * err
-        if e2 > -dy:
-            err -= dy
-            x += sx
-        if e2 < dx:
-            err += dx
-            y += sy
-    return cells
-
-
-def area_jogavel_mapa2(width, height):
-    """Área jogável (ilhas ∪ pontes) do Mapa 2.2. Fonte única para lógica e render."""
-    if width != 200 or height != 140:
-        return set()
-
-    # ============================================================
-    # DEFINIÇÃO DO ARQUIPÉLAGO - ILHAS E PONTES (células JOGÁVEIS)
-    # ============================================================
-    # Tudo que NÃO estiver nestas áreas será preenchido como obstáculo (abismo)
-    
-    ilhas = set()
-    pontes = set()
-    
-    # --- ILHA CENTRAL: Octogonal gigante no centro (100, 70) ---
-    # Octógono aproximado: retângulo central + cantos chanfrados
-    cx, cy = 100, 70
-    # Corpo principal: elipse 50x35
-    ilhas.update(_ellipse_cells(cx, cy, 50, 35))
-    # Cantos chanfrados (remover extremidades para formar octógono)
-    for dx, dy in [(-50, -35), (50, -35), (-50, 35), (50, 35)]:
-        for ddx in range(-8, 9):
-            for ddy in range(-8, 9):
-                ilhas.discard((cx + dx + ddx, cy + dy + ddy))
-    
-    # --- ILHA NORTE: Acima da central (100, ~20) ---
-    cx_n, cy_n = 100, 20
-    ilhas.update(_ellipse_cells(cx_n, cy_n, 28, 18))
-    
-    # --- ILHA SUL: Abaixo da central (100, ~120) ---
-    cx_s, cy_s = 100, 120
-    ilhas.update(_ellipse_cells(cx_s, cy_s, 28, 18))
-    
-    # --- ILHA OESTE: Esquerda da central (~35, 70) ---
-    cx_w, cy_w = 35, 70
-    ilhas.update(_ellipse_cells(cx_w, cy_w, 22, 25))
-    
-    # --- ILHA LESTE: Direita da central (~165, 70) ---
-    cx_e, cy_e = 165, 70
-    ilhas.update(_ellipse_cells(cx_e, cy_e, 22, 25))
-    
-    # --- ILHA NOROESTE (periférica) ---
-    ilhas.update(_circle_cells(50, 35, 15))
-    
-    # --- ILHA NORDESTE (periférica) ---
-    ilhas.update(_circle_cells(150, 35, 15))
-    
-    # --- ILHA SUDOESTE (periférica) ---
-    ilhas.update(_circle_cells(50, 105, 15))
-    
-    # --- ILHA SUDESTE (periférica) ---
-    ilhas.update(_circle_cells(150, 105, 15))
-    
-    # --- PONTES LARGAS (6-10 células) CONECTANDO AS ILHAS ---
-    
-    # Central ↔ Norte (ponte vertical larga)
-    pontes.update(_rect_cells(92, 38, 108, 55))  # 17 células largura
-    
-    # Central ↔ Sul (ponte vertical larga)
-    pontes.update(_rect_cells(92, 85, 108, 102))  # 17 células largura
-    
-    # Central ↔ Oeste (ponte horizontal larga)
-    pontes.update(_rect_cells(57, 62, 77, 78))  # 17 células largura
-    
-    # Central ↔ Leste (ponte horizontal larga)
-    pontes.update(_rect_cells(123, 62, 143, 78))  # 17 células largura
-    
-    # Norte ↔ Noroeste (ponte diagonal aproximada)
-    pontes.update(_line_cells(72, 32, 55, 35, 8))
-    
-    # Norte ↔ Nordeste (ponte diagonal aproximada)
-    pontes.update(_line_cells(128, 32, 145, 35, 8))
-    
-    # Sul ↔ Sudoeste (ponte diagonal aproximada)
-    pontes.update(_line_cells(72, 108, 55, 105, 8))
-    
-    # Sul ↔ Sudeste (ponte diagonal aproximada)
-    pontes.update(_line_cells(128, 108, 145, 105, 8))
-    
-    # Oeste ↔ Noroeste
-    pontes.update(_line_cells(45, 55, 50, 38, 8))
-    
-    # Leste ↔ Nordeste
-    pontes.update(_line_cells(155, 55, 150, 38, 8))
-    
-    # Oeste ↔ Sudoeste
-    pontes.update(_line_cells(45, 85, 50, 102, 8))
-    
-    # Leste ↔ Sudeste
-    pontes.update(_line_cells(155, 85, 150, 102, 8))
-    
-    # Anel externo conectando ilhas periféricas (pontes curvas)
-    # Noroeste → Nordeste (topo)
-    pontes.update(_line_cells(50, 25, 150, 25, 6))
-    # Nordeste → Sudeste (direita)
-    pontes.update(_line_cells(160, 35, 160, 105, 6))
-    # Sudeste → Sudoeste (baixo)
-    pontes.update(_line_cells(150, 115, 50, 115, 6))
-    # Sudoeste → Noroeste (esquerda)
-    pontes.update(_line_cells(40, 105, 40, 35, 6))
-    
-    # ============================================================
-    # ÁREA JOGÁVEL = ILHAS ∪ PONTES
-    # ============================================================
-    return {(x, y) for (x, y) in (ilhas | pontes) if 0 <= x < width and 0 <= y < height}
-
-
 def gerar_obstaculos_mapa2(width, height):
-    """Gera o conjunto de obstáculos sólidos do Mapa 2.2 (Arquipélago TRON).
+    """Gera o conjunto de obstáculos sólidos do Mapa 2.2 (somente pilares internos 1:1).
 
-    TUDO que NÃO for ilha ou ponte = ABISMO (obstáculo sólido / WALL).
-    Retorna set de (x, y) que são células BLOQUEADAS (void/abismo).
-    Inclui: vazio fora das ilhas/pontes + pilares internos nas ilhas.
+    Retorna set de (x, y) que são células BLOQUEADAS pelos pilares.
+    Toda a extensão 200x140 fora dos pilares é 100% livre até as paredes externas.
     """
     if width != 200 or height != 140:
         return set()
 
-    area_jogavel = area_jogavel_mapa2(width, height)
-
-    # ============================================================
-    # OBSTÁCULOS = TUDO FORA DA ÁREA JOGÁVEL (ABISMO) + PILARES INTERNOS
-    # ============================================================
     obstaculos = set()
-    
-    # 1. Abismo: todas as células fora da área jogável
-    for x in range(width):
-        for y in range(height):
-            if (x, y) not in area_jogavel:
-                obstaculos.add((x, y))
-    
-    # 2. Pilares Monumentais DENTRO das ilhas (obstáculos internos jogáveis)
-    # Pilares na Ilha Central (anel de 8 pilares ao redor do centro)
-    pilares_centro = [
-        (85, 55), (100, 50), (115, 55),  # topo
-        (120, 70),                        # direita
-        (115, 85), (100, 90), (85, 85),  # base
-        (80, 70),                         # esquerda
-    ]
-    for cx, cy in pilares_centro:
-        # Pilar raio 2 (círculo 5x5)
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                if dx*dx + dy*dy <= 4:
-                    px, py = cx + dx, cy + dy
-                    if (px, py) in area_jogavel:
-                        obstaculos.add((px, py))
-    
-    # Pilares na Ilha Norte (4 pilares)
+
+    def _add_circle_pillar(cx, cy, r):
+        for dx in range(-r, r + 1):
+            for dy in range(-r, r + 1):
+                if dx * dx + dy * dy <= r * r:
+                    obstaculos.add((cx + dx, cy + dy))
+
+    def _add_square_pillar(cx, cy, half):
+        for dx in range(-half, half + 1):
+            for dy in range(-half, half + 1):
+                obstaculos.add((cx + dx, cy + dy))
+
+    # Pilares centrais (anel de 8 pilares ao redor do centro)
+    for cx, cy in [
+        (85, 55), (100, 50), (115, 55),
+        (120, 70),
+        (115, 85), (100, 90), (85, 85),
+        (80, 70),
+    ]:
+        _add_circle_pillar(cx, cy, 2)
+
+    # Pilares Norte (4 pilares)
     for cx, cy in [(90, 12), (110, 12), (90, 28), (110, 28)]:
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                if dx*dx + dy*dy <= 4:
-                    px, py = cx + dx, cy + dy
-                    if (px, py) in area_jogavel:
-                        obstaculos.add((px, py))
-    
-    # Pilares na Ilha Sul (4 pilares)
+        _add_circle_pillar(cx, cy, 2)
+
+    # Pilares Sul (4 pilares)
     for cx, cy in [(90, 112), (110, 112), (90, 128), (110, 128)]:
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                if dx*dx + dy*dy <= 4:
-                    px, py = cx + dx, cy + dy
-                    if (px, py) in area_jogavel:
-                        obstaculos.add((px, py))
-    
-    # Pilares na Ilha Oeste (3 pilares)
+        _add_circle_pillar(cx, cy, 2)
+
+    # Pilares Oeste (3 pilares)
     for cx, cy in [(25, 60), (25, 70), (25, 80)]:
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                if dx*dx + dy*dy <= 4:
-                    px, py = cx + dx, cy + dy
-                    if (px, py) in area_jogavel:
-                        obstaculos.add((px, py))
-    
-    # Pilares na Ilha Leste (3 pilares)
+        _add_circle_pillar(cx, cy, 2)
+
+    # Pilares Leste (3 pilares)
     for cx, cy in [(175, 60), (175, 70), (175, 80)]:
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                if dx*dx + dy*dy <= 4:
-                    px, py = cx + dx, cy + dy
-                    if (px, py) in area_jogavel:
-                        obstaculos.add((px, py))
-    
-    # Pilares nas ilhas periféricas (1 pilar central cada)
+        _add_circle_pillar(cx, cy, 2)
+
+    # Pilares periféricos (4 pilares)
     for cx, cy in [(50, 35), (150, 35), (50, 105), (150, 105)]:
-        for dx in range(-2, 3):
-            for dy in range(-2, 3):
-                if dx*dx + dy*dy <= 4:
-                    px, py = cx + dx, cy + dy
-                    if (px, py) in area_jogavel:
-                        obstaculos.add((px, py))
-    
-    # Pilares nas pontes (bases de suporte - pilares alongados)
-    # Pontes NS (central-norte e central-sul)
-    for cx, cy in [(100, 40), (100, 45), (100, 50), (100, 55),
-                    (100, 85), (100, 90), (100, 95), (100, 100)]:
-        for dx in range(-1, 2):
-            for dy in range(-1, 2):
-                px, py = cx + dx, cy + dy
-                if (px, py) in area_jogavel:
-                    obstaculos.add((px, py))
-    
-    # Pontes EO (central-oeste e central-leste)
-    for cx, cy in [(62, 70), (67, 70), (72, 70),
-                    (128, 70), (133, 70), (138, 70)]:
-        for dx in range(-1, 2):
-            for dy in range(-1, 2):
-                px, py = cx + dx, cy + dy
-                if (px, py) in area_jogavel:
-                    obstaculos.add((px, py))
-    
-    # Filtrar apenas os que estão dentro da arena
-    return {(x, y) for (x, y) in obstaculos if 0 <= x < width and 0 <= y < height}
+        _add_circle_pillar(cx, cy, 2)
+
+    # Pilares de suporte NS
+    for cx, cy in [
+        (100, 40), (100, 45), (100, 50), (100, 55),
+        (100, 85), (100, 90), (100, 95), (100, 100),
+    ]:
+        _add_square_pillar(cx, cy, 1)
+
+    # Pilares de suporte EO
+    for cx, cy in [
+        (62, 70), (67, 70), (72, 70),
+        (128, 70), (133, 70), (138, 70),
+    ]:
+        _add_square_pillar(cx, cy, 1)
+
+    spawns = {(sx, sy) for sx, sy, _ in START_200x140.values()}
+    return {
+        (x, y)
+        for (x, y) in obstaculos
+        if 0 <= x < width and 0 <= y < height and (x, y) not in spawns
+    }
 
 
 def gerar_boost_pads_mapa2(width, height):
@@ -449,6 +253,8 @@ def novo_estado(width, height, pids):
         alive[p] = True
         cells[(x, y)] = p  # a célula inicial já conta como rastro
 
+    trails = {p: [heads[p]] for p in pids}
+    max_trail = MAX_TRAIL_LENGTH_MAPA2 if (width == 200 and height == 140) else None
     estado = {
         "width": width,
         "height": height,
@@ -456,6 +262,8 @@ def novo_estado(width, height, pids):
         "dirs": dirs,
         "alive": alive,
         "cells": cells,
+        "trails": trails,
+        "max_trail_length": max_trail,
     }
 
     # Mapa 2.2 (Arquipélago 200x140): adiciona obstáculos, boost pads, portais
@@ -676,6 +484,11 @@ def aplicar_registro(estado, registro):
     dirs = dict(estado["dirs"])
     alive = dict(estado["alive"])
     cells = dict(estado["cells"])
+    trails = {p: list(t) for p, t in estado.get("trails", {}).items()}
+    max_trail = estado.get("max_trail_length")
+    if max_trail is None and "max_trail_length" not in estado:
+        if estado["width"] == 200 and estado["height"] == 140:
+            max_trail = MAX_TRAIL_LENGTH_MAPA2
     boost_timers = dict(estado.get("boost_timers", {}))
     portal_cooldowns = dict(estado.get("portal_cooldowns", {}))
 
@@ -689,6 +502,13 @@ def aplicar_registro(estado, registro):
                 break
         heads[p] = (x, y)
         cells[(x, y)] = p
+        trail = trails.setdefault(p, [])
+        trail.append((x, y))
+        if max_trail is not None:
+            while len(trail) > max_trail:
+                oldest = trail.pop(0)
+                if cells.get(oldest) == p:
+                    del cells[oldest]
 
     # Portais usados: NÃO adiciona rastro na entrada do portal (corte limpo)
     # A célula de saída JÁ está em `mv` e será adicionada acima
@@ -720,6 +540,7 @@ def aplicar_registro(estado, registro):
 
     novo = {"width": estado["width"], "height": estado["height"],
             "heads": heads, "dirs": dirs, "alive": alive, "cells": cells,
+            "trails": trails, "max_trail_length": max_trail,
             "obstacles": estado.get("obstacles", set()),
             "boost_pads": estado.get("boost_pads", set()),
             "portals": estado.get("portals", {}),
