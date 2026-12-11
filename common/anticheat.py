@@ -343,6 +343,15 @@ class RuntimeAntiCheat:
             )
 
         # 3) Validação física de cada movimento em mv
+        from common.game_logic import celulas_cauda_liberadas
+        disc_pids = {pid for pid, m in el_map.items() if m == "DISC"}
+        caudas_livres = celulas_cauda_liberadas(
+            self.alive,
+            self.trails,
+            self.max_trail_length,
+            self.cells,
+            excluir_pids=disc_pids,
+        )
         novas_dirs = {}
         alvos_mv = {}
         for pid, (nx, ny) in mv_map.items():
@@ -428,7 +437,7 @@ class RuntimeAntiCheat:
                                 tick=n,
                                 player_id=pid,
                             )
-                        if (mx, my) in self.cells:
+                        if (mx, my) in self.cells and (mx, my) not in caudas_livres:
                             return AuditResult(
                                 False,
                                 "ATRAVESSOU_RASTRO",
@@ -468,7 +477,7 @@ class RuntimeAntiCheat:
                     tick=n,
                     player_id=pid,
                 )
-            if (nx, ny) in self.cells:
+            if (nx, ny) in self.cells and (nx, ny) not in caudas_livres:
                 return AuditResult(
                     False,
                     "ATRAVESSOU_RASTRO",
@@ -522,9 +531,9 @@ class RuntimeAntiCheat:
                                 boost_intermediate = (mx, my)
                                 break
                 
-                trail_hit = any((tx, ty) in self.cells for tx, ty in alvos)
+                trail_hit = any((tx, ty) in self.cells and (tx, ty) not in caudas_livres for tx, ty in alvos)
                 if boost_intermediate is not None:
-                    trail_hit = trail_hit or (boost_intermediate in self.cells)
+                    trail_hit = trail_hit or (boost_intermediate in self.cells and boost_intermediate not in caudas_livres)
                 
                 if not trail_hit:
                     return AuditResult(

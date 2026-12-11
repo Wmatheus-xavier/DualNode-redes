@@ -1024,7 +1024,7 @@ class TrailManager:
                 portal_pids.add(int(p_data[0]))
 
         max_trail_world = (
-            MAX_TRAIL_LENGTH_MAPA2 * CELL_SIZE
+            max(1.0, (MAX_TRAIL_LENGTH_MAPA2 - 0.5 - TAIL_OFFSET)) * CELL_SIZE
             if (self._width == 200 and self._height == 140)
             else None
         )

@@ -579,6 +579,7 @@ def demo(ui=None):
     import random
     from collections import Counter
     from common.game_logic import (
+        celulas_cauda_liberadas,
         posicoes_iniciais,
         gerar_obstaculos_mapa2,
         gerar_boost_pads_mapa2,
@@ -608,7 +609,10 @@ def demo(ui=None):
         nx, ny = x + delta[d][0], y + delta[d][1]
         if not (0 <= nx < W and 0 <= ny < H):
             return False
-        if (nx, ny) in view.cells:
+        caudas_livres = celulas_cauda_liberadas(
+            view.alive, view.trails, view.max_trail_length, view.cells
+        )
+        if (nx, ny) in view.cells and (nx, ny) not in caudas_livres:
             return False
         if (nx, ny) in view.obstacles:
             return False
@@ -635,11 +639,14 @@ def demo(ui=None):
                     x, y = view.heads[p]
                     alvos[p] = (x + delta[direcao[p]][0], y + delta[direcao[p]][1])
             cont = Counter(alvos.values())
+            caudas_livres = celulas_cauda_liberadas(
+                view.alive, view.trails, view.max_trail_length, view.cells
+            )
             mv, el = [], []
             for p, (x, y) in alvos.items():
                 if not (0 <= x < W and 0 <= y < H):
                     el.append([p, "WALL"])
-                elif (x, y) in view.cells:
+                elif (x, y) in view.cells and (x, y) not in caudas_livres:
                     el.append([p, "TRAIL"])
                 elif (x, y) in view.obstacles:
                     el.append([p, "WALL"])

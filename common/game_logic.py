@@ -23,6 +23,22 @@ DELTA = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
 # Limite finito de células do rastro no Mapa 2.2 (200x140)
 MAX_TRAIL_LENGTH_MAPA2 = 40
 
+
+def celulas_cauda_liberadas(alive, trails, max_trail_length, cells, excluir_pids=()):
+    """Retorna células da ponta mais antiga que serão liberadas neste ciclo."""
+    if max_trail_length is None or not trails:
+        return set()
+    liberadas = set()
+    for p, vivo in alive.items():
+        if not vivo or p in excluir_pids:
+            continue
+        trail = trails.get(p)
+        if trail and len(trail) >= max_trail_length:
+            oldest = trail[0]
+            if cells.get(oldest) == p:
+                liberadas.add(oldest)
+    return liberadas
+
 # Spawns para arena 200x140 (Mapa 2.2)
 START_200x140 = {
     0: (45, 70, "R"),      # Ilha Oeste - centro oeste
@@ -365,11 +381,23 @@ def step(estado, direcoes, desconectados, n):
         else:
             alvos[p] = (x + dx, y + dy)
 
-    # 4) Parede, obstáculos e rastro (olham só o estado do INÍCIO do ciclo)
+    # 4) Parede, obstáculos e rastro (olham só o estado do INÍCIO do ciclo,
+    # exceto a ponta mais antiga da cauda que já sai neste ciclo)
     obstacles = estado.get("obstacles", set())
     cells = estado["cells"]
     width = estado["width"]
     height = estado["height"]
+    max_trail = estado.get("max_trail_length")
+    if max_trail is None and "max_trail_length" not in estado:
+        if width == 200 and height == 140:
+            max_trail = MAX_TRAIL_LENGTH_MAPA2
+    caudas_livres = celulas_cauda_liberadas(
+        estado["alive"],
+        estado.get("trails", {}),
+        max_trail,
+        cells,
+        excluir_pids=desconectados,
+    )
 
     for p, (x, y) in list(alvos.items()):
         if p >= 1000:  # pula sentinelas de célula intermediária de boost
@@ -381,7 +409,7 @@ def step(estado, direcoes, desconectados, n):
         elif (x, y) in obstacles:
             eliminados[p] = "WALL"
         # Rastro
-        elif (x, y) in cells:
+        elif (x, y) in cells and (x, y) not in caudas_livres:
             eliminados[p] = "TRAIL"
 
     # Verifica células intermediárias de boost (colisão na célula "saltada")
@@ -395,7 +423,7 @@ def step(estado, direcoes, desconectados, n):
             eliminados[real_p] = "WALL"
         elif (x, y) in obstacles:
             eliminados[real_p] = "WALL"
-        elif (x, y) in cells:
+        elif (x, y) in cells and (x, y) not in caudas_livres:
             eliminados[real_p] = "TRAIL"
 
     # 5) Portais: teleporte preservando direção, corta rastro
@@ -408,7 +436,8 @@ def step(estado, direcoes, desconectados, n):
             tx, ty = portals[(x, y)]
             # Verifica se destino do portal é válido (não parede/obstáculo/rastro)
             if (0 <= tx < width and 0 <= ty < height and
-                (tx, ty) not in obstacles and (tx, ty) not in cells):
+                (tx, ty) not in obstacles and
+                ((tx, ty) not in cells or (tx, ty) in caudas_livres)):
                 teleportados[p] = (tx, ty)
                 portals_used.append((p, x, y, tx, ty))
                 portal_cooldowns[p] = 20  # 2s cooldown
