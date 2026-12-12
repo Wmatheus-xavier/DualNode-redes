@@ -239,9 +239,16 @@ void main() {
     float r_center = length(v_world_xy);
     float pulse = 0.95 + 0.05 * sin(u_time * 1.45 - r_center * 0.16);
 
+    // Ruído procedural leve para desgaste industrial, concreto sujo e poças de óleo
+    vec2 tile_id = floor(cell_coord * 0.2);
+    float tile_hash = fract(sin(dot(tile_id, vec2(127.1, 311.7))) * 43758.5453);
+    float fine_hash = fract(sin(dot(floor(v_world_xy * 2.5), vec2(269.5, 183.3))) * 43758.5453);
+    float oil_patch = smoothstep(0.35, 0.85, 0.5 + 0.5 * sin(v_world_xy.x * 0.19 + tile_hash * 6.28) * cos(v_world_xy.y * 0.23 - tile_hash * 4.1));
+
     vec2 cell_sub = abs(fract(cell_coord) - 0.5);
-    float tile_micro = 1.0 - 0.15 * smoothstep(0.32, 0.49, max(cell_sub.x, cell_sub.y));
-    vec3 base_col = u_floor_color * tile_micro;
+    float tile_micro = 1.0 - 0.18 * smoothstep(0.32, 0.49, max(cell_sub.x, cell_sub.y));
+    vec3 concrete_tint = mix(u_floor_color, vec3(0.042, 0.032, 0.025), tile_hash * 0.42 + fine_hash * 0.14);
+    vec3 base_col = concrete_tint * tile_micro;
 
     // Borda discreta sob o meio-fio físico da pista jogável (sem retângulo neon berrante)
     vec2 edge_d = abs(abs(v_world_xy) - half_wh);
@@ -263,8 +270,9 @@ void main() {
         refl4 += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y * 1.3), vec2(0.0), max_uv)) * 0.26;
 
         vec3 view_dir = normalize(u_cam_pos - vec3(v_world_xy, 0.0));
-        float fresnel = 0.30 + 0.44 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.0);
-        float refl_mix = clamp(fresnel * u_refl_strength * 0.80, 0.0, 0.70);
+        float fresnel = 0.28 + 0.48 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.0);
+        float puddle_mod = mix(0.62, 1.18, oil_patch);
+        float refl_mix = clamp(fresnel * u_refl_strength * 0.82 * puddle_mod, 0.0, 0.72);
         refl_occ = clamp(refl4.a * refl_mix, 0.0, 0.68);
         float refl_lum = max(refl4.r, max(refl4.g, refl4.b));
         float neon_boost = smoothstep(0.28, 0.90, refl_lum) * refl_mix * 0.48;
@@ -306,17 +314,17 @@ void main() {
         }
     }
 
-    // Painéis arquitetônicos sutis no vidro escuro (uniformes em toda a arena até os pilares)
-    vec3 subtle_minor = u_grid_color * 0.58;
-    vec3 subtle_major = mix(u_grid_color, u_wall_color, 0.22) * 0.64;
-    vec3 lines_col = subtle_minor * (minor_core * 0.36 + minor_halo * 0.08)
-                   + subtle_major * (major_core * 0.56 + major_halo * 0.14);
-    lines_col *= moire_fade * pulse * (1.0 - refl_occ * 0.50);
-    lines_col += (flash_grid + bike_grid) * (minor_core * 0.22 + major_core * 0.28);
+    // Grade visceral ferrugem/âmbar com desgaste por placa
+    vec3 subtle_minor = u_grid_color * (0.62 + 0.24 * tile_hash);
+    vec3 subtle_major = mix(u_grid_color, u_wall_color, 0.34) * 0.72;
+    vec3 lines_col = subtle_minor * (minor_core * 0.40 + minor_halo * 0.10)
+                   + subtle_major * (major_core * 0.64 + major_halo * 0.18);
+    lines_col *= moire_fade * pulse * (1.0 - refl_occ * 0.45);
+    lines_col += (flash_grid + bike_grid) * (minor_core * 0.28 + major_core * 0.36);
 
     vec3 color = base_col + border_col + bike_floor + flash_floor + lines_col;
-    float fog_f = 1.0 - exp(-pow(cam_dist * 0.0165, 1.35));
-    color = mix(color, vec3(0.072, 0.148, 0.198), clamp(fog_f, 0.0, 0.90));
+    float fog_f = 1.0 - exp(-pow(cam_dist * 0.0155, 1.35));
+    color = mix(color, vec3(0.055, 0.048, 0.045), clamp(fog_f, 0.0, 0.90));
     gl_FragColor = vec4(color, 1.0);
 }
 """
@@ -347,7 +355,7 @@ void main() {
     float edge_beam = smoothstep(0.055, 0.015, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
     float hash = fract(sin(dot(idx, vec2(127.1, 311.7))) * 43758.5453);
 
-    vec3 metal = vec3(0.042, 0.072, 0.098);
+    vec3 metal = vec3(0.038, 0.034, 0.032);
     vec3 col = metal;
 
     if (hash > 0.68 && abs(f.x - 0.5) < 0.34 && abs(f.y - 0.5) < 0.34) {
@@ -989,7 +997,7 @@ class ArenaScene:
             try:
                 fog = Fog("arena_depth_fog")
                 fog.setColor(BG_COLOR[0], BG_COLOR[1], BG_COLOR[2])
-                fog.setExpDensity(0.0165)
+                fog.setExpDensity(0.0155)
                 render.setFog(fog)
                 self._has_fog = True
             except Exception as exc:
@@ -999,29 +1007,29 @@ class ArenaScene:
     def _setup_lights(self) -> None:
         from panda3d.core import AmbientLight, DirectionalLight
 
-        # Iluminação de estúdio sci-fi calibrada para realçar carenagens metálicas
+        # Iluminação industrial alto-contraste (Cyberpunk x Gachiakuta)
         amb = AmbientLight("arena_ambient")
-        amb.setColor((0.20, 0.25, 0.36, 1.0))
+        amb.setColor((0.14, 0.13, 0.13, 1.0))
         amb_np = self.root.attachNewNode(amb)
         self.base.render.setLight(amb_np)
         self._lights.append(amb_np)
 
         d_main = DirectionalLight("arena_key_light")
-        d_main.setColor((0.92, 0.96, 1.00, 1.0))
+        d_main.setColor((1.00, 0.86, 0.72, 1.0))
         d_main_np = self.root.attachNewNode(d_main)
-        d_main_np.setHpr(38.0, -48.0, 0.0)
+        d_main_np.setHpr(38.0, -50.0, 0.0)
         self.base.render.setLight(d_main_np)
         self._lights.append(d_main_np)
 
         d_rim = DirectionalLight("arena_rim_light")
-        d_rim.setColor((0.30, 0.62, 1.00, 1.0))
+        d_rim.setColor((0.22, 0.76, 1.00, 1.0))
         d_rim_np = self.root.attachNewNode(d_rim)
-        d_rim_np.setHpr(-142.0, -28.0, 0.0)
+        d_rim_np.setHpr(-142.0, -26.0, 0.0)
         self.base.render.setLight(d_rim_np)
         self._lights.append(d_rim_np)
 
         d_fill = DirectionalLight("arena_under_bounce")
-        d_fill.setColor((0.12, 0.34, 0.72, 1.0))
+        d_fill.setColor((0.38, 0.18, 0.08, 1.0))
         d_fill_np = self.root.attachNewNode(d_fill)
         d_fill_np.setHpr(15.0, 40.0, 0.0)
         self.base.render.setLight(d_fill_np)
@@ -2052,11 +2060,11 @@ class ArenaScene:
                 p3 = (cx + c0 * r, cy + s0 * r, z1)
                 add_obs_quad(p0, p1, p2, p3, col)
 
-        # Cor dos pilares: aço escuro com detalhes âmbar (estilo monumental)
-        dark_steel = (0.10, 0.16, 0.22, 1.0)
-        mid_steel = (0.16, 0.24, 0.32, 1.0)
-        amber_accent = (0.95, 0.65, 0.15, 1.0)
-        cyan_glow = (0.04, 0.92, 1.00, 1.0)
+        # Cor dos pilares: concreto/aço sujo com faixas de perigo laranja radioativo e grafite ácido
+        dark_steel = (0.09, 0.08, 0.08, 1.0)
+        mid_steel = (0.15, 0.13, 0.12, 1.0)
+        amber_accent = (1.00, 0.44, 0.04, 1.0)
+        cyan_glow = (0.24, 1.00, 0.14, 1.0)
 
         # Pilares 1:1: extrusão célula a célula (faces somente nas arestas expostas)
         h_pilar = 7.5
