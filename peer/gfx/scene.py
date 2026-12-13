@@ -239,16 +239,9 @@ void main() {
     float r_center = length(v_world_xy);
     float pulse = 0.95 + 0.05 * sin(u_time * 1.45 - r_center * 0.16);
 
-    // Ruído procedural leve para desgaste industrial, concreto sujo e poças de óleo
-    vec2 tile_id = floor(cell_coord * 0.2);
-    float tile_hash = fract(sin(dot(tile_id, vec2(127.1, 311.7))) * 43758.5453);
-    float fine_hash = fract(sin(dot(floor(v_world_xy * 2.5), vec2(269.5, 183.3))) * 43758.5453);
-    float oil_patch = smoothstep(0.35, 0.85, 0.5 + 0.5 * sin(v_world_xy.x * 0.19 + tile_hash * 6.28) * cos(v_world_xy.y * 0.23 - tile_hash * 4.1));
-
     vec2 cell_sub = abs(fract(cell_coord) - 0.5);
-    float tile_micro = 1.0 - 0.18 * smoothstep(0.32, 0.49, max(cell_sub.x, cell_sub.y));
-    vec3 concrete_tint = mix(u_floor_color, vec3(0.042, 0.032, 0.025), tile_hash * 0.42 + fine_hash * 0.14);
-    vec3 base_col = concrete_tint * tile_micro;
+    float tile_micro = 1.0 - 0.15 * smoothstep(0.32, 0.49, max(cell_sub.x, cell_sub.y));
+    vec3 base_col = u_floor_color * tile_micro;
 
     // Borda discreta sob o meio-fio físico da pista jogável (sem retângulo neon berrante)
     vec2 edge_d = abs(abs(v_world_xy) - half_wh);
@@ -270,9 +263,8 @@ void main() {
         refl4 += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y * 1.3), vec2(0.0), max_uv)) * 0.26;
 
         vec3 view_dir = normalize(u_cam_pos - vec3(v_world_xy, 0.0));
-        float fresnel = 0.28 + 0.48 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.0);
-        float puddle_mod = mix(0.62, 1.18, oil_patch);
-        float refl_mix = clamp(fresnel * u_refl_strength * 0.82 * puddle_mod, 0.0, 0.72);
+        float fresnel = 0.30 + 0.46 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.0);
+        float refl_mix = clamp(fresnel * u_refl_strength * 0.84, 0.0, 0.74);
         refl_occ = clamp(refl4.a * refl_mix, 0.0, 0.68);
         float refl_lum = max(refl4.r, max(refl4.g, refl4.b));
         float neon_boost = smoothstep(0.28, 0.90, refl_lum) * refl_mix * 0.48;
@@ -290,8 +282,8 @@ void main() {
             float wide = exp(-d / (rad * 1.20));
             vec3 bcol = u_bike_col[i].rgb;
             float local_boost = mix(1.0, 1.35, u_bike_col[i].a);
-            bike_floor += bcol * (soft * 0.22 + wide * 0.06) * local_boost;
-            bike_grid += bcol * (soft * 0.45 + wide * 0.16) * local_boost;
+            bike_floor += bcol * (soft * 0.28 + wide * 0.08) * local_boost;
+            bike_grid += bcol * (soft * 0.56 + wide * 0.20) * local_boost;
         }
     }
 
@@ -314,17 +306,17 @@ void main() {
         }
     }
 
-    // Grade visceral ferrugem/âmbar com desgaste por placa
-    vec3 subtle_minor = u_grid_color * (0.62 + 0.24 * tile_hash);
-    vec3 subtle_major = mix(u_grid_color, u_wall_color, 0.34) * 0.72;
-    vec3 lines_col = subtle_minor * (minor_core * 0.40 + minor_halo * 0.10)
-                   + subtle_major * (major_core * 0.64 + major_halo * 0.18);
-    lines_col *= moire_fade * pulse * (1.0 - refl_occ * 0.45);
-    lines_col += (flash_grid + bike_grid) * (minor_core * 0.28 + major_core * 0.36);
+    // Painéis arquitetônicos no vidro escuro azul-petróleo
+    vec3 subtle_minor = u_grid_color * 0.62;
+    vec3 subtle_major = mix(u_grid_color, u_wall_color, 0.26) * 0.70;
+    vec3 lines_col = subtle_minor * (minor_core * 0.38 + minor_halo * 0.10)
+                   + subtle_major * (major_core * 0.60 + major_halo * 0.16);
+    lines_col *= moire_fade * pulse * (1.0 - refl_occ * 0.48);
+    lines_col += (flash_grid + bike_grid) * (minor_core * 0.26 + major_core * 0.34);
 
     vec3 color = base_col + border_col + bike_floor + flash_floor + lines_col;
     float fog_f = 1.0 - exp(-pow(cam_dist * 0.0155, 1.35));
-    color = mix(color, vec3(0.055, 0.048, 0.045), clamp(fog_f, 0.0, 0.90));
+    color = mix(color, vec3(0.072, 0.148, 0.198), clamp(fog_f, 0.0, 0.90));
     gl_FragColor = vec4(color, 1.0);
 }
 """
@@ -961,6 +953,7 @@ class ArenaScene:
 
         # Mapa 2.0 features (obstacles, boost pads, portals)
         self._mapa2_obstacles_np = None
+        self._mapa2_lightning_np = None
         self._mapa2_abyss_rim_np = None
         self._mapa2_boost_pads_np = None
         self._mapa2_portals_np = None
@@ -1007,29 +1000,29 @@ class ArenaScene:
     def _setup_lights(self) -> None:
         from panda3d.core import AmbientLight, DirectionalLight
 
-        # Iluminação industrial alto-contraste (Cyberpunk x Gachiakuta)
+        # Iluminação cinematográfica TRON aprimorada (alto contraste e brilho nas carenagens)
         amb = AmbientLight("arena_ambient")
-        amb.setColor((0.14, 0.13, 0.13, 1.0))
+        amb.setColor((0.18, 0.24, 0.34, 1.0))
         amb_np = self.root.attachNewNode(amb)
         self.base.render.setLight(amb_np)
         self._lights.append(amb_np)
 
         d_main = DirectionalLight("arena_key_light")
-        d_main.setColor((1.00, 0.86, 0.72, 1.0))
+        d_main.setColor((1.00, 1.00, 1.00, 1.0))
         d_main_np = self.root.attachNewNode(d_main)
-        d_main_np.setHpr(38.0, -50.0, 0.0)
+        d_main_np.setHpr(38.0, -48.0, 0.0)
         self.base.render.setLight(d_main_np)
         self._lights.append(d_main_np)
 
         d_rim = DirectionalLight("arena_rim_light")
-        d_rim.setColor((0.22, 0.76, 1.00, 1.0))
+        d_rim.setColor((0.26, 0.78, 1.00, 1.0))
         d_rim_np = self.root.attachNewNode(d_rim)
-        d_rim_np.setHpr(-142.0, -26.0, 0.0)
+        d_rim_np.setHpr(-142.0, -28.0, 0.0)
         self.base.render.setLight(d_rim_np)
         self._lights.append(d_rim_np)
 
         d_fill = DirectionalLight("arena_under_bounce")
-        d_fill.setColor((0.38, 0.18, 0.08, 1.0))
+        d_fill.setColor((0.14, 0.44, 0.88, 1.0))
         d_fill_np = self.root.attachNewNode(d_fill)
         d_fill_np.setHpr(15.0, 40.0, 0.0)
         self.base.render.setLight(d_fill_np)
@@ -1499,10 +1492,9 @@ class ArenaScene:
         ]
 
         tesla_centers: list[tuple[float, float]] = []
-        for cx, cy, sc, is_tesla in pillar_coords:
-            add_pylon(cx, cy, scale=sc, tesla=is_tesla)
-            if is_tesla:
-                tesla_centers.append((cx, cy))
+        for cx, cy, sc, _is_tesla in pillar_coords:
+            add_pylon(cx, cy, scale=sc, tesla=True)
+            tesla_centers.append((cx, cy))
 
         # Anteparas inclinadas do hangar + contrafortes inclinados com filetes neon diagonais e louvers
         wall_dark = (0.065, 0.11, 0.15, 1.0)
@@ -2060,44 +2052,69 @@ class ArenaScene:
                 p3 = (cx + c0 * r, cy + s0 * r, z1)
                 add_obs_quad(p0, p1, p2, p3, col)
 
-        # Cor dos pilares: concreto/aço sujo com faixas de perigo laranja radioativo e grafite ácido
-        dark_steel = (0.09, 0.08, 0.08, 1.0)
-        mid_steel = (0.15, 0.13, 0.12, 1.0)
-        amber_accent = (1.00, 0.44, 0.04, 1.0)
-        cyan_glow = (0.24, 1.00, 0.14, 1.0)
+        # Cor dos pilares: Colunas Tesla TRON (aço escuro + âmbar + ciano brilhante)
+        dark_steel = (0.14, 0.21, 0.28, 1.0)
+        mid_steel = (0.20, 0.29, 0.37, 1.0)
+        amber_accent = (1.00, 0.74, 0.08, 1.0)
+        cyan_glow = (0.04, 0.92, 1.00, 1.0)
+        gold_electrode = (1.0, 0.85, 0.35, 1.0)
 
-        # Pilares 1:1: extrusão célula a célula (faces somente nas arestas expostas)
-        h_pilar = 7.5
-        hc = 0.5 * CELL_SIZE
-        eps = 0.01
-        for (gx, gy) in pilares_internos:
-            wx, wy = self.grid_to_world(gx, gy)
-            for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                if (gx + ddx, gy + ddy) in pilares_internos:
-                    continue
-                # grid +y = mundo -y
-                nx_w, ny_w = ddx, -ddy
-                if nx_w != 0:
-                    ex = wx + nx_w * hc
-                    ox = nx_w * eps
-                    ya, yb = wy - hc, wy + hc
-                    def face(z0, z1, col, o=0.0, ex=ex, ox=ox, ya=ya, yb=yb):
-                        add_obs_quad((ex + ox * (1 + o), ya, z0), (ex + ox * (1 + o), yb, z0),
-                                     (ex + ox * (1 + o), yb, z1), (ex + ox * (1 + o), ya, z1), col)
-                else:
-                    ey = wy + ny_w * hc
-                    oy = ny_w * eps
-                    xa, xb = wx - hc, wx + hc
-                    def face(z0, z1, col, o=0.0, ey=ey, oy=oy, xa=xa, xb=xb):
-                        add_obs_quad((xa, ey + oy * (1 + o), z0), (xb, ey + oy * (1 + o), z0),
-                                     (xb, ey + oy * (1 + o), z1), (xa, ey + oy * (1 + o), z1), col)
-                face(-0.02, h_pilar, mid_steel)
-                face(0.1, 0.4, amber_accent, 1)
-                face(h_pilar * 0.65, h_pilar * 0.75, cyan_glow, 1)
-                face(h_pilar - 0.3, h_pilar, cyan_glow, 1)
-            # tampa
-            add_obs_quad((wx - hc, wy - hc, h_pilar), (wx + hc, wy - hc, h_pilar),
-                         (wx + hc, wy + hc, h_pilar), (wx - hc, wy + hc, h_pilar), dark_steel)
+        def add_oct_frustum(cx, cy, z0, z1, r0, r1, col, segs=8):
+            for k in range(segs):
+                a0 = (math.tau * k) / segs + math.pi / segs
+                a1 = (math.tau * (k + 1)) / segs + math.pi / segs
+                c0, s0 = math.cos(a0), math.sin(a0)
+                c1, s1 = math.cos(a1), math.sin(a1)
+                add_obs_quad(
+                    (cx + c0 * r0, cy + s0 * r0, z0),
+                    (cx + c1 * r0, cy + s1 * r0, z0),
+                    (cx + c1 * r1, cy + s1 * r1, z1),
+                    (cx + c0 * r1, cy + s0 * r1, z1),
+                    col,
+                )
+
+        # Agrupa células de pilares em componentes conexos (1:1 com a colisão)
+        visited_obs = set()
+        mapa2_tesla_centers: list[tuple[float, float]] = []
+        ceil_z = 8.4
+        for start_cell in sorted(pilares_internos):
+            if start_cell in visited_obs:
+                continue
+            comp = []
+            stack = [start_cell]
+            visited_obs.add(start_cell)
+            while stack:
+                gx, gy = stack.pop()
+                comp.append((gx, gy))
+                for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    nb = (gx + ddx, gy + ddy)
+                    if nb in pilares_internos and nb not in visited_obs:
+                        visited_obs.add(nb)
+                        stack.append(nb)
+
+            min_gx = min(c[0] for c in comp)
+            max_gx = max(c[0] for c in comp)
+            min_gy = min(c[1] for c in comp)
+            max_gy = max(c[1] for c in comp)
+            cx, cy = self.grid_to_world((min_gx + max_gx) * 0.5, (min_gy + max_gy) * 0.5)
+            r_eff = max(0.5 * (max_gx - min_gx + 1), 0.5 * (max_gy - min_gy + 1)) * CELL_SIZE
+            rb = max(1.15, r_eff * 0.92)
+            rs = max(0.75, rb * 0.62)
+            rc = max(1.50, rb * 1.28)
+
+            # Coluna Tesla completa (idêntica às colunas Tesla da megaestrutura)
+            add_oct_frustum(cx, cy, -0.02, 0.45, rb * 1.15, rb * 0.95, dark_steel)
+            add_oct_frustum(cx, cy, 0.06, 0.28, rb * 1.18, rb * 1.18, amber_accent)
+            add_oct_frustum(cx, cy, 0.45, 1.15, rb * 0.95, rs * 0.95, mid_steel)
+            add_oct_frustum(cx, cy, 1.06, 1.24, rs * 1.10, rs * 1.10, cyan_glow)
+            add_oct_frustum(cx, cy, 1.24, 1.30, rs * 0.52, rs * 0.42, gold_electrode)
+            # Eletrodo superior pendurado do teto
+            add_oct_frustum(cx, cy, 5.70, 5.76, rs * 0.42, rs * 0.52, gold_electrode)
+            add_oct_frustum(cx, cy, 5.75, 6.25, rs * 0.78, rs * 1.05, mid_steel)
+            add_oct_frustum(cx, cy, 5.84, 6.02, rs * 0.98, rs * 0.98, cyan_glow)
+            add_oct_frustum(cx, cy, 6.25, ceil_z + 0.1, rs * 1.25, rc * 1.08, dark_steel)
+            add_oct_frustum(cx, cy, 7.00, 7.30, rc * 0.92, rc * 0.92, cyan_glow)
+            mapa2_tesla_centers.append((cx, cy))
 
         g_obs = Geom(obs_v)
         g_obs.addPrimitive(obs_tris)
@@ -2106,6 +2123,70 @@ class ArenaScene:
         self._mapa2_obstacles_np = obs_root.attachNewNode(gn_obs)
         self._mapa2_obstacles_np.setTwoSided(True)
         self._mapa2_obstacles_np.flattenStrong()
+
+        # Raios elétricos dourados nos pilares internos Tesla
+        if mapa2_tesla_centers:
+            lv = GeomVertexData("mapa2_lightning", GeomVertexFormat.getV3c4t2(), Geom.UHStatic)
+            lvw = GeomVertexWriter(lv, "vertex")
+            lcw = GeomVertexWriter(lv, "color")
+            ltw = GeomVertexWriter(lv, "texcoord")
+            ltris = GeomTriangles(Geom.UHStatic)
+            l_idx = 0
+            rng_l = random.Random(8801)
+            segs_z = 18
+            z_bot, z_top = 1.24, 5.74
+            for tx, ty in mapa2_tesla_centers:
+                for plane_ang in (0.0, math.pi * 0.5):
+                    px_u, py_u = math.cos(plane_ang), math.sin(plane_ang)
+                    pts_c = []
+                    for sz in range(segs_z + 1):
+                        t = sz / float(segs_z)
+                        z = z_bot + (z_top - z_bot) * t
+                        amp = 0.30 * math.sin(t * math.pi)
+                        jitter = rng_l.uniform(-amp, amp) if 0 < sz < segs_z else 0.0
+                        pts_c.append((tx + px_u * jitter, ty + py_u * jitter, z, t))
+                    w_bolt = 0.56
+                    for sz in range(segs_z):
+                        x0, y0, z0, t0 = pts_c[sz]
+                        x1, y1, z1, t1 = pts_c[sz + 1]
+                        quad = (
+                            ((x0 - px_u * w_bolt, y0 - py_u * w_bolt, z0), (0.0, t0)),
+                            ((x0 + px_u * w_bolt, y0 + py_u * w_bolt, z0), (1.0, t0)),
+                            ((x1 + px_u * w_bolt, y1 + py_u * w_bolt, z1), (1.0, t1)),
+                            ((x1 - px_u * w_bolt, y1 - py_u * w_bolt, z1), (0.0, t1)),
+                        )
+                        for pt, uv in quad:
+                            lvw.addData3(*pt)
+                            lcw.addData4(1.0, 0.78, 0.20, 0.92)
+                            ltw.addData2(*uv)
+                        ltris.addVertices(l_idx, l_idx + 1, l_idx + 2)
+                        ltris.addVertices(l_idx, l_idx + 2, l_idx + 3)
+                        l_idx += 4
+
+            lg = Geom(lv)
+            lg.addPrimitive(ltris)
+            lgn = GeomNode("mapa2_lightning_node")
+            lgn.addGeom(lg)
+            lnp = obs_root.attachNewNode(lgn)
+            lnp.setLightOff()
+            lnp.setTwoSided(True)
+            lnp.setDepthWrite(False)
+            lnp.setBin("transparent", 14)
+            lnp.setAttrib(
+                ColorBlendAttrib.make(
+                    ColorBlendAttrib.M_add,
+                    ColorBlendAttrib.O_incoming_alpha,
+                    ColorBlendAttrib.O_one,
+                )
+            )
+            if self._use_glsl:
+                sh_lt = Shader.make(Shader.SL_GLSL, _LIGHTNING_VERT, _LIGHTNING_FRAG)
+                if sh_lt is not None:
+                    lnp.setShader(sh_lt)
+                    lnp.setShaderInput("u_time", 0.0)
+                    lnp.setShaderInput("u_cam_pos", (0.0, -10.0, 2.0))
+                    lnp.setShaderInput("u_fog_color", BG_COLOR)
+            self._mapa2_lightning_np = lnp
 
         # --- BOOST PADS: Áreas 3x3 brilhantes no piso com shader emissivo ---
         boost_root = self.root.attachNewNode("mapa2_boost_pads")
@@ -2381,6 +2462,8 @@ class ArenaScene:
             self._ceiling_np.setShaderInput("u_cam_pos", cam_pos)
         if self._use_glsl and self._lightning_np is not None and not self._lightning_np.isEmpty():
             self._lightning_np.setShaderInput("u_cam_pos", cam_pos)
+        if self._use_glsl and self._mapa2_lightning_np is not None and not self._mapa2_lightning_np.isEmpty():
+            self._mapa2_lightning_np.setShaderInput("u_cam_pos", cam_pos)
 
         if self._refl_cam is not None and cam is not None and not cam.isEmpty():
             try:
@@ -2416,6 +2499,8 @@ class ArenaScene:
                     lnp.setShaderInput("u_time", self._elapsed)
             if self._lightning_np is not None and not self._lightning_np.isEmpty():
                 self._lightning_np.setShaderInput("u_time", self._elapsed)
+            if self._mapa2_lightning_np is not None and not self._mapa2_lightning_np.isEmpty():
+                self._mapa2_lightning_np.setShaderInput("u_time", self._elapsed)
 
         # Atualiza e expira pulsos de flash (decai em ~0,4 s)
         for i in range(MAX_FLASHES):
@@ -2659,7 +2744,7 @@ class ArenaScene:
         self._bike_lights.clear()
 
         # Mapa 2.0 cleanup
-        for attr in ('_mapa2_obstacles_np', '_mapa2_abyss_rim_np', '_mapa2_boost_pads_np', '_mapa2_portals_np'):
+        for attr in ('_mapa2_obstacles_np', '_mapa2_lightning_np', '_mapa2_abyss_rim_np', '_mapa2_boost_pads_np', '_mapa2_portals_np'):
             np = getattr(self, attr, None)
             if np is not None and not np.isEmpty():
                 try:

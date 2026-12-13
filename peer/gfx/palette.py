@@ -28,19 +28,19 @@ DIR_DELTA = {
 DELTA_TO_DIR = {delta: nome for nome, delta in DIR_DELTA.items()}
 OPPOSITE_DIR = {"U": "D", "D": "U", "L": "R", "R": "L"}
 
-# Cores neon RGB (0..1) por pid — paleta Cyberpunk × Gachiakuta (agressiva e distinta)
+# Cores neon RGB (0..1) por pid, alinhadas à identidade do terminal
 PLAYER_COLORS = {
-    0: (0.0, 0.88, 1.0),    # ciano elétrico
-    1: (1.0, 0.56, 0.04),   # âmbar / laranja radioativo
-    2: (0.24, 1.0, 0.08),   # verde ácido
-    3: (1.0, 0.14, 0.78),   # magenta punk
+    0: (0.0, 0.9, 1.0),    # ciano
+    1: (1.0, 0.7, 0.0),    # amarelo/laranja
+    2: (0.22, 1.0, 0.08),  # verde
+    3: (1.0, 0.17, 0.84),  # magenta
 }
 
-# Cores de ambiente industrial sujo (concreto escuro, fuligem, carvão e ferrugem/ocre queimado)
-BG_COLOR = (0.055, 0.048, 0.045)
-FLOOR_COLOR = (0.024, 0.022, 0.020)
-GRID_COLOR = (0.18, 0.12, 0.08)
-WALL_COLOR = (1.00, 0.42, 0.06)
+# Cores de ambiente cinematográfico V2 (arena industrial fechada com neblina azul-petróleo e piso espelhado escuro)
+BG_COLOR = (0.072, 0.148, 0.198)
+FLOOR_COLOR = (0.016, 0.025, 0.036)
+GRID_COLOR = (0.08, 0.16, 0.22)
+WALL_COLOR = (0.00, 0.84, 1.00)
 
 # Índices de bitmask de câmera (sem importar Panda3D)
 MAIN_CAM_BIT = 0

@@ -29,10 +29,10 @@ VERTS_PER_POINT = 5
 INDICES_PER_SEGMENT = 18  # 3 quads (faixa no chão + cortina inf + cortina sup) * 2 tris * 3
 DEFAULT_MAX_POINTS = 2048
 
-TRAIL_HEIGHT = 0.37
-TRAIL_MID_HEIGHT = 0.17
+TRAIL_HEIGHT = 0.72
+TRAIL_MID_HEIGHT = 0.34
 TRAIL_Z_BASE = 0.004
-TRAIL_BASE_HALF_WIDTH = 0.19
+TRAIL_BASE_HALF_WIDTH = 0.44
 
 _COLLINEAR_ANGLE_RAD = math.radians(1.5)
 _COLLINEAR_PERP_EPS = 0.008
@@ -83,7 +83,7 @@ void main() {
         float lat = clamp((v_color.a - 0.70) / 0.14, 0.0, 1.0);
         float edge_fall = clamp(1.0 - abs(lat * 2.0 - 1.0), 0.0, 1.0);
         float fall = edge_fall * edge_fall;
-        float f_alpha = clamp(0.48 * fall * lead_alpha * lead_s * u_intensity * flicker_mod, 0.0, 0.64);
+        float f_alpha = clamp(0.66 * fall * lead_alpha * lead_s * u_intensity * flicker_mod, 0.0, 0.80);
         vec3 f_rgb = mix(base_col, vec3(1.0, 1.0, 1.0), 0.30 * edge_fall) * (1.22 * u_intensity * flicker_mod);
         gl_FragColor = vec4(f_rgb * f_alpha, f_alpha);
         return;
@@ -110,16 +110,16 @@ void main() {
     float bot_edge = exp(-hn * 26.0);
     float bot_halo = exp(-hn * 11.0);
 
-    float alpha = clamp((mid_dip + top_edge * 0.34 + bot_edge * 0.30) * lead_alpha * u_intensity * flicker_mod, 0.0, 0.76);
+    float alpha = clamp((mid_dip + top_edge * 0.44 + bot_edge * 0.38) * lead_alpha * u_intensity * flicker_mod, 0.0, 0.88);
 
-    // Nucleo incandescente branco-quente (overbright > 1.0 para bloom real) + aura neon
-    float core_band = exp(-pow((hn - 0.42) / 0.10, 2.0));
-    float floor_streak = exp(-pow((hn - 0.07) / 0.08, 2.0));
-    float speed_streaks = 0.90 + 0.14 * sin(v_uv.x * 16.0 - u_time * 24.0 + hn * 6.0);
+    // Nucleo incandescente fiel a cor do jogador + aura neon
+    float core_band = exp(-pow((hn - 0.42) / 0.12, 2.0));
+    float floor_streak = exp(-pow((hn - 0.07) / 0.09, 2.0));
+    float speed_streaks = 0.90 + 0.16 * sin(v_uv.x * 16.0 - u_time * 24.0 + hn * 6.0);
 
-    vec3 body_col = base_col * (0.94 * flow * h_ribs * v_grid * speed_streaks);
-    vec3 hot_core = mix(base_col, vec3(1.0, 1.0, 1.0), 0.68) * ((0.96 * core_band + 0.38 * floor_streak) * speed_streaks);
-    vec3 rail_col = mix(base_col * 1.25, vec3(1.0, 1.0, 1.0), 0.44);
+    vec3 body_col = base_col * (1.08 * flow * h_ribs * v_grid * speed_streaks);
+    vec3 hot_core = mix(base_col, vec3(1.0, 1.0, 1.0), 0.32) * ((0.98 * core_band + 0.42 * floor_streak) * speed_streaks);
+    vec3 rail_col = mix(base_col * 1.38, vec3(1.0, 1.0, 1.0), 0.20);
 
     // Blending pre-multiplicado: nucleo branco-quente + aura neon semitransparente
     vec3 out_rgb = body_col * alpha
