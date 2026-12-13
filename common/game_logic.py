@@ -322,13 +322,79 @@ def welcome_state(estado, tick_ms):
     return base
 
 
-def _avaliar_celula_estatica(x, y, width, height, obstacles, cells, caudas_livres):
+def inferir_direcao_movimento(antigo_xy, novo_xy, allow_boost=True):
+    """Infere `(direcao, passo)` de um deslocamento ortogonal de 1 ou 2 celulas.
+
+    Retorna `(dir_str, passo)` com `passo` em `(1, 2)` ou `(None, 0)` se invalido.
+    """
+    dx = novo_xy[0] - antigo_xy[0]
+    dy = novo_xy[1] - antigo_xy[1]
+    if dx != 0 and dy != 0:
+        return None, 0
+    dist = abs(dx) + abs(dy)
+    if dist == 1:
+        delta = (dx, dy)
+    elif dist == 2 and allow_boost:
+        delta = (dx // 2, dy // 2)
+    else:
+        return None, 0
+    for nome, d in DELTA.items():
+        if d == delta:
+            return nome, dist
+    return None, 0
+
+
+def reconstruir_estado_welcome(state):
+    """Reconstroi o dicionario de estado inicial completo a partir de `WELCOME.state`."""
+    w = state["width"]
+    h = state["height"]
+    heads, dirs, alive, cells, trails = {}, {}, {}, {}, {}
+    for p in state["players"]:
+        pid = p["pid"]
+        pos = (p["x"], p["y"])
+        heads[pid] = pos
+        dirs[pid] = p["dir"]
+        alive[pid] = True
+        cells[pos] = pid
+        trails[pid] = [pos]
+
+    max_trail = MAX_TRAIL_LENGTH_MAPA2 if (w == 200 and h == 140) else None
+    estado = {
+        "width": w,
+        "height": h,
+        "heads": heads,
+        "dirs": dirs,
+        "alive": alive,
+        "cells": cells,
+        "trails": trails,
+        "max_trail_length": max_trail,
+        "boost_timers": {pid: 0 for pid in heads},
+        "portal_cooldowns": {pid: 0 for pid in heads},
+    }
+    if w == 200 and h == 140:
+        estado["obstacles"] = gerar_obstaculos_mapa2(w, h)
+        estado["boost_pads"] = gerar_boost_pads_mapa2(w, h)
+        estado["portals"] = gerar_portais_mapa2(w, h)
+    else:
+        estado["obstacles"] = {tuple(pos) for pos in state.get("obstacles", ())}
+        estado["boost_pads"] = {tuple(pos) for pos in state.get("boost_pads", ())}
+        estado["portals"] = {
+            (fx, fy): (tx, ty)
+            for fx, fy, tx, ty in state.get("portals", ())
+        }
+    return estado
+
+
+def avaliar_celula_estatica(x, y, width, height, obstacles, cells, caudas_livres):
     """Retorna 'WALL', 'TRAIL' ou None se a célula estiver livre neste ciclo."""
     if not (0 <= x < width and 0 <= y < height) or (x, y) in obstacles:
         return "WALL"
     if (x, y) in cells and (x, y) not in caudas_livres:
         return "TRAIL"
     return None
+
+
+_avaliar_celula_estatica = avaliar_celula_estatica
 
 
 def _calcular_alvos_ciclo(estado, direcoes, eliminados, boost_timers):
@@ -514,15 +580,10 @@ def aplicar_registro(estado, registro):
 
     # Quem se moveu: atualiza posição, rastro e direção
     for p, x, y in registro["mv"]:
-        antigo_x, antigo_y = heads[p]
-        dx_m, dy_m = x - antigo_x, y - antigo_y
-        if abs(dx_m) + abs(dy_m) == 2 and (dx_m == 0 or dy_m == 0):
-            dx_m, dy_m = dx_m // 2, dy_m // 2
-        # A direção é deduzida de quanto a moto andou (ex.: +1 em x = "R")
-        for nome, delta in DELTA.items():
-            if delta == (dx_m, dy_m):
-                dirs[p] = nome
-                break
+        # A direção é deduzida de quanto a moto andou (1 célula ou 2 com boost)
+        nova_dir, _ = inferir_direcao_movimento(heads[p], (x, y))
+        if nova_dir is not None:
+            dirs[p] = nova_dir
         heads[p] = (x, y)
         cells[(x, y)] = p
         trail = trails.setdefault(p, [])

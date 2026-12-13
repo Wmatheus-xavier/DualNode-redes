@@ -607,9 +607,16 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
     def test_detecta_atravessar_parede_sem_morrer(self):
         auditor, estado = self._novo_auditor((0, 1, 2))
         # Move pid 0 para cima até y=0 (spawn y=70, wall em y=-1)
-        # Spawn em (45, 70), wall em y=-1 -> 70 ciclos de "U" para chegar em y=0, ciclo 71 elimina
+        # Spawn em (45, 70), wall em y=-1 -> 70 ciclos de "U" para chegar em y=0;
+        # direciona pids 1 e 2 para rotas livres de pilares ate o ciclo 71.
         for n in range(1, 71):
-            rec = game_logic.step(estado, {0: "U"}, set(), n)
+            dirs_ciclo = {0: "U"}
+            if n == 1:
+                dirs_ciclo[1] = "D"
+                dirs_ciclo[2] = "R"
+            elif n == 25:
+                dirs_ciclo[1] = "L"
+            rec = game_logic.step(estado, dirs_ciclo, set(), n)
             self.assertTrue(auditor.verify_record(rec).ok)
             estado = game_logic.aplicar_registro(estado, rec)
         self.assertEqual(estado["heads"][0], (45, 0))
@@ -646,7 +653,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         cheat["end"] = None
         # Novo auditor para verificar a trapaça (estado limpo até ciclo 3)
         auditor2, estado2 = self._novo_auditor((0, 1, 2))
-        for n, d in enumerate(seq[:3], 1):  # Apenas ciclos 1-3
+        for n, d in seq[:3]:  # Apenas ciclos 1-3
             rec = game_logic.step(estado2, {0: d}, set(), n)
             auditor2.verify_record(rec)
             estado2 = game_logic.aplicar_registro(estado2, rec)
@@ -697,7 +704,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         # Todos vivos, mas host declara vitória para si
         rec_premature = {
             "n": 1,
-            "mv": [[0, 46, 70], [1, 155, 70], [2, 101, 18]],
+            "mv": [[0, 46, 70], [1, 153, 70], [2, 101, 18]],
             "el": [],
             "end": {"result": "WIN", "winner": 0},
         }
@@ -706,7 +713,7 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         # pid 0 e pid 2 desconectam; só pid 1 sobra, mas host declara pid 0 vencedor!
         rec_wrong_winner = {
             "n": 1,
-            "mv": [[1, 155, 70]],
+            "mv": [[1, 153, 70]],
             "el": [[0, "DISC"], [2, "DISC"]],
             "end": {"result": "WIN", "winner": 0},
         }
@@ -724,6 +731,89 @@ class TestLayer2RuntimeAntiCheat(unittest.TestCase):
         # Ambas movem para (11, 10) sem morrer com HEAD -> trapaça!
         rec = {"n": 1, "mv": [[0, 11, 10], [1, 11, 10], [2, 20, 2]], "el": [], "end": None}
         self.assertEqual(auditor.verify_record(rec).code, "SOBREVIVEU_COLISAO_FRONTAL")
+
+    def test_rejeita_jogadores_acima_do_limite_max_audit_players(self):
+        cfg = {"width": 200, "height": 140, "tick_ms": 100}
+        auditor = RuntimeAntiCheat(cfg, [0, 1, 2, 3, 4])
+        estado = game_logic.novo_estado(200, 140, [0, 1, 2, 3])
+        w = game_logic.welcome_state(estado, 100)
+        res = auditor.verify_welcome(w)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.code, "WELCOME_INVALIDO")
+
+    def test_detecta_trapacas_boost_portal_e_obstaculo_mapa2(self):
+        # 1) Atravessar pilar (obstaculo Mapa 2.2) em linha reta ate (61, 70)
+        auditor, estado = self._novo_auditor((0, 1, 2))
+        for n in range(1, 16):
+            dirs_ciclo = {1: "D", 2: "R"} if n == 1 else {}
+            rec = game_logic.step(estado, dirs_ciclo, set(), n)
+            self.assertTrue(auditor.verify_record(rec).ok, f"ciclo {n}")
+            estado = game_logic.aplicar_registro(estado, rec)
+        self.assertEqual(estado["heads"][0], (60, 70))
+        legit_pilar = game_logic.step(estado, {}, set(), 16)
+        self.assertIn([0, "WALL"], legit_pilar["el"])
+        cheat_pilar = copy.deepcopy(legit_pilar)
+        cheat_pilar["el"] = [e for e in cheat_pilar["el"] if e[0] != 0]
+        cheat_pilar["mv"].append([0, 61, 70])
+        cheat_pilar["mv"].sort()
+        self.assertEqual(auditor.verify_record(cheat_pilar).code, "ATRAVESSOU_PAREDE")
+
+        # 2) Boost falso (sem boost pad) e boost de 1 celula
+        auditor_b, estado_b = self._novo_auditor((0, 1, 2))
+        rec1 = game_logic.step(estado_b, {0: "R", 1: "D", 2: "R"}, set(), 1)
+        cheat_boost = copy.deepcopy(rec1)
+        cheat_boost["boosts_activated"] = [0]
+        self.assertEqual(auditor_b.verify_record(cheat_boost).code, "BOOST_INVALIDO")
+
+        # Caminha pid 0 ate boost pad (35, 60): (45,70)->U x10->(45,60)->L x9->(36,60)
+        for n in range(1, 20):
+            dirs_ciclo = {}
+            if n == 1:
+                dirs_ciclo = {0: "U", 1: "D", 2: "R"}
+            elif n == 11:
+                dirs_ciclo = {0: "L"}
+            rec = game_logic.step(estado_b, dirs_ciclo, set(), n)
+            self.assertTrue(auditor_b.verify_record(rec).ok, f"boost walk ciclo {n}")
+            estado_b = game_logic.aplicar_registro(estado_b, rec)
+        self.assertEqual(estado_b["heads"][0], (36, 60))
+        self.assertEqual(estado_b["boost_timers"][0], 30)
+        self.assertNotIn(-1, auditor_b.cells.values())
+
+        # Ciclo 20: boost ativo exige passo 2; mover apenas 1 celula deve falhar
+        legit_20 = game_logic.step(estado_b, {}, set(), 20)
+        cheat_1step = copy.deepcopy(legit_20)
+        cheat_1step["mv"] = [[0, 35, 60]] + [m for m in cheat_1step["mv"] if m[0] != 0]
+        self.assertEqual(auditor_b.verify_record(cheat_1step).code, "TELEPORTE")
+
+        # 3) Portal falso e omissao de portal
+        auditor_p, estado_p = self._novo_auditor((0, 1, 2))
+        # Vai de (45,70) -> U -> (45,69) -> L x10 -> (35,69) -> D -> portal (35,70)->(165,70)
+        for n in range(1, 12):
+            dirs_ciclo = {}
+            if n == 1:
+                dirs_ciclo = {0: "U", 1: "D", 2: "R"}
+            elif n == 2:
+                dirs_ciclo = {0: "L"}
+            rec = game_logic.step(estado_p, dirs_ciclo, set(), n)
+            self.assertTrue(auditor_p.verify_record(rec).ok)
+            estado_p = game_logic.aplicar_registro(estado_p, rec)
+        self.assertEqual(estado_p["heads"][0], (35, 69))
+
+        legit_portal = game_logic.step(estado_p, {0: "D"}, set(), 12)
+        self.assertIn((0, 35, 70, 165, 70), [tuple(x) for x in legit_portal.get("portals_used", ())])
+        cheat_no_portal = copy.deepcopy(legit_portal)
+        cheat_no_portal.pop("portals_used", None)
+        self.assertEqual(auditor_p.verify_record(cheat_no_portal).code, "TELEPORTE")
+
+        cheat_ignora_portal = copy.deepcopy(legit_portal)
+        cheat_ignora_portal.pop("portals_used", None)
+        cheat_ignora_portal["mv"] = [[0, 35, 70]] + [m for m in cheat_ignora_portal["mv"] if m[0] != 0]
+        self.assertEqual(auditor_p.verify_record(cheat_ignora_portal).code, "PORTAL_INVALIDO")
+
+        cheat_portal_falso = copy.deepcopy(legit_portal)
+        cheat_portal_falso["portals_used"] = [[0, 35, 71, 165, 70]]
+        self.assertEqual(auditor_p.verify_record(cheat_portal_falso).code, "PORTAL_INVALIDO")
+        self.assertTrue(auditor_p.verify_record(legit_portal).ok)
 
     @unittest.skipUnless(TEM_UI, "peer.ui indisponivel neste ambiente")
     def test_client_pega_host_trapaceando_mesmo_com_prova_camada1_valida(self):
