@@ -39,6 +39,8 @@ MAX_NOME_SALA = 24
 MAX_FORMATO_SEGUIDOS = 3     # BAD_FORMAT seguidos antes de fechar a conexão
 MAX_OUTBUF_BYTES = 65536     # limite de fila de saída por cliente (anti-DoS)
 MAX_INICIADAS = 1000         # limite do histórico de partidas iniciadas
+MAX_CLIENTES = 128           # limite máximo de conexões simultâneas no lobby
+INTEGRITY_TIMEOUT_S = 10.0   # tempo máximo para resposta de INTEGRITY_PROOF no START_MATCH
 
 # Estados de cada conexão (README, seção 11)
 CONNECTED = "CONNECTED"
@@ -84,6 +86,7 @@ class Jogador:
         self.integrity_verified = False
         self.integrity_failed = False
         self.pending_start = False
+        self.integrity_challenge_at = None
 
     def __str__(self):
         return self.nome or "%s:%d" % self.addr
@@ -117,25 +120,44 @@ def descobrir_ip_lan():
     """IP desta máquina na rede local, ou None.
 
     connect() em UDP não envia nada: só faz o sistema escolher a interface de
-    saída, e getsockname() mostra o IP dela.
+    saída, e getsockname() mostra o IP dela. Em LAN isolada sem rota externa,
+    faz fallback para getaddrinfo(gethostname()).
     """
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    ip = None
     try:
         s.connect(("8.8.8.8", 80))
         ip = s.getsockname()[0]
     except OSError:
-        return None
+        ip = None
     finally:
         s.close()
-    return None if ip.startswith("127.") or ip == "0.0.0.0" else ip
+    if ip and not ip.startswith("127.") and ip != "0.0.0.0":
+        return ip
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except OSError:
+        return None
+    for _, _, _, _, sockaddr in infos:
+        cand = sockaddr[0]
+        try:
+            addr = ipaddress.ip_address(cand)
+        except ValueError:
+            continue
+        if not (addr.is_loopback or addr.is_unspecified or addr.is_link_local):
+            return str(addr)
+    return None
 
 
 class LobbyServer:
     def __init__(self, cfg, bind_host="0.0.0.0", port=None,
-                 require_attestation=None, expected_manifest=None):
+                 require_attestation=None, expected_manifest=None,
+                 max_clientes=MAX_CLIENTES, integrity_timeout_s=INTEGRITY_TIMEOUT_S):
         self.game = dict(cfg["lobby"]["game"])          # arena e velocidade vão no MATCH_START
         self.ping_s = cfg["timeouts"]["lobby_ping_ms"] / 1000.0
         self.dead_s = cfg["timeouts"]["lobby_dead_ms"] / 1000.0
+        self.max_clientes = max(1, int(max_clientes))
+        self.integrity_timeout_s = float(integrity_timeout_s)
         porta = cfg["lobby"]["port"] if port is None else port
         ac = cfg.get("anticheat") or {}
         self.anticheat_enabled = bool(ac.get("enabled", True)) and bool(ac.get("verify_code", True))
@@ -219,6 +241,11 @@ class LobbyServer:
         try:
             sock, addr = self.srv.accept()
         except OSError:
+            return
+        if len(self.jogadores) >= self.max_clientes:
+            log.warning("limite de conexões (%d) atingido; recusando %s:%d",
+                        self.max_clientes, *addr)
+            sock.close()
             return
         sock.setblocking(False)
         j = Jogador(sock, addr)
@@ -335,6 +362,19 @@ class LobbyServer:
         for j in list(self.jogadores.values()):
             if j.estado in (CONNECTED, IN_ROOM) and agora - j.visto > self.dead_s:
                 self._remover(j, "sem resposta ao PING por %.0f s" % self.dead_s)
+                continue
+            if (j.pending_start and j.integrity_challenge_at is not None
+                    and agora - j.integrity_challenge_at > self.integrity_timeout_s):
+                j.pending_start = False
+                j.integrity_nonce = None
+                j.integrity_challenge_at = None
+                self._erro(j, "INTEGRITY_TIMEOUT",
+                           "tempo limite excedido para prova de integridade")
+                if j.estado == IN_ROOM and j.sala in self.salas:
+                    self._cancelar_sala(
+                        j.sala,
+                        "Host não respondeu ao desafio de integridade a tempo",
+                    )
         if agora - self.ultimo_ping >= self.ping_s:
             self.ultimo_ping = agora
             for j in list(self.jogadores.values()):
@@ -400,12 +440,18 @@ class LobbyServer:
             ip = ipaddress.ip_address(host)
         except (ValueError, TypeError):
             return self._erro(j, "INVALID_PARAM", "udp_host deve ser um IPv4 numérico")
-        if ip.version != 4 or ip.is_unspecified:
-            return self._erro(j, "INVALID_PARAM", "udp_host deve ser um IPv4 alcançável")
+        if (ip.version != 4 or ip.is_unspecified or ip.is_multicast
+                or ip.is_reserved or ip.is_link_local or str(ip) == "255.255.255.255"):
+            return self._erro(j, "INVALID_PARAM", "udp_host deve ser um IPv4 unicast alcançável")
         try:
-            origem_loopback = ipaddress.ip_address(j.addr[0]).is_loopback
+            origem_ip = ipaddress.ip_address(j.addr[0])
+            origem_loopback = origem_ip.is_loopback
+            origem_privada = origem_ip.is_private or origem_ip.is_loopback
         except ValueError:
             origem_loopback = False
+            origem_privada = False
+        if explicito and origem_privada and ip.is_global:
+            return self._erro(j, "INVALID_PARAM", "cliente em rede privada não pode anunciar IP público")
         if ip.is_loopback:
             if explicito and not origem_loopback:
                 return self._erro(j, "INVALID_PARAM", "cliente remoto não pode anunciar loopback")
@@ -507,6 +553,7 @@ class LobbyServer:
             # Emite um desafio novo no momento do START_MATCH para detectar
             # adulteração feita após o REGISTER.
             j.pending_start = True
+            j.integrity_challenge_at = time.monotonic()
             j.integrity_nonce = integrity.generate_nonce()
             self._enviar(j, p.integrity_challenge(j.integrity_nonce))
             return
@@ -522,6 +569,7 @@ class LobbyServer:
             return self._erro(j, "BAD_STATE", "nenhum desafio de integridade pendente")
         nonce = j.integrity_nonce
         j.integrity_nonce = None
+        j.integrity_challenge_at = None
         res = integrity.verify_attestation(
             msg,
             expected_nonce=nonce,
@@ -625,7 +673,7 @@ class LobbyServer:
         """Tira j da sala. Se j é o criador, a sala é cancelada para todos."""
         sala = self.salas.get(j.sala)
         slot = j.slot
-        j.sala, j.slot, j.pending_start = None, None, False
+        j.sala, j.slot, j.pending_start, j.integrity_challenge_at = None, None, False, None
         if sala is None:
             return
         sala.slots.pop(slot, None)
