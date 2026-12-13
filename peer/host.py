@@ -153,7 +153,7 @@ class Host:
                 self.view.load_welcome(welcome_state(self.jogo, self.tick_ms))
         ac = config.get("anticheat") or {}
         self._integrity_root = ac.get("root_dir")
-        self._check_loaded_modules = bool(ac.get("check_loaded", True)) and self._integrity_root is None
+        self._check_loaded_modules = bool(ac.get("check_loaded", True))
         log.info("Host criado (partida %s, slot=%s, epoch=%d, migrado=%s, tick=%d)",
                  match_start.get("match_id"), self.meu_pid, self.host_epoch,
                  self.migrado, len(self.historico))

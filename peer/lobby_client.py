@@ -166,7 +166,7 @@ class LobbyClient:
             nonce=nonce,
             player_name=self.name,
             root_dir=self.integrity_root,
-            check_loaded=(self.integrity_root is None),
+            check_loaded=True,
         )
         self._enviar(p.integrity_proof(
             prova["nonce"],

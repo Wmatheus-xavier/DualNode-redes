@@ -541,7 +541,23 @@ class Client:
         """Executa Camada 1 (prova de integridade) e Camada 2 (estado inicial) no WELCOME."""
         prova = msg.get("integrity")
         if prova is not None:
-            manifest = self._obter_manifesto_esperado()
+            try:
+                manifest = self._obter_manifesto_esperado()
+            except (OSError, ValueError) as e:
+                motivo = f"Manifesto de integridade ausente ou inválido: {e}"
+                log.error("ANTI-CHEAT (manifesto): %s", motivo)
+                self.cheat_reason = motivo
+                self.cheat_details = {
+                    "ok": False,
+                    "code": "MANIFEST_INVALID",
+                    "reason": motivo,
+                }
+                return {
+                    "ok": False,
+                    "motivo": "HOST_CHEATING",
+                    "reason": motivo,
+                    "details": self.cheat_details,
+                }
             res = integrity.verify_attestation(
                 prova,
                 expected_nonce=self._hello_nonce or "",

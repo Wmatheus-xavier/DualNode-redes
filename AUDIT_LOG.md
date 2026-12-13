@@ -91,7 +91,7 @@ Legenda de classificação:
 | **X13-01** | PARCIAL | Crítica → Alta | `common/game_logic.py:54-85`: `posicoes_iniciais(w, h)` já evita sobreposição mesmo em `3x3` (testado em `5x5` por `test_bug04`); porém o commit `6a6b0d38` removeu `DEFAULTS["lobby"]["game"]` e suas validações (`width >= 5, height >= 5, tick_ms >= 10`) de `common/config.py:13-16,128-131`, causando **34 erros `KeyError: 'game'`** no `LobbyServer`. | Relacionado a `C12-02` | CORRIGIDO (Commit 2.1) |
 | **X13-02** | FALSO | Crítica → N/A | O próprio relatório conclui `"Duplicado, mas OK"` — apenas descreve `common/game_logic.py:371-382` sem bug algum. | — | — |
 | **R18-01** | CONFIRMADO | Crítica → Alta | `common/game_logic.py` → `common/anticheat.py`: qualquer mudança em `step()` diverge silenciosamente de `verify_record()` (como ocorreu na migração do Mapa 2.0/2.2). | Duplica `TOP-07`, `R07-01` | CORRIGIDO (Commit 2.3) |
-| **Z20-01** | PARCIAL | Crítica → Média | `integrity_manifest.json` já existe e está no Git (não gera sempre auto-atestação); porém `common/integrity.py:475-482` `get_expected_manifest()` realmente faz fallback silencioso para `build_manifest_dict()` local se o arquivo do manifesto estiver ausente. | — | Pendente (Commit 2.4) |
+| **Z20-01** | PARCIAL | Crítica → Média | `integrity_manifest.json` já existe e está no Git (não gera sempre auto-atestação); porém `common/integrity.py:475-482` `get_expected_manifest()` realmente faz fallback silencioso para `build_manifest_dict()` local se o arquivo do manifesto estiver ausente. | — | CORRIGIDO (Commit 2.4) |
 
 ---
 
@@ -146,7 +146,7 @@ Legenda de classificação:
 | **V19-01** | PARCIAL | Alta → Baixa | Extrair dados do Mapa 2.2 para `common/maps/mapa2.json` + loader com cache. | Duplica `A08-03`, `S16-04`, `R18-11` | Pendente (Commit 2.11) |
 | **V19-02** | PARCIAL | Alta → Baixa | Extrair `PeerNetwork` em `peer/network.py` unificando envio UDP, drenagem limitada e rate-limit/contadores de descarte. | Consolida `R07-06`, `N03-01`, `E09-01`, `E09-02` | Pendente (Commit 2.12) |
 | **V19-03** | CONFIRMADO | Alta → Alta | Refatorar `RuntimeAntiCheat.verify_record()` para chamar `game_logic.step()`. | Duplica `TOP-07`, `R07-01` | CORRIGIDO (Commit 2.3) |
-| **Z20-02** | PARCIAL | Alta → Baixa | `peer/host.py:156`: `_check_loaded_modules = bool(ac.get("check_loaded", True)) and self._integrity_root is None` (usa `root_dir`, não `manifest_path`). `verify_loaded_modules` já checa `base == project_root()`, logo o guarda é redundante. | Duplica `S02-08` | Pendente (Commit 2.4) |
+| **Z20-02** | PARCIAL | Alta → Baixa | `peer/host.py:156`: `_check_loaded_modules = bool(ac.get("check_loaded", True)) and self._integrity_root is None` (usa `root_dir`, não `manifest_path`). `verify_loaded_modules` já checa `base == project_root()`, logo o guarda é redundante. | Duplica `S02-08` | CORRIGIDO (Commit 2.4) |
 | **Z20-03** | PARCIAL | Alta → Baixa | `lobby/server.py:509`: `j.pending_start = True` não tem deadline caso o host permaneça respondendo `PONG` sem responder ao `INTEGRITY_CHALLENGE`. | Duplica `S02-11` | Pendente (Commit 2.5) |
 
 ---
@@ -159,7 +159,7 @@ Legenda de classificação:
 | **B01-07** | FALSO | Média → N/A | `peer/host.py:476`: `j["ack"] = max(j["ack"], min(ack, len(self.historico)))` é o comportamento normativo (`README.md:546`), testado em `tests/test_client_parte5.py:266-271`; relatório inverteu quem manda `ack`. | — | — |
 | **B01-08** | FALSO | Média → N/A | `peer/client.py:648,876,991`: `self.ack` é sempre igual a `len(self.historico)` (incrementa 1 a 1 em `aplicar_tick`), e `NEW_HOST` atrasado é explicitamente sobrescrito com `epoch + 1`. | — | — |
 | **B01-09** | FALSO | Média → N/A | `common/game_logic.py:360-383,492`: todo jogador vivo não-`DISC` entra em `alvos` mantendo `estado["dirs"][p]` se não houver `INPUT` novo. | — | — |
-| **S02-08** | PARCIAL | Média → Baixa | `peer/host.py:155-156`: `_integrity_root = ac.get("root_dir")` (não `manifest_path`), e `verify_loaded_modules()` já ignora raízes diferentes de `project_root()`. Remover condição redundante `self._integrity_root is None`. | Duplica `Z20-02` | Pendente (Commit 2.4) |
+| **S02-08** | PARCIAL | Média → Baixa | `peer/host.py:155-156`: `_integrity_root = ac.get("root_dir")` (não `manifest_path`), e `verify_loaded_modules()` já ignora raízes diferentes de `project_root()`. Remover condição redundante `self._integrity_root is None`. | Duplica `Z20-02` | CORRIGIDO (Commit 2.4) |
 | **S02-09** | PARCIAL | Média → Alta | `peer/client.py:439-445`: `_filtrar()` enfileira `ELECTION`/`ELECTION_OK`/`NEW_HOST` de peers sem HMAC. | Duplica `S02-02`, `TOP-02` | Pendente (Commit 2.6) |
 | **S02-10** | CONFIRMADO | Média → Média | `common/config.py:167` `validar()`: checa apenas se `anticheat.manifest_path` é texto não vazio, sem validar se o arquivo existe em disco quando definido. | — | CORRIGIDO (Commit 2.1) |
 | **N03-06** | FALSO | Média → N/A | O próprio relatório conclui `"Não... 0 só em conexão fechada. OK... Bom"`. | — | — |
@@ -187,7 +187,7 @@ Legenda de classificação:
 | **E09-06** | FALSO | Média → N/A | `common/integrity.py:460-472` `load_manifest()` não possui o bloco `except (OSError, ValueError)` inventado pelo relatório; exceções originais já propagam sem perda de traceback. | — | — |
 | **E09-07** | FALSO | Média → N/A | O próprio relatório conclui `"OK"`. | — | — |
 | **E09-08** | PARCIAL | Média → Baixa | `peer/host.py:459-464`: `iseq <= j["iseq"]` é reordenação/duplicata UDP normal (`DEBUG`), mas `iseq < 1`, `ack < 0` ou campos não-inteiros indicam protocolo quebrado ou ataque e devem logar `WARNING` (com rate-limit). | — | Pendente (Commit 2.8) |
-| **E09-09** | CONFIRMADO | Média → Média | `peer/client.py:533-544`: `_obter_manifesto_esperado()` levanta `OSError`/`ValueError` se o manifesto estiver ausente ou corrompido, sem captura em `_verificar_welcome_anticheat()`. Tratar retornando falha fechada `HOST_CHEATING`. | — | Pendente (Commit 2.4) |
+| **E09-09** | CONFIRMADO | Média → Média | `peer/client.py:533-544`: `_obter_manifesto_esperado()` levanta `OSError`/`ValueError` se o manifesto estiver ausente ou corrompido, sem captura em `_verificar_welcome_anticheat()`. Tratar retornando falha fechada `HOST_CHEATING`. | — | CORRIGIDO (Commit 2.4) |
 | **T10-04** | OPINIÃO | Média → Baixa | `common/game_logic.py:17-21`: estilo/type hints opcionais em globais. | Parte de `M14-18` | NÃO FEITO |
 | **T10-05** | OPINIÃO | Média → N/A | `common/config.py`: `pydantic`/`dataclass-wizard` exige dependência externa proibida pela especificação (`README.md:8`). | Duplica `V19-07`, `R18-06` | NÃO FEITO |
 | **T10-06** | OPINIÃO | Média → Baixa | `peer/host.py:74-78`: parâmetros nomeados da migração são claros e usados diretamente por `Host.from_migration()` e testes. | — | NÃO FEITO |
@@ -205,7 +205,7 @@ Legenda de classificação:
 | **M14-04** | PARCIAL | Média → Baixa | `common/game_logic.py:325-504`: `step()` (179 linhas) pode ser decomposto em helpers privados legíveis aproveitando a correção de `B01-02`/`B01-06`. | — | CORRIGIDO (Commit 2.2) |
 | **M14-05** | FALSO | Média → N/A | O próprio relatório conclui `"OK, bem particionado"`. | — | — |
 | **M14-06** | FALSO | Média → N/A | O próprio relatório conclui `"Bem particionado"`. | — | — |
-| **T15-03** | CONFIRMADO | Média → Baixa | `common/integrity.py:525-548`: CLI `_main()` (`--generate`/`--verify`) ainda não possui teste unitário em `tests/`. | — | Pendente (Commit 2.4) |
+| **T15-03** | CONFIRMADO | Média → Baixa | `common/integrity.py:525-548`: CLI `_main()` (`--generate`/`--verify`) ainda não possui teste unitário em `tests/`. | — | CORRIGIDO (Commit 2.4) |
 | **T15-04** | OPINIÃO | Média → N/A | `peer/host.py:788-815`: retornar chaves extras em `Host.run()` quebraria `tests/test_host_election.py:225` (`assertEqual(res_clis[0], res_host)`). | — | NÃO FEITO |
 | **T15-05** | OPINIÃO | Média → N/A | `lobby/server.py`: servidor HTTP `/metrics` Prometheus contraria escopo somente-stdlib TCP/UDP (`README.md:8`). | — | NÃO FEITO |
 | **S16-03** | OPINIÃO | Média → N/A | `common/integrity.py:177-246`: `verify_loaded_modules()` já é opcional via `check_loaded` e exigido por `tests/test_anticheat.py:203-217`. | — | NÃO FEITO |
@@ -235,8 +235,8 @@ Legenda de classificação:
 | **B01-13** | PARCIAL | Baixa → Baixa | `peer/host.py:341-351,801-816`: em `Host.run()`, `finally` fecha o socket após `_abortar()`, mas `_enviar()` não protege `if self.sock is None: return` caso chamado após fechamento/falha prévia. | — | Pendente (Commit 2.8) |
 | **B01-14** | FALSO | Baixa → N/A | O próprio relatório conclui `"já faz. OK... aceitável"`. | — | — |
 | **S02-11** | PARCIAL | Baixa → Baixa | `lobby/server.py:509`: `j.pending_start = True` fica sem timeout próprio se o criador continuar mandando `PONG` sem responder `INTEGRITY_PROOF`. | Duplica `Z20-03` | Pendente (Commit 2.5) |
-| **S02-12** | PARCIAL | Baixa → Baixa | `peer/lobby_client.py:169`: `check_loaded=(self.integrity_root is None)` é redundante com a guarda interna de `verify_loaded_modules()`. | Duplica `S02-08`, `Z20-02` | Pendente (Commit 2.4) |
-| **S02-13** | CONFIRMADO | Baixa → Baixa | `main.py:240-248`: `verify_local_code()` falhando apenas loga aviso e imprime no console em vez de bloquear execução com `anticheat.enabled` e `verify_code` ativos. | — | Pendente (Commit 2.4) |
+| **S02-12** | PARCIAL | Baixa → Baixa | `peer/lobby_client.py:169`: `check_loaded=(self.integrity_root is None)` é redundante com a guarda interna de `verify_loaded_modules()`. | Duplica `S02-08`, `Z20-02` | CORRIGIDO (Commit 2.4) |
+| **S02-13** | CONFIRMADO | Baixa → Baixa | `main.py:240-248`: `verify_local_code()` falhando apenas loga aviso e imprime no console em vez de bloquear execução com `anticheat.enabled` e `verify_code` ativos. | — | CORRIGIDO (Commit 2.4) |
 | **S02-14** | FALSO | Baixa → N/A | `peer/host.py:701-707`, `README.md:180-181`, `tests/test_bugfixes.py:200`: `debug.sim_loss`/`--sim-loss` é requisito explícito do trabalho para testes de rede. | — | — |
 | **N03-10** | FALSO | Baixa → N/A | `peer/host.py:687` + `common/config.py:20`: `bind_host="0.0.0.0"` + `--advertise-host` já é o mecanismo documentado no `README.md:176-177,251`. | — | — |
 | **N03-11** | FALSO | Baixa → N/A | `common/simnet.py:24,29`: relatório admite não ter lido `simnet.py`; `SimSocket` já suporta `seed`, e torná-la obrigatória quebraria CLI `--sim-loss` e `test_bugfixes.py`. | — | — |
@@ -429,3 +429,8 @@ Legenda de classificação:
 - **O que mudou:** Adicionadas `inferir_direcao_movimento()`, `reconstruir_estado_welcome()` e `avaliar_celula_estatica()` em `common/game_logic.py`; refatorado `RuntimeAntiCheat` em `common/anticheat.py` para manter `self._estado` via `_sync_refs()`, decompor `verify_record()` em helpers pequenos, validar `portals_used`/`boosts_activated` e transição oficial via `game_logic.step()` + `aplicar_registro()` (removendo `cells[cell] = -1`), e impor `MAX_AUDIT_PLAYERS = 4`. Corrigidos os 3 bugs de teste em `tests/test_anticheat.py` e adicionados testes para `MAX_AUDIT_PLAYERS`, pilares, boost 2x e portais no Mapa 2.2.
 - **Por quê:** Eliminar divergências estruturais entre o auditor e as regras oficiais do motor, fechar brechas de falsificação em portais/boosts e evitar explosão combinatória acima de 4 jogadores.
 - **Risco de regressão:** Baixo; aliases diretos (`self.heads`, `self.cells`, etc.) continuam apontando para `self._estado` para compatibilidade de leitura/mutação em testes. Suíte completa após commit: `402` testes executados, `OK` (0 falhas, 0 erros).
+
+### Commit 2.4 — `Z20-01`, `Z20-02`, `S02-08`, `E09-09`, `T15-03`, `S02-12`, `S02-13` (`common/integrity.py`, `main.py`, `peer/client.py`, `peer/host.py`, `peer/lobby_client.py`, `tests/test_integrity_cli.py`, `integrity_manifest.json`)
+- **O que mudou:** `get_expected_manifest()` passou a falhar fechado (`FileNotFoundError`) sem fallback para hashes locais; `main.py` encerra com código `1` se `verify_local_code()` falhar ou o manifesto estiver ausente/inválido; `Client._verificar_welcome_anticheat()` captura `OSError`/`ValueError` retornando `HOST_CHEATING` (`MANIFEST_INVALID`); removidas condições redundantes `self._integrity_root is None` em `Host` e `LobbyClient`; adicionados 5 testes em `tests/test_integrity_cli.py`.
+- **Por quê:** Eliminar bypasses silenciosos por ausência ou corrupção do manifesto oficial e cobrir a CLI de integridade com testes automatizados.
+- **Risco de regressão:** Baixo; `integrity_manifest.json` regenerado e verificado. Suíte completa após commit: `407` testes executados, `OK` (0 falhas, 0 erros).
