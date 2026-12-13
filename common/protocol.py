@@ -1,10 +1,42 @@
 # common/protocol.py
+import hashlib
+import hmac
 import json
 
 PROTOCOL_VERSION = 1
 MAX_UDP_SIZE = 1200
 MAX_LINE_SIZE = 4096
 VALID_DIRS = ("U", "D", "L", "R")
+
+
+def compute_udp_hmac(session_key, msg_dict):
+    """Calcula HMAC-SHA256 de uma mensagem UDP para autenticação.
+    
+    Serializa a mensagem (sem o campo hmac) de forma canônica e calcula HMAC.
+    """
+    # Cria cópia sem hmac para serialização
+    msg_copy = {k: v for k, v in msg_dict.items() if k != "hmac"}
+    # Serialização canônica: chaves ordenadas, sem espaços
+    dados = json.dumps(msg_copy, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hmac.new(session_key, dados, hashlib.sha256).hexdigest()
+
+
+def verify_udp_hmac(session_key, msg_dict):
+    """Verifica HMAC-SHA256 de uma mensagem UDP.
+    
+    Retorna True se o HMAC for válido, False caso contrário.
+    """
+    received_hmac = msg_dict.get("hmac")
+    if not isinstance(received_hmac, str) or not received_hmac:
+        return False
+    expected_hmac = compute_udp_hmac(session_key, msg_dict)
+    return hmac.compare_digest(received_hmac, expected_hmac)
+
+
+def add_hmac_to_msg(session_key, msg_dict):
+    """Adiciona campo hmac a uma mensagem (modifica in-place)."""
+    msg_dict["hmac"] = compute_udp_hmac(session_key, msg_dict)
+    return msg_dict
 
 
 REQUIRED_UDP = {

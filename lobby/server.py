@@ -465,6 +465,17 @@ class LobbyServer:
         else:
             host_final = str(ip)
 
+        # S02-05: Validar que udp_host anunciado está no mesmo /24 da conexão TCP
+        if explicito:
+            try:
+                origem_net = ipaddress.ip_network(f"{j.addr[0]}/24", strict=False)
+                anuncio_ip = ipaddress.ip_address(host_final)
+                if anuncio_ip not in origem_net:
+                    return self._erro(j, "INVALID_PARAM",
+                        f"udp_host {host_final} não está no mesmo /24 da conexão TCP ({origem_net})")
+            except ValueError:
+                pass  # IPv6 ou erro - já validado acima
+
         if any(o.nome == nome for o in self.jogadores.values() if o is not j):
             return self._erro(j, "NAME_TAKEN", "o nome %s já está em uso" % nome)
 

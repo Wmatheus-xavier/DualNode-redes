@@ -23,6 +23,10 @@ COUNTDOWN_MS = 3000
 TOLERANCIA_ATRASO = 5
 # Quantos registros de ciclo no máximo vão dentro de cada TICK
 JANELA = 8
+# Limite máximo de datagramas processados por iteração do loop (anti-flood)
+MAX_PACOTES_POR_VOLTA = 64
+# Threshold (pacotes por segundo) para logar WARNING de flood por IP
+FLOOD_WARNING_THRESHOLD = 50
 
 # Tipos que um PEER pode mandar ao host, por estado do host.
 # Qualquer coisa fora dessa tabela é descartada.
@@ -115,6 +119,9 @@ class Host:
         self.desconectados_iniciais = set()
         # Peers que serão eliminados por desconexão no próximo ciclo
         self.a_eliminar = set()
+        # Contadores de descarte por IP (anti-flood)
+        self._descartados_por_ip = {}
+        self._descartados_por_ip_ts = {}
         self.resultado = None
         self.motivo_abort = None
         # Se outro host mais novo/atualizado assumir (anti split-brain)
@@ -153,7 +160,8 @@ class Host:
                 self.view.load_welcome(welcome_state(self.jogo, self.tick_ms))
         ac = config.get("anticheat") or {}
         self._integrity_root = ac.get("root_dir")
-        self._check_loaded_modules = bool(ac.get("check_loaded", True))
+        self._check_loaded_modules = bool(ac.get("verify_runtime", True))
+        
         log.info("Host criado (partida %s, slot=%s, epoch=%d, migrado=%s, tick=%d)",
                  match_start.get("match_id"), self.meu_pid, self.host_epoch,
                  self.migrado, len(self.historico))
@@ -241,8 +249,17 @@ class Host:
         return proximo
 
     def _descartar(self, addr, motivo):
-        # Joga fora um datagrama inválido. Só anota no log o porquê.
-        log.debug("descartado de %s: %s", addr, motivo)
+        # Joga fora um datagrama inválido. Conta por IP para detectar flood.
+        ip = addr[0] if isinstance(addr, tuple) else str(addr)
+        agora = time.monotonic()
+        # Incrementa contador por IP
+        self._descartados_por_ip[ip] = self._descartados_por_ip.get(ip, 0) + 1
+        self._descartados_por_ip_ts[ip] = agora
+        # Log WARNING se taxa de descarte por IP exceder threshold
+        if self._descartados_por_ip[ip] >= FLOOD_WARNING_THRESHOLD:
+            log.warning("FLOOD detectado de %s: %d descartes (%s)", ip, self._descartados_por_ip[ip], motivo)
+        else:
+            log.debug("descartado de %s: %s", addr, motivo)
         return None
 
     def _validar(self, dados, addr):
@@ -715,9 +732,11 @@ class Host:
         # Esvazia a fila do socket: lê tudo que chegou até agora e devolve a lista
         # de (dados, endereço). Como o socket não bloqueia, quando não tem mais
         # nada ele levanta BlockingIOError e a gente para.
+        # Limita a MAX_PACOTES_POR_VOLTA para evitar CPU 100% sob flood UDP.
 
         recebidos = []
-        while True:
+        lidos = 0
+        while lidos < MAX_PACOTES_POR_VOLTA:
             try:
                 dados, addr = self.sock.recvfrom(2048)
             except BlockingIOError:
@@ -727,6 +746,9 @@ class Host:
                 # leitura seguinte. Não é nada grave, só ignora.
                 continue
             recebidos.append((dados, addr))
+            lidos += 1
+        if lidos >= MAX_PACOTES_POR_VOLTA:
+            log.warning("_receber_tudo: limite de %d pacotes atingido (possível flood)", MAX_PACOTES_POR_VOLTA)
         return recebidos
 
     def _abortado(self):

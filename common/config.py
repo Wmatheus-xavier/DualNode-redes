@@ -51,7 +51,6 @@ OVERRIDES = {
     "sim_loss": "debug.sim_loss",
     "sim_delay_ms": "debug.sim_delay_ms",
     "log_level": "debug.log_level",
-    "anticheat_enabled": "anticheat.enabled",
     "manifest_path": "anticheat.manifest_path",
 }
 
@@ -73,8 +72,6 @@ def build_parser():
     ap.add_argument("--sim-loss", dest="sim_loss", type=float)
     ap.add_argument("--sim-delay-ms", dest="sim_delay_ms", type=int)
     ap.add_argument("--log-level", dest="log_level")
-    ap.add_argument("--no-anticheat", dest="anticheat_enabled", action="store_false",
-                    default=None, help="desativa a verificação anti-cheat")
     ap.add_argument("--manifest", dest="manifest_path", default=None,
                     help="caminho do arquivo integrity_manifest.json")
     return ap
