@@ -32,9 +32,7 @@ DEFAULT_MAX_POINTS = 2048
 TRAIL_HEIGHT = 0.37
 TRAIL_MID_HEIGHT = 0.17
 TRAIL_Z_BASE = 0.004
-TRAIL_BASE_HALF_WIDTH = 0.22
-TRAIL_WALL_HALF_THICKNESS = 0.045
-_GPU_VERTS_PER_POINT = 11
+TRAIL_BASE_HALF_WIDTH = 0.19
 
 _COLLINEAR_ANGLE_RAD = math.radians(1.5)
 _COLLINEAR_PERP_EPS = 0.008
@@ -85,7 +83,7 @@ void main() {
         float lat = clamp((v_color.a - 0.70) / 0.14, 0.0, 1.0);
         float edge_fall = clamp(1.0 - abs(lat * 2.0 - 1.0), 0.0, 1.0);
         float fall = edge_fall * edge_fall;
-        float f_alpha = clamp(0.66 * fall * lead_alpha * lead_s * u_intensity * flicker_mod, 0.0, 0.80);
+        float f_alpha = clamp(0.48 * fall * lead_alpha * lead_s * u_intensity * flicker_mod, 0.0, 0.64);
         vec3 f_rgb = mix(base_col, vec3(1.0, 1.0, 1.0), 0.30 * edge_fall) * (1.22 * u_intensity * flicker_mod);
         gl_FragColor = vec4(f_rgb * f_alpha, f_alpha);
         return;
@@ -780,7 +778,7 @@ class _PlayerTrail:
             GeomVertexFormat.getV3c4t2(),
             Geom.UHDynamic,
         )
-        self._vdata.setNumRows(self._capacity_points * _GPU_VERTS_PER_POINT)
+        self._vdata.setNumRows(self._capacity_points * VERTS_PER_POINT)
 
         self._tris = GeomTriangles(Geom.UHDynamic)
         self._tris.setIndexType(Geom.NTUint32)
@@ -832,48 +830,25 @@ class _PlayerTrail:
         if req_points > self._capacity_points:
             while self._capacity_points < req_points:
                 self._capacity_points *= 2
-            self._vdata.setNumRows(self._capacity_points * _GPU_VERTS_PER_POINT)
+            self._vdata.setNumRows(self._capacity_points * VERTS_PER_POINT)
             pt_start = 0
             pt_end = req_points
 
         if pt_start < pt_end:
             verts = self.builder.vertices
+            v_start = pt_start * VERTS_PER_POINT
+            v_end = pt_end * VERTS_PER_POINT
             vw = GeomVertexWriter(self._vdata, "vertex")
             cw = GeomVertexWriter(self._vdata, "color")
             tw = GeomVertexWriter(self._vdata, "texcoord")
-            v_gpu_start = pt_start * _GPU_VERTS_PER_POINT
-            vw.setRow(v_gpu_start)
-            cw.setRow(v_gpu_start)
-            tw.setRow(v_gpu_start)
-            for p_idx in range(pt_start, pt_end):
-                base = p_idx * VERTS_PER_POINT
-                v0 = verts[base + 0]
-                v1 = verts[base + 1]
-                v2 = verts[base + 2]
-                v3 = verts[base + 3]
-                v4 = verts[base + 4]
-                dx = v1[0] - v0[0]
-                dy = v1[1] - v0[1]
-                mag = math.hypot(dx, dy)
-                if mag > 1e-6:
-                    nx, ny = dx / mag, dy / mag
-                else:
-                    nx, ny = 0.0, 1.0
-                ox = nx * TRAIL_WALL_HALF_THICKNESS
-                oy = ny * TRAIL_WALL_HALF_THICKNESS
-
-                for v in (v0, v1, v2, v3, v4):
-                    vw.setData3(v[0], v[1], v[2])
-                    cw.setData4(v[3], v[4], v[5], v[6])
-                    tw.setData2(v[7], v[8])
-                for v in (v2, v3, v4):
-                    vw.setData3(v[0] - ox, v[1] - oy, v[2])
-                    cw.setData4(v[3], v[4], v[5], v[6])
-                    tw.setData2(v[7], v[8])
-                for v in (v2, v3, v4):
-                    vw.setData3(v[0] + ox, v[1] + oy, v[2])
-                    cw.setData4(v[3], v[4], v[5], v[6])
-                    tw.setData2(v[7], v[8])
+            vw.setRow(v_start)
+            cw.setRow(v_start)
+            tw.setRow(v_start)
+            for i in range(v_start, v_end):
+                x, y, z, r, g, b, a, u, v = verts[i]
+                vw.setData3(x, y, z)
+                cw.setData4(r, g, b, a)
+                tw.setData2(u, v)
 
         indices = self.builder.indices
         if idx_reset:
@@ -881,27 +856,8 @@ class _PlayerTrail:
             idx_start = 0
 
         if idx_start < len(indices):
-            for k in range(idx_start, len(indices), INDICES_PER_SEGMENT):
-                pt_a = indices[k] // VERTS_PER_POINT
-                pt_b = indices[k + 1] // VERTS_PER_POINT
-                a = pt_a * _GPU_VERTS_PER_POINT
-                b = pt_b * _GPU_VERTS_PER_POINT
-                self._tris.addVertices(a + 0, b + 0, b + 1)
-                self._tris.addVertices(a + 0, b + 1, a + 1)
-                self._tris.addVertices(a + 2, b + 2, b + 3)
-                self._tris.addVertices(a + 2, b + 3, a + 3)
-                self._tris.addVertices(a + 3, b + 3, b + 4)
-                self._tris.addVertices(a + 3, b + 4, a + 4)
-                self._tris.addVertices(a + 5, b + 5, b + 6)
-                self._tris.addVertices(a + 5, b + 6, a + 6)
-                self._tris.addVertices(a + 6, b + 6, b + 7)
-                self._tris.addVertices(a + 6, b + 7, a + 7)
-                self._tris.addVertices(a + 8, b + 8, b + 9)
-                self._tris.addVertices(a + 8, b + 9, a + 9)
-                self._tris.addVertices(a + 9, b + 9, b + 10)
-                self._tris.addVertices(a + 9, b + 10, a + 10)
-                self._tris.addVertices(a + 7, b + 7, b + 10)
-                self._tris.addVertices(a + 7, b + 10, a + 10)
+            for k in range(idx_start, len(indices), 3):
+                self._tris.addVertices(indices[k], indices[k + 1], indices[k + 2])
 
         self.builder.clear_dirty()
 
