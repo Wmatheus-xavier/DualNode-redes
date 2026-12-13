@@ -449,6 +449,11 @@ class Timeline:
             result=dict(self._result) if isinstance(self._result, dict) else self._result,
             confirming=self._confirming,
             cells=dict(self._cells),
+            trail_tails={
+                pid: t[0]
+                for pid, t in self._trails.items()
+                if t and self._max_trail_length is not None and len(t) >= self._max_trail_length
+            },
             portals_used=list(self._active_portals_used),
             boosts_activated=list(self._active_boosts_activated),
         )
