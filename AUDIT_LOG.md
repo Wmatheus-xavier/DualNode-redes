@@ -404,9 +404,9 @@ Legenda de classificação:
 
 1. **`NEW-01` (Alta) — Regressão `KeyError: 'game'` em `common/config.py` / `LobbyServer.__init__()`:**
    Commit `6a6b0d38` removeu `"game": {"width": 200, "height": 140, "tick_ms": 100}` de `DEFAULTS["lobby"]` e sua validação em `common/config.py:13-16,128-131`, enquanto `lobby/server.py:136` continua executando `self.game = dict(cfg["lobby"]["game"])` e `tests/` dependem disso — quebrando `LobbyServer` com `KeyError` e gerando **34 `ERROR`** na suíte.
-2. **`NEW-02` (Média) — `GameView.apply_record()` e `Timeline._activate_record()` perdem direção em curvas com boost:**
+2. **`NEW-02` (Média) — `GameView.apply_record()` e `Timeline._activate_record()` perdem direção em curvas com boost [CORRIGIDO]:**
    Em `peer/ui.py:238-245` e `peer/gfx/timeline.py:297-299`, a dedução de direção olha apenas passos unitários `(±1, 0)` / `(0, ±1)`, falhando silenciosamente ao atualizar `dirs[pid]` / `bike.dir` quando uma moto com boost ativo avança 2 células no ciclo (`(±2, 0)` / `(0, ±2)`).
-3. **`NEW-03` (Média) — Ponte 3D (`peer/gfx/bridge.py` + `peer/gfx/timeline.py`) descarta `portals_used` e `boosts_activated`:**
+3. **`NEW-03` (Média) — Ponte 3D (`peer/gfx/bridge.py` + `peer/gfx/timeline.py`) descarta `portals_used` e `boosts_activated` [CORRIGIDO]:**
    `bridge.py:make_record()` (linhas 37-47) e `timeline.py:push_record()` (linhas 198-203) copiam apenas `n`, `mv`, `el`, `end`, descartando `portals_used` e `boosts_activated` antes de `Timeline._activate_record()` (linhas 279-285) lê-los — impedindo o corte limpo do rastro 3D em teleporte por portal.
 4. **`NEW-04` (Baixa) — 3 bugs nos testes de `tests/test_anticheat.py` após migração para Mapa 2.2 [CORRIGIDO (Commit 2.3)]:**
    Linha 611 (`test_detecta_atravessar_parede_sem_morrer` morre por colisão nos pilares de `pid 1`/`2` antes do ciclo 70), linha 649 (`enumerate(seq[:3], 1)` desempacotando errado tuplas `(n, d)`) e linha 700 (`[1, 155, 70]` invertendo sentido inicial do `pid 1` que olha para `"L"`).
@@ -434,3 +434,8 @@ Legenda de classificação:
 - **O que mudou:** `get_expected_manifest()` passou a falhar fechado (`FileNotFoundError`) sem fallback para hashes locais; `main.py` encerra com código `1` se `verify_local_code()` falhar ou o manifesto estiver ausente/inválido; `Client._verificar_welcome_anticheat()` captura `OSError`/`ValueError` retornando `HOST_CHEATING` (`MANIFEST_INVALID`); removidas condições redundantes `self._integrity_root is None` em `Host` e `LobbyClient`; adicionados 5 testes em `tests/test_integrity_cli.py`.
 - **Por quê:** Eliminar bypasses silenciosos por ausência ou corrupção do manifesto oficial e cobrir a CLI de integridade com testes automatizados.
 - **Risco de regressão:** Baixo; `integrity_manifest.json` regenerado e verificado. Suíte completa após commit: `407` testes executados, `OK` (0 falhas, 0 erros).
+
+### Commit `NEW-02`, `NEW-03` (`peer/gfx/bridge.py`, `peer/gfx/timeline.py`, `peer/ui.py`, `tests/gfx/test_timeline.py`)
+- **O que mudou:** `bridge.make_record()` e `Timeline.push_record()` passaram a preservar `portals_used` e `boosts_activated`; `GameView.apply_record()` e `Timeline._activate_record()` passaram a usar `inferir_direcao_movimento(..., allow_boost=True)`. Adicionados 2 testes em `tests/gfx/test_timeline.py`.
+- **Por quê:** Garantir corte limpo do rastro 3D em portais, gatilhos de boost na timeline e atualização correta da direção em curvas com boost 2x.
+- **Risco de regressão:** Baixo; `tests/gfx/test_timeline.py` e `tests/gfx/test_ui3d.py` (`28 passed`).

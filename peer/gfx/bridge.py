@@ -36,14 +36,19 @@ def make_reset(snapshot: dict) -> dict:
 
 def make_record(rec: dict) -> dict:
     """Monta mensagem RECORD com cópia rasa do registro de ciclo."""
+    copia = {
+        "n": int(rec["n"]),
+        "mv": [list(m) for m in rec.get("mv", ())],
+        "el": [list(e) for e in rec.get("el", ())],
+        "end": dict(rec["end"]) if isinstance(rec.get("end"), dict) else rec.get("end"),
+    }
+    if "portals_used" in rec:
+        copia["portals_used"] = [list(p) for p in rec["portals_used"]]
+    if "boosts_activated" in rec:
+        copia["boosts_activated"] = [int(pid) for pid in rec["boosts_activated"]]
     return {
         "t": MSG_RECORD,
-        "rec": {
-            "n": int(rec["n"]),
-            "mv": [list(m) for m in rec.get("mv", ())],
-            "el": [list(e) for e in rec.get("el", ())],
-            "end": dict(rec["end"]) if isinstance(rec.get("end"), dict) else rec.get("end"),
-        },
+        "rec": copia,
     }
 
 
