@@ -74,7 +74,7 @@ Legenda de classificação:
 | ID | Classificação | Sev. Relatório → Real | Evidência no Código Real | Duplicatas / Observação | Status Fase 2 |
 |----|---------------|----------------------|--------------------------|-------------------------|---------------|
 | **B01-01** | FALSO | Crítica → N/A | `peer/host.py:588-590,650-651`: `_montar_jogadores()` pula `if pid == self.meu_pid: continue`, logo o host nunca está em `self.jog`. Manter última direção (`self.dir_host`) é regra explícita do jogo (`README.md:355`). | — | — |
-| **B01-02** | PARCIAL | Crítica → Baixa | `common/game_logic.py:402-427`: jogador **não** atravessa obstáculo (`alvos[p+1000]` elimina o jogador imediatamente após o loop de `alvos[p]`). Apenas a prioridade de motivo (`TRAIL` vs `WALL`) inverte se *ambas* intermediária e final forem letais com motivos diferentes. | — | Pendente (Commit 2.2) |
+| **B01-02** | PARCIAL | Crítica → Baixa | `common/game_logic.py:402-427`: jogador **não** atravessa obstáculo (`alvos[p+1000]` elimina o jogador imediatamente após o loop de `alvos[p]`). Apenas a prioridade de motivo (`TRAIL` vs `WALL`) inverte se *ambas* intermediária e final forem letais com motivos diferentes. | — | CORRIGIDO (Commit 2.2) |
 | **S02-01** | PARCIAL | Crítica → Alta | `peer/host.py:248-282` `_validar()`: valida `addr` e `pid`, mas sem MAC no UDP; atacante em LAN que conheça `match_id` e porta pode spoofar IP:porta. Porém chave via `bundle_hash` seria pública; usar `auth_token` aleatório do `MATCH_START`. | Base para `TOP-02`, `S02-02`, `S02-09` | Pendente (Commit 2.6) |
 | **S02-02** | PARCIAL | Crítica → Alta | `peer/election.py:44-71` `validar_msg_eleicao()`: valida `m`, `pid`, `epoch`, `tick`, `alive` sem HMAC. Corrigível com `auth_token` por partida no `MATCH_START`. | Duplica `TOP-02`, `S02-09` | Pendente (Commit 2.6) |
 | **S02-03** | PARCIAL | Crítica → Baixa | `common/integrity.py:160-165`: em projeto open-source, hashes dos arquivos são públicos, logo HMAC de atestação sem segredo externo prova conformidade ao manifesto e não identidade de rede (limitação documentada em `common/anticheat.py:3-5`, mitigada pela Camada 2 + `auth_token` de partida). | — | Mitigado no Commit 2.6 |
@@ -155,7 +155,7 @@ Legenda de classificação:
 
 | ID | Classificação | Sev. Relatório → Real | Evidência no Código Real | Duplicatas / Observação | Status Fase 2 |
 |----|---------------|----------------------|--------------------------|-------------------------|---------------|
-| **B01-06** | PARCIAL | Média → Média | `common/game_logic.py:347-354,372,435`: o relatório inverte o sinal (diz que boost de 1→0 ainda move 2 células), mas na verdade o decremento *antes* da leitura faz `boost_timers=30` durar apenas **29** ciclos com velocidade 2x e `portal_cooldowns=20` bloquear por **19** ciclos. | — | Pendente (Commit 2.2) |
+| **B01-06** | PARCIAL | Média → Média | `common/game_logic.py:347-354,372,435`: o relatório inverte o sinal (diz que boost de 1→0 ainda move 2 células), mas na verdade o decremento *antes* da leitura faz `boost_timers=30` durar apenas **29** ciclos com velocidade 2x e `portal_cooldowns=20` bloquear por **19** ciclos. | — | CORRIGIDO (Commit 2.2) |
 | **B01-07** | FALSO | Média → N/A | `peer/host.py:476`: `j["ack"] = max(j["ack"], min(ack, len(self.historico)))` é o comportamento normativo (`README.md:546`), testado em `tests/test_client_parte5.py:266-271`; relatório inverteu quem manda `ack`. | — | — |
 | **B01-08** | FALSO | Média → N/A | `peer/client.py:648,876,991`: `self.ack` é sempre igual a `len(self.historico)` (incrementa 1 a 1 em `aplicar_tick`), e `NEW_HOST` atrasado é explicitamente sobrescrito com `epoch + 1`. | — | — |
 | **B01-09** | FALSO | Média → N/A | `common/game_logic.py:360-383,492`: todo jogador vivo não-`DISC` entra em `alvos` mantendo `estado["dirs"][p]` se não houver `INPUT` novo. | — | — |
@@ -202,7 +202,7 @@ Legenda de classificação:
 | **X13-08** | FALSO | Média → N/A | O próprio relatório conclui `"OK"`. | — | — |
 | **X13-09** | FALSO | Média → N/A | `common/config.py:147-148`: `for chave in cfg["timeouts"]: _inteiro(cfg, "timeouts." + chave, 1)` **já valida** `hello_retry_ms >= 1`. | — | — |
 | **X13-10** | PARCIAL | Média → Baixa | `lobby/server.py:116-130,412-418`: em LAN isolada sem rota para `8.8.8.8`, `descobrir_ip_lan()` retorna `None` e mantém `127.0.0.1` no `MATCH_START`. Adicionar fallback local. | Duplica `N03-13` | Pendente (Commit 2.5) |
-| **M14-04** | PARCIAL | Média → Baixa | `common/game_logic.py:325-504`: `step()` (179 linhas) pode ser decomposto em helpers privados legíveis aproveitando a correção de `B01-02`/`B01-06`. | — | Pendente (Commit 2.2) |
+| **M14-04** | PARCIAL | Média → Baixa | `common/game_logic.py:325-504`: `step()` (179 linhas) pode ser decomposto em helpers privados legíveis aproveitando a correção de `B01-02`/`B01-06`. | — | CORRIGIDO (Commit 2.2) |
 | **M14-05** | FALSO | Média → N/A | O próprio relatório conclui `"OK, bem particionado"`. | — | — |
 | **M14-06** | FALSO | Média → N/A | O próprio relatório conclui `"Bem particionado"`. | — | — |
 | **T15-03** | CONFIRMADO | Média → Baixa | `common/integrity.py:525-548`: CLI `_main()` (`--generate`/`--verify`) ainda não possui teste unitário em `tests/`. | — | Pendente (Commit 2.4) |
@@ -327,7 +327,7 @@ Legenda de classificação:
 | **M14-18** | OPINIÃO | Baixa → N/A | Anotações de tipo em 100% do legado Python sem `mypy` configurado é apenas preferência estilística. | Duplica `I17-15` | NÃO FEITO |
 | **T15-06** | PARCIAL | Baixa → Baixa | `peer/client.py:305`: `self.descartados` é registrado só internamente. Logar resumo em `log.info` ao fim de `Client.run()` quando não vazio dá visibilidade sem alterar o contrato do dict de retorno. | — | Pendente (Commit 2.8) |
 | **T15-07** | FALSO | Baixa → N/A | O próprio relatório conclui `"OK"`. | — | — |
-| **T15-08** | PARCIAL | Baixa → Baixa | Relatório afirma falsamente que `tests/test_game_logic.py` existe (`ls tests/` mostra que só existe `testes_manuais/teste_game_logic.py`). Criar `tests/test_game_logic.py` na suíte automatizada oficial. | — | Pendente (Commit 2.2) |
+| **T15-08** | PARCIAL | Baixa → Baixa | Relatório afirma falsamente que `tests/test_game_logic.py` existe (`ls tests/` mostra que só existe `testes_manuais/teste_game_logic.py`). Criar `tests/test_game_logic.py` na suíte automatizada oficial. | — | CORRIGIDO (Commit 2.2) |
 | **T15-09** | FALSO | Baixa → N/A | O próprio relatório conclui `"OK"` (`tests/test_protocol.py`). | — | — |
 | **T15-10** | FALSO | Baixa → N/A | O próprio relatório conclui `"OK"` (`tests/test_config.py`). | — | — |
 | **T15-11** | FALSO | Baixa → N/A | O próprio relatório conclui `"OK"` (`tests/test_anticheat.py`). | — | — |
@@ -419,3 +419,8 @@ Legenda de classificação:
 - **O que mudou:** Restaurado `"game": {"width": 200, "height": 140, "tick_ms": 100}` em `DEFAULTS["lobby"]` e as validações de faixa (`width >= 5`, `height >= 5`, `tick_ms >= 10`) + verificação de existência de `anticheat.manifest_path` em `common/config.py:validar()`. Atualizado `config.example.json` para os defaults do Mapa 2.2 (`200x140`) e adicionados 3 testes em `tests/test_config.py`.
 - **Por quê:** Corrigir a regressão `KeyError: 'game'` que quebrava o `LobbyServer` e 34 testes da suíte, e falhar cedo se `--manifest` apontar para arquivo inexistente.
 - **Risco de regressão:** Baixo. Configs `config.json` sem a chave `lobby.game` herdam os defaults automaticamente via `_mesclar()`. Suíte após commit: `392` testes executados (`388` passam, apenas as 4 falhas pré-existentes de `test_anticheat.py`, 0 erros).
+
+### Commit 2.2 — `B01-02`, `B01-06`, `M14-04`, `T15-08` (`common/game_logic.py`, `tests/test_game_logic.py`, `integrity_manifest.json`)
+- **O que mudou:** Decomposto `step()` em helpers puros (`_avaliar_celula_estatica`, `_calcular_alvos_ciclo`, `_avaliar_colisoes_estaticas`, `_processar_portais_e_boosts`), reordenada a checagem da célula intermediária do boost antes da final, e lidos `boost_timers`/`portal_cooldowns` do início do ciclo antes do decremento em `aplicar_registro()`. Criada a suíte automatizada `tests/test_game_logic.py` (8 testes).
+- **Por quê:** Garantir que obstáculos intermediários prevaleçam sobre obstáculos posteriores no boost e que boost dure exatamente 30 ciclos (e cooldown de portal 20 ciclos).
+- **Risco de regressão:** Baixo na lógica oficial; evidenciou a divergência pré-existente em `RuntimeAntiCheat.verify_record()` (que será unificado com `step()` no Commit 2.3). Suíte após commit: `400` testes executados (`396` passam, mesmas 4 falhas em `test_anticheat.py`, 0 erros).
