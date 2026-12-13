@@ -217,8 +217,8 @@ def build_minimap_base_rgba(
     w = max(1, int(width))
     h = max(1, int(height))
     buf = bytearray(w * h * 4)
-    # Fundo escuro semitransparente
-    bg = bytes((8, 16, 28, 220))
+    # Fundo escuro semitransparente (BGRA para Panda3D FRgba)
+    bg = bytes((28, 16, 8, 220))
     for i in range(0, len(buf), 4):
         buf[i : i + 4] = bg
 
@@ -226,9 +226,9 @@ def build_minimap_base_rgba(
         if 0 <= gx < w and 0 <= gy < h:
             row = h - 1 - gy
             idx = (row * w + gx) * 4
-            buf[idx] = r
+            buf[idx] = b
             buf[idx + 1] = g
-            buf[idx + 2] = b
+            buf[idx + 2] = r
             buf[idx + 3] = a
 
     # Grade sutil a cada 20 células
@@ -279,9 +279,9 @@ def render_minimap_rgba(
         if 0 <= gx < w and 0 <= gy < h:
             row = h - 1 - gy
             idx = (row * w + gx) * 4
-            buf[idx] = r
+            buf[idx] = b
             buf[idx + 1] = g
-            buf[idx + 2] = b
+            buf[idx + 2] = r
             buf[idx + 3] = a
 
     if cells:
