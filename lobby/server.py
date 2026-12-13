@@ -152,11 +152,16 @@ def descobrir_ip_lan():
 class LobbyServer:
     def __init__(self, cfg, bind_host="0.0.0.0", port=None,
                  require_attestation=None, expected_manifest=None,
-                 max_clientes=MAX_CLIENTES, integrity_timeout_s=INTEGRITY_TIMEOUT_S):
+                 max_clientes=MAX_CLIENTES, integrity_timeout_s=INTEGRITY_TIMEOUT_S,
+                 exigir_mesma_subrede=False):
         self.game = dict(cfg["lobby"]["game"])          # arena e velocidade vão no MATCH_START
         self.ping_s = cfg["timeouts"]["lobby_ping_ms"] / 1000.0
         self.dead_s = cfg["timeouts"]["lobby_dead_ms"] / 1000.0
         self.max_clientes = max(1, int(max_clientes))
+        # S02-05 (opt-in): exige udp_host explicito no mesmo /24 da conexao TCP. Fica
+        # desligado por padrao: quebra NAT/VPN (Radmin, Hamachi), lobby remoto e LANs
+        # com mais de um /24 ou /16.
+        self.exigir_mesma_subrede = bool(exigir_mesma_subrede)
         self.integrity_timeout_s = float(integrity_timeout_s)
         porta = cfg["lobby"]["port"] if port is None else port
         ac = cfg.get("anticheat") or {}
@@ -466,7 +471,7 @@ class LobbyServer:
             host_final = str(ip)
 
         # S02-05: Validar que udp_host anunciado está no mesmo /24 da conexão TCP
-        if explicito:
+        if explicito and self.exigir_mesma_subrede:
             try:
                 origem_net = ipaddress.ip_network(f"{j.addr[0]}/24", strict=False)
                 anuncio_ip = ipaddress.ip_address(host_final)

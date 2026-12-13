@@ -45,7 +45,7 @@ PASSO_ESPERA = 0.05                          # s entre leituras de teclado/rede 
 TOLERANCIA_ATRASO = 5                        # ciclos de atraso a partir dos quais o relogio e reajustado
 FIM_DURACAO_S = 2.0                          # quanto tempo seguir mandando o ack final depois do fim
 MAX_PACOTES_POR_VOLTA = 64                   # limite de datagramas drenados por iteracao (anti-flood)
-FLOOD_WARNING_THRESHOLD = 50                 # threshold (pacotes/s) para logar WARNING de flood por IP
+FLOOD_WARNING_THRESHOLD = 50                 # descartes do mesmo IP na janela do FloodTracker => WARNING
 
 
 class ErroPreparacao(Exception):
@@ -305,9 +305,8 @@ class Client:
         self.config = info["config"]
         self.sock = None
         self.descartados = {}   # motivo -> quantidade (so para diagnostico/testes)
-        # Contadores de descarte por IP (anti-flood)
-        self._descartados_por_ip = {}
-        self._descartados_por_ip_ts = {}
+        # Anti-flood: descartes por IP numa janela de tempo (memoria limitada)
+        self._flood = proto.FloodTracker(FLOOD_WARNING_THRESHOLD)
         # preenchidos pelo handshake (Parte 3)
         self.welcome = None            # mensagem WELCOME completa
         self.state = None              # campo 'state' do WELCOME
@@ -336,16 +335,18 @@ class Client:
         self.virou_host = False        # True se este peer foi eleito novo host
         self._host_migrado = None      # instancia Host criada apos migracao (se houver)
         # Anti-cheat (Camada 1: integridade de codigo; Camada 2: auditoria de regras)
-        # verify_code is hardcoded True for security (S02-04). Cannot be disabled.
+        # A verificacao do codigo LOCAL e obrigatoria no main.py (nao da para desligar
+        # por config/CLI). Aqui, no handshake, continua configuravel: forcar True nao
+        # protege contra quem controla o proprio cliente e quebra os hosts de teste.
         ac = cfg.get("anticheat") if isinstance(cfg, dict) else None
         if isinstance(ac, dict):
             ativo = bool(ac.get("enabled", True))
-            self.verify_code = True  # Hardcoded for security - cannot be disabled via config
+            self.verify_code = ativo and bool(ac.get("verify_code", True))
             self.verify_runtime = ativo and bool(ac.get("verify_runtime", True))
             self._manifest_path = ac.get("manifest_path")
             self._expected_manifest = ac.get("expected_manifest")
         else:
-            self.verify_code = True  # Hardcoded for security
+            self.verify_code = False
             self.verify_runtime = False
             self._manifest_path = None
             self._expected_manifest = None
@@ -433,16 +434,17 @@ class Client:
         return None
 
     def _descartar(self, motivo, detalhe="", origem=None):
+        primeiro = motivo not in self.descartados
         self.descartados[motivo] = self.descartados.get(motivo, 0) + 1
         if origem is not None:
             ip = origem[0] if isinstance(origem, tuple) else str(origem)
-            agora = time.monotonic()
-            self._descartados_por_ip[ip] = self._descartados_por_ip.get(ip, 0) + 1
-            self._descartados_por_ip_ts[ip] = agora
-            if self._descartados_por_ip[ip] >= FLOOD_WARNING_THRESHOLD:
-                log.warning("FLOOD detectado de %s: %d descartes (%s)", ip, self._descartados_por_ip[ip], motivo)
-            else:
-                log.debug("datagrama descartado (%s) %s de %s", motivo, detalhe, origem)
+            n, flood = self._flood.registrar(ip)
+            if flood:
+                log.warning("FLOOD de %s: %d descartes na janela (último motivo: %s)", ip, n, motivo)
+                return
+        # DEBUG some em produção: o 1º descarte de cada motivo sobe para WARNING
+        if primeiro:
+            log.warning("primeiro descarte por '%s' %s", motivo, detalhe)
         else:
             log.debug("datagrama descartado (%s) %s", motivo, detalhe)
 
@@ -593,24 +595,18 @@ class Client:
                     "details": res.to_dict(),
                 }
         elif self.verify_code:
-            # Only accept legacy hosts (without integrity proof) when runtime verification is disabled
-            # This maintains security for production while allowing test hosts without full anticheat
-            if not self.verify_runtime:
-                motivo = "Host nao enviou prova de integridade do codigo no WELCOME (legacy host)"
-                log.warning("ANTI-CHEAT (integridade do host): %s", motivo)
-                # Don't set cheat_reason for legacy hosts - just log warning
-                # Don't return failure - accept legacy host for backward compatibility
-            else:
-                motivo = "Host nao enviou prova de integridade do codigo no WELCOME"
-                log.error("ANTI-CHEAT (integridade do host): %s", motivo)
-                self.cheat_reason = motivo
-                self.cheat_details = {"ok": False, "code": "INTEGRITY_MISSING", "reason": motivo}
-                return {
-                    "ok": False,
-                    "motivo": "HOST_CHEATING",
-                    "reason": motivo,
-                    "details": self.cheat_details,
-                }
+            # Falha fechada: sem prova de integridade o host e recusado, independente de
+            # verify_runtime (que so liga/desliga a auditoria de regras da Camada 2).
+            motivo = "Host nao enviou prova de integridade do codigo no WELCOME"
+            log.error("ANTI-CHEAT (integridade do host): %s", motivo)
+            self.cheat_reason = motivo
+            self.cheat_details = {"ok": False, "code": "INTEGRITY_MISSING", "reason": motivo}
+            return {
+                "ok": False,
+                "motivo": "HOST_CHEATING",
+                "reason": motivo,
+                "details": self.cheat_details,
+            }
 
         if self.verify_runtime:
             auditor = RuntimeAntiCheat(self.config, sorted(self.players))
