@@ -21,7 +21,7 @@ OPOSTO = {"U": "D", "D": "U", "L": "R", "R": "L"}
 DELTA = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
 
 # Limite finito de células do rastro no Mapa 2.2 (200x140)
-MAX_TRAIL_LENGTH_MAPA2 = 40
+MAX_TRAIL_LENGTH_MAPA2 = 100
 
 
 def celulas_cauda_liberadas(alive, trails, max_trail_length, cells, excluir_pids=()):
