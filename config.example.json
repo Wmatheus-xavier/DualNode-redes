@@ -2,7 +2,7 @@
   "lobby": {
     "host": "127.0.0.1",
     "port": 5000,
-    "game": { "width": 40, "height": 20, "tick_ms": 100 }
+    "game": { "width": 200, "height": 140, "tick_ms": 100 }
   },
   "peer": {
     "bind_host": "0.0.0.0",
@@ -14,7 +14,15 @@
     "host_timeout_ms": 3000,
     "hello_retry_ms": 500,
     "hello_deadline_ms": 10000,
+    "election_timeout_ms": 1500,
     "lobby_ping_ms": 5000,
     "lobby_dead_ms": 15000
+  },
+  "anticheat": {
+    "enabled": true,
+    "verify_code": true,
+    "verify_runtime": true,
+    "strict_lobby": false,
+    "manifest_path": null
   }
 }

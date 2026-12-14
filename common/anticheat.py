@@ -9,20 +9,32 @@ Detecta:
   - Pulos/retrocessos de número de ciclo (n) ou ticks após o fim da partida
   - Teleporte, movimento diagonal ou permanência parada de moto viva
   - Inversão ilegal de 180 graus (OPOSTO)
-  - Atravessar paredes (WALL) ou rastros (TRAIL) sem ser eliminado
+  - Atravessar paredes, obstáculos ou rastros (inclusive na célula intermediária do boost)
   - Sobreviver a colisão frontal (HEAD) na mesma célula
   - Ressurreição de jogador morto ou eliminação duplicada
   - Congelamento/omissão ilegal de jogador vivo
+  - Adulteração ou omissão de portais (portals_used) e boosts (boosts_activated)
   - Eliminação falsa (WALL/TRAIL/HEAD fisicamente impossível naquele ciclo)
   - Declaração falsa de vencedor, empate ou fim prematuro/tardio
 """
 
 from dataclasses import dataclass
+import itertools
 
-from common.game_logic import DELTA, OPOSTO, posicoes_iniciais
+from common import game_logic
+from common.game_logic import (
+    DELTA,
+    OPOSTO,
+    avaliar_celula_estatica,
+    celulas_cauda_liberadas,
+    inferir_direcao_movimento,
+    posicoes_iniciais,
+    reconstruir_estado_welcome,
+)
 
 DELTA_TO_DIR = {delta: d for d, delta in DELTA.items()}
 VALID_REASONS = ("WALL", "TRAIL", "HEAD", "DISC")
+MAX_AUDIT_PLAYERS = 4
 
 
 def _is_int(v):
@@ -47,8 +59,24 @@ class AuditResult:
         }
 
 
+def _registros_equivalentes(sim, rec, mv_map, el_map):
+    if {p: (x, y) for p, x, y in sim["mv"]} != mv_map:
+        return False
+    if {p: m for p, m in sim["el"]} != el_map:
+        return False
+    if sim["end"] != rec["end"]:
+        return False
+    sim_portals = sorted(tuple(x) for x in sim.get("portals_used", ()))
+    rec_portals = sorted(tuple(x) for x in rec.get("portals_used", ()))
+    if sim_portals != rec_portals:
+        return False
+    if sorted(sim.get("boosts_activated", ())) != sorted(rec.get("boosts_activated", ())):
+        return False
+    return True
+
+
 class RuntimeAntiCheat:
-    """Espelha o estado do jogo no cliente e valida cada transição do Host."""
+    """Espelha o estado do jogo no cliente e valida cada transição via `game_logic`."""
 
     def __init__(self, match_config, expected_pids):
         self.expected_width = match_config["width"]
@@ -62,18 +90,35 @@ class RuntimeAntiCheat:
         self.width = 0
         self.height = 0
         self.tick_ms = 0
+        self._estado = None
         self.heads = {}
         self.dirs = {}
         self.alive = {}
         self.cells = {}
         self.trails = {}
         self.max_trail_length = None
-        self.boost_timers = {}  # pid -> ticks restantes de boost ativo
-        self.boost_pads = set()  # centros dos boost pads (para Mapa 2.0)
-        self.portals = {}  # (x, y) -> (tx, ty)
+        self.boost_timers = {}
+        self.portal_cooldowns = {}
+        self.obstacles = set()
+        self.boost_pads = set()
+        self.portals = {}
+
+    def _sync_refs(self):
+        """Mantém aliases diretos para os contêineres de `self._estado`."""
+        self.heads = self._estado["heads"]
+        self.dirs = self._estado["dirs"]
+        self.alive = self._estado["alive"]
+        self.cells = self._estado["cells"]
+        self.trails = self._estado["trails"]
+        self.max_trail_length = self._estado["max_trail_length"]
+        self.boost_timers = self._estado["boost_timers"]
+        self.portal_cooldowns = self._estado["portal_cooldowns"]
+        self.obstacles = self._estado["obstacles"]
+        self.boost_pads = self._estado["boost_pads"]
+        self.portals = self._estado["portals"]
 
     def verify_welcome(self, state):
-        """Valida o estado inicial do WELCOME contra MATCH_START e game_logic.START."""
+        """Valida o estado inicial do WELCOME contra MATCH_START e `game_logic`."""
         if not isinstance(state, dict):
             return AuditResult(False, "WELCOME_INVALIDO", "Campo state do WELCOME ausente ou inválido")
 
@@ -96,16 +141,22 @@ class RuntimeAntiCheat:
         lista = state.get("players")
         if not isinstance(lista, list):
             return AuditResult(False, "WELCOME_INVALIDO", "Lista de jogadores ausente no WELCOME")
+        if len(self.expected_pids) > MAX_AUDIT_PLAYERS or len(lista) > MAX_AUDIT_PLAYERS:
+            return AuditResult(
+                False,
+                "WELCOME_INVALIDO",
+                f"Quantidade de jogadores excede o limite auditável ({MAX_AUDIT_PLAYERS})",
+            )
 
         spawns_esperados = posicoes_iniciais(w, h)
-        heads, dirs, alive, cells = {}, {}, {}, {}
+        vistos = {}
         for p in lista:
             if not isinstance(p, dict):
                 return AuditResult(False, "WELCOME_INVALIDO", "Entrada de jogador mal formada no WELCOME")
             pid, x, y, d = p.get("pid"), p.get("x"), p.get("y"), p.get("dir")
             if not (_is_int(pid) and _is_int(x) and _is_int(y)) or d not in DELTA:
                 return AuditResult(False, "WELCOME_INVALIDO", f"Dados iniciais inválidos para jogador {pid!r}")
-            if pid in heads:
+            if pid in vistos:
                 return AuditResult(False, "JOGADOR_DUPLICADO", f"Jogador {pid} duplicado no WELCOME", player_id=pid)
             if not (0 <= x < w and 0 <= y < h):
                 return AuditResult(
@@ -122,99 +173,293 @@ class RuntimeAntiCheat:
                     f"recebido ({x},{y},{d}), esperado {spawns_esperados[pid]}",
                     player_id=pid,
                 )
-            if (x, y) in cells:
+            if (x, y) in vistos.values():
+                dono = next(k for k, pos in vistos.items() if pos == (x, y))
                 return AuditResult(
                     False,
                     "SPAWN_SOBREPOSTO",
-                    f"Jogadores {cells[(x, y)]} e {pid} na mesma célula inicial ({x},{y})",
+                    f"Jogadores {dono} e {pid} na mesma célula inicial ({x},{y})",
                     player_id=pid,
                 )
-            heads[pid] = (x, y)
-            dirs[pid] = d
-            alive[pid] = True
-            cells[(x, y)] = pid
+            vistos[pid] = (x, y)
 
-        if sorted(heads) != self.expected_pids:
+        if sorted(vistos) != self.expected_pids:
             return AuditResult(
                 False,
                 "JOGADORES_DIVERGENTES",
-                f"Jogadores no WELCOME ({sorted(heads)}) divergem do MATCH_START ({self.expected_pids})",
+                f"Jogadores no WELCOME ({sorted(vistos)}) divergem do MATCH_START ({self.expected_pids})",
             )
 
         self.width = w
         self.height = h
         self.tick_ms = tick_ms
-        self.heads = heads
-        self.dirs = dirs
-        self.alive = alive
-        self.cells = cells
-        self.trails = {pid: [heads[pid]] for pid in heads}
+        self._estado = reconstruir_estado_welcome(state)
+        self._sync_refs()
         self.last_tick = 0
         self.finished = False
         self.initialized = True
-        self.boost_timers = {pid: 0 for pid in self.expected_pids}
-
-        # Mapa 2.0: carrega boost pads, portais e obstáculos determinísticos para 200x140
-        if w == 200 and h == 140:
-            from common.game_logic import (
-                MAX_TRAIL_LENGTH_MAPA2,
-                gerar_boost_pads_mapa2,
-                gerar_portais_mapa2,
-                gerar_obstaculos_mapa2,
-            )
-            self.boost_pads = gerar_boost_pads_mapa2(w, h)
-            self.portals = gerar_portais_mapa2(w, h)
-            self.obstacles = gerar_obstaculos_mapa2(w, h)
-            self.max_trail_length = MAX_TRAIL_LENGTH_MAPA2
-        else:
-            self.boost_pads = set()
-            self.portals = {}
-            self.obstacles = set()
-            self.max_trail_length = None
-
         return AuditResult(True, "OK", "Estado inicial válido", tick=0)
 
-    def _possible_targets(self, pid):
-        """Retorna as células-alvo legalmente alcançáveis por `pid` neste ciclo.
-        
-        Com boost ativo, o jogador pode mover 1 ou 2 células na mesma direção.
-        """
-        ox, oy = self.heads[pid]
-        cur_dir = self.dirs[pid]
-        oposto = OPOSTO[cur_dir]
-        alvos = []
-        boost_ativo = self.boost_timers.get(pid, 0) > 0
-        
-        for d, (dx, dy) in DELTA.items():
-            if d != oposto:
-                # Movimento normal (1 célula)
-                alvos.append((ox + dx, oy + dy))
-                # Movimento com boost (2 células na mesma direção)
-                if boost_ativo:
-                    alvos.append((ox + 2*dx, oy + 2*dy))
-        return alvos
+    def _validar_cabecalho_e_listas(self, rec):
+        """Valida ciclo, presença de campos obrigatórios, mortos e omissões."""
+        if not self.initialized:
+            return None, AuditResult(False, "SEM_WELCOME", "TICK recebido antes de validar WELCOME")
+        if self.finished:
+            return None, AuditResult(False, "TICK_APOS_FIM", "Host enviou registros após o fim da partida")
+        if not isinstance(rec, dict):
+            return None, AuditResult(False, "REGISTRO_INVALIDO", "Registro de ciclo inválido")
 
-    def _can_form_head_collisions(self, head_pids, occupied_by_movers):
-        """Verifica exatamente se existe atribuição legal de movimentos para `head_pids`
-        em que toda célula escolhida receba >= 2 motos (colisão frontal real)."""
-        if len(head_pids) < 2:
+        n = rec.get("n")
+        if not _is_int(n) or n != self.last_tick + 1:
+            return None, AuditResult(
+                False,
+                "TICK_FORA_DE_SEQUENCIA",
+                f"Número de ciclo inesperado: recebido {n!r}, esperado {self.last_tick + 1}",
+                tick=n if _is_int(n) else None,
+            )
+
+        mv, el = rec.get("mv"), rec.get("el")
+        if not isinstance(mv, list) or not isinstance(el, list) or "end" not in rec:
+            return None, AuditResult(False, "REGISTRO_INVALIDO", f"Campos obrigatórios ausentes no ciclo {n}", tick=n)
+
+        mv_map = {}
+        for item in mv:
+            if not (isinstance(item, (list, tuple)) and len(item) == 3 and all(_is_int(v) for v in item)):
+                return None, AuditResult(False, "REGISTRO_INVALIDO", f"Movimento mal formado no ciclo {n}", tick=n)
+            pid, nx, ny = item
+            if pid not in self.alive:
+                return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"Movimento de jogador inexistente {pid}", tick=n, player_id=pid)
+            if pid in mv_map:
+                return None, AuditResult(False, "MOVIMENTO_DUPLICADO", f"Jogador {pid} movido duas vezes no ciclo {n}", tick=n, player_id=pid)
+            mv_map[pid] = (nx, ny)
+
+        el_map = {}
+        for item in el:
+            if not (isinstance(item, (list, tuple)) and len(item) == 2 and _is_int(item[0]) and item[1] in VALID_REASONS):
+                return None, AuditResult(False, "REGISTRO_INVALIDO", f"Eliminação mal formada no ciclo {n}", tick=n)
+            pid, motivo = item
+            if pid not in self.alive:
+                return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"Eliminação de jogador inexistente {pid}", tick=n, player_id=pid)
+            if pid in el_map:
+                return None, AuditResult(False, "ELIMINACAO_DUPLICADA", f"Jogador {pid} eliminado duas vezes no ciclo {n}", tick=n, player_id=pid)
+            if pid in mv_map:
+                return None, AuditResult(
+                    False,
+                    "MOVIDO_E_ELIMINADO",
+                    f"Jogador {pid} aparece em mv e el no mesmo ciclo {n}",
+                    tick=n,
+                    player_id=pid,
+                )
+            el_map[pid] = motivo
+
+        for pid, vivo in self.alive.items():
+            if not vivo:
+                if pid in mv_map:
+                    return None, AuditResult(False, "RESSURREICAO", f"Jogador morto {pid} voltou a se mover no ciclo {n}", tick=n, player_id=pid)
+                if pid in el_map:
+                    return None, AuditResult(False, "ELIMINACAO_DUPLICADA", f"Jogador já morto {pid} foi eliminado novamente no ciclo {n}", tick=n, player_id=pid)
+
+        vivos_antes = {pid for pid, vivo in self.alive.items() if vivo}
+        omitidos = sorted(vivos_antes - (set(mv_map) | set(el_map)))
+        if omitidos:
+            return None, AuditResult(
+                False,
+                "JOGADOR_CONGELADO",
+                f"Jogador(es) vivo(s) {omitidos} congelado(s)/omitido(s) no ciclo {n}",
+                tick=n,
+                player_id=omitidos[0],
+            )
+
+        portal_teleports, erro_extras = self._extrair_portais_e_boosts(rec, n, mv_map)
+        if erro_extras is not None:
+            return None, erro_extras
+
+        return (n, mv_map, el_map, vivos_antes, portal_teleports), None
+
+    def _extrair_portais_e_boosts(self, rec, n, mv_map):
+        """Valida estrutura de `portals_used` e `boosts_activated`."""
+        portal_teleports = {}
+        if "portals_used" in rec:
+            raw_portals = rec["portals_used"]
+            if not isinstance(raw_portals, list):
+                return None, AuditResult(False, "PORTAL_INVALIDO", f"Campo portals_used inválido no ciclo {n}", tick=n)
+            for item in raw_portals:
+                if not (isinstance(item, (list, tuple)) and len(item) == 5 and all(_is_int(v) for v in item)):
+                    return None, AuditResult(False, "PORTAL_INVALIDO", f"Entrada de portal mal formada no ciclo {n}", tick=n)
+                pid, fx, fy, tx, ty = item
+                if pid not in self.alive:
+                    return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"Portal para jogador inexistente {pid}", tick=n, player_id=pid)
+                if pid in portal_teleports or pid not in mv_map:
+                    return None, AuditResult(False, "PORTAL_INVALIDO", f"Portal inconsistente para jogador {pid} no ciclo {n}", tick=n, player_id=pid)
+                portal_teleports[pid] = ((fx, fy), (tx, ty))
+
+        if "boosts_activated" in rec:
+            raw_boosts = rec["boosts_activated"]
+            if not isinstance(raw_boosts, list):
+                return None, AuditResult(False, "BOOST_INVALIDO", f"Campo boosts_activated inválido no ciclo {n}", tick=n)
+            vistos_boost = set()
+            for pid in raw_boosts:
+                if not _is_int(pid):
+                    return None, AuditResult(False, "BOOST_INVALIDO", f"ID de boost inválido no ciclo {n}", tick=n)
+                if pid not in self.alive:
+                    return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"Boost para jogador inexistente {pid}", tick=n, player_id=pid)
+                if pid in vistos_boost or pid not in mv_map:
+                    return None, AuditResult(False, "BOOST_INVALIDO", f"Boost inconsistente para jogador {pid} no ciclo {n}", tick=n, player_id=pid)
+                vistos_boost.add(pid)
+
+        return portal_teleports, None
+
+    def _checar_celula_movimento(self, pid, pos, caudas_livres, n, msg_prefixo):
+        motivo = avaliar_celula_estatica(
+            pos[0], pos[1], self.width, self.height, self.obstacles, self.cells, caudas_livres
+        )
+        if motivo == "WALL":
+            return AuditResult(
+                False,
+                "ATRAVESSOU_PAREDE",
+                f"Jogador {pid} {msg_prefixo} parede/obstáculo em {pos} no ciclo {n}",
+                tick=n,
+                player_id=pid,
+            )
+        if motivo == "TRAIL":
+            return AuditResult(
+                False,
+                "ATRAVESSOU_RASTRO",
+                f"Jogador {pid} {msg_prefixo} rastro em {pos} sem morrer no ciclo {n}",
+                tick=n,
+                player_id=pid,
+            )
+        return None
+
+    def _diagnosticar_movimentos(self, n, mv_map, portal_teleports, caudas_livres):
+        """Valida movimentos individuais e infere a direção efetiva de cada moto em `mv`."""
+        mv_dirs = {}
+        alvos_mv = {}
+        for pid, (nx, ny) in mv_map.items():
+            ox, oy = self.heads[pid]
+            boost_ativo = self.boost_timers.get(pid, 0) > 0
+            passo_esperado = 2 if boost_ativo else 1
+
+            if pid in portal_teleports:
+                from_pos, to_pos = portal_teleports[pid]
+                if (nx, ny) != to_pos or self.portal_cooldowns.get(pid, 0) > 0:
+                    return None, None, AuditResult(
+                        False, "PORTAL_INVALIDO",
+                        f"Portal inválido para jogador {pid} no ciclo {n}",
+                        tick=n, player_id=pid,
+                    )
+                if from_pos not in self.portals or self.portals[from_pos] != to_pos:
+                    return None, None, AuditResult(
+                        False, "PORTAL_INVALIDO",
+                        f"Portal inexistente {from_pos} -> {to_pos} no ciclo {n}",
+                        tick=n, player_id=pid,
+                    )
+                nova_dir, passo = inferir_direcao_movimento((ox, oy), from_pos, allow_boost=boost_ativo)
+                if nova_dir is None or passo != passo_esperado:
+                    return None, None, AuditResult(
+                        False, "PORTAL_INVALIDO",
+                        f"Jogador {pid} em ({ox},{oy}) não alcança entrada do portal {from_pos} no ciclo {n}",
+                        tick=n, player_id=pid,
+                    )
+                if nova_dir == OPOSTO[self.dirs[pid]]:
+                    return None, None, AuditResult(
+                        False, "REVERSAO_ILEGAL",
+                        f"Jogador {pid} fez inversão ilegal para entrar no portal no ciclo {n}",
+                        tick=n, player_id=pid,
+                    )
+                if passo == 2:
+                    ux, uy = DELTA[nova_dir]
+                    erro = self._checar_celula_movimento(pid, (ox + ux, oy + uy), caudas_livres, n, "boostou através de")
+                    if erro is not None:
+                        return None, None, erro
+                for celula in (from_pos, (nx, ny)):
+                    erro = self._checar_celula_movimento(pid, celula, caudas_livres, n, "atravessou")
+                    if erro is not None:
+                        return None, None, erro
+            else:
+                nova_dir, passo = inferir_direcao_movimento((ox, oy), (nx, ny), allow_boost=boost_ativo)
+                if nova_dir is None or passo != passo_esperado:
+                    return None, None, AuditResult(
+                        False, "TELEPORTE",
+                        f"Movimento ilegal do jogador {pid} no ciclo {n}: ({ox},{oy}) -> ({nx},{ny})",
+                        tick=n, player_id=pid,
+                    )
+                if nova_dir == OPOSTO[self.dirs[pid]]:
+                    return None, None, AuditResult(
+                        False, "REVERSAO_ILEGAL",
+                        f"Jogador {pid} fez inversão ilegal de 180° ({self.dirs[pid]} -> {nova_dir}) no ciclo {n}",
+                        tick=n, player_id=pid,
+                    )
+                if passo == 2:
+                    ux, uy = DELTA[nova_dir]
+                    erro = self._checar_celula_movimento(pid, (ox + ux, oy + uy), caudas_livres, n, "boostou através de")
+                    if erro is not None:
+                        return None, None, erro
+                erro = self._checar_celula_movimento(pid, (nx, ny), caudas_livres, n, "atravessou")
+                if erro is not None:
+                    return None, None, erro
+
+            if (nx, ny) in alvos_mv:
+                outro = alvos_mv[(nx, ny)]
+                return None, None, AuditResult(
+                    False, "SOBREVIVEU_COLISAO_FRONTAL",
+                    f"Jogadores {outro} e {pid} ocuparam ({nx},{ny}) no ciclo {n} sem colisão HEAD",
+                    tick=n, player_id=pid,
+                )
+            alvos_mv[(nx, ny)] = pid
+            mv_dirs[pid] = nova_dir
+
+        return mv_dirs, alvos_mv, None
+
+    def _simular_direcao_individual(self, pid, direcao, caudas_livres):
+        """Avalia o desfecho físico de `pid` escolhendo `direcao`: `'WALL'`, `'TRAIL'` ou alvo livre."""
+        ox, oy = self.heads[pid]
+        ux, uy = DELTA[direcao]
+        boost_ativo = self.boost_timers.get(pid, 0) > 0
+        if boost_ativo:
+            ix, iy = ox + ux, oy + uy
+            motivo_inter = avaliar_celula_estatica(
+                ix, iy, self.width, self.height, self.obstacles, self.cells, caudas_livres
+            )
+            if motivo_inter is not None:
+                return motivo_inter, None
+            fx, fy = ix + ux, iy + uy
+        else:
+            fx, fy = ox + ux, oy + uy
+
+        motivo_final = avaliar_celula_estatica(
+            fx, fy, self.width, self.height, self.obstacles, self.cells, caudas_livres
+        )
+        if motivo_final is not None:
+            return motivo_final, None
+
+        if (fx, fy) in self.portals and self.portal_cooldowns.get(pid, 0) == 0:
+            tx, ty = self.portals[(fx, fy)]
+            if avaliar_celula_estatica(
+                tx, ty, self.width, self.height, self.obstacles, self.cells, caudas_livres
+            ) is None:
+                return "OK", (tx, ty)
+        return "OK", (fx, fy)
+
+    def _can_form_head_collisions(self, head_pids, occupied_by_movers, caudas_livres):
+        """Verifica se `head_pids` podem colidir frontalmente em células livres (>= 2 motos/célula)."""
+        if len(head_pids) < 2 or len(head_pids) > MAX_AUDIT_PLAYERS:
             return False
 
         opcoes = {}
         for pid in head_pids:
-            livres = [
-                (tx, ty)
-                for (tx, ty) in self._possible_targets(pid)
-                if 0 <= tx < self.width
-                and 0 <= ty < self.height
-                and (tx, ty) not in self.cells
-                and (tx, ty) not in occupied_by_movers
-            ]
+            oposto = OPOSTO[self.dirs[pid]]
+            livres = []
+            for d in DELTA:
+                if d == oposto:
+                    continue
+                status, alvo = self._simular_direcao_individual(pid, d, caudas_livres)
+                if status == "OK" and alvo not in occupied_by_movers:
+                    livres.append(alvo)
             if not livres:
                 return False
             opcoes[pid] = livres
 
-        # Backtracking exato (no máximo 4 jogadores x 3 direções = 81 combinações)
         contagem = {}
 
         def _buscar(idx):
@@ -232,330 +477,112 @@ class RuntimeAntiCheat:
 
         return _buscar(0)
 
-    def verify_record(self, rec):
-        """Audita um registro de ciclo {n, mv, el, end} e atualiza o estado espelho se válido."""
-        if not self.initialized:
-            return AuditResult(False, "SEM_WELCOME", "TICK recebido antes de validar WELCOME")
-        if self.finished:
-            return AuditResult(False, "TICK_APOS_FIM", "Host enviou registros após o fim da partida")
-        if not isinstance(rec, dict):
-            return AuditResult(False, "REGISTRO_INVALIDO", "Registro de ciclo inválido")
+    def _diagnosticar_eliminacoes(self, n, el_map, alvos_mv, caudas_livres):
+        """Verifica plausibilidade física das eliminações reportadas para código de erro específico."""
+        head_pids = []
+        for pid, motivo in el_map.items():
+            if motivo in ("WALL", "TRAIL"):
+                oposto = OPOSTO[self.dirs[pid]]
+                desfechos = [
+                    self._simular_direcao_individual(pid, d, caudas_livres)[0]
+                    for d in DELTA
+                    if d != oposto
+                ]
+                if motivo == "WALL" and "WALL" not in desfechos:
+                    return AuditResult(
+                        False, "ELIMINACAO_FALSA_WALL",
+                        f"Eliminação WALL impossível para jogador {pid} em {self.heads[pid]} no ciclo {n}",
+                        tick=n, player_id=pid,
+                    )
+                if motivo == "TRAIL" and "TRAIL" not in desfechos:
+                    return AuditResult(
+                        False, "ELIMINACAO_FALSA_TRAIL",
+                        f"Eliminação TRAIL impossível para jogador {pid} em {self.heads[pid]} no ciclo {n}",
+                        tick=n, player_id=pid,
+                    )
+            elif motivo == "HEAD":
+                head_pids.append(pid)
 
-        n = rec.get("n")
-
-        # Decrementa timers de boost
-        for pid in self.boost_timers:
-            if self.boost_timers[pid] > 0:
-                self.boost_timers[pid] -= 1
-
-        # Processa boosts ativados neste ciclo
-        if "boosts_activated" in rec:
-            for pid in rec["boosts_activated"]:
-                if pid in self.boost_timers:
-                    self.boost_timers[pid] = 30  # 3s @ 100ms/tick
-
-        # Processa portais usados neste ciclo - cria mapa de teleportes válidos
-        portal_teleports = {}  # pid -> (from_pos, to_pos)
-        if "portals_used" in rec:
-            for pid, fx, fy, tx, ty in rec["portals_used"]:
-                portal_teleports[pid] = ((fx, fy), (tx, ty))
-                if pid in self.boost_timers:
-                    # Portal não reseta boost, mantém o timer
-                    pass
-
-        # Verifica ativação de boost ao passar sobre boost pad
-        # (feito após o movimento ser validado, para saber a nova posição)
-        if not _is_int(n) or n != self.last_tick + 1:
+        if head_pids and not self._can_form_head_collisions(head_pids, set(alvos_mv), caudas_livres):
             return AuditResult(
-                False,
-                "TICK_FORA_DE_SEQUENCIA",
-                f"Número de ciclo inesperado: recebido {n!r}, esperado {self.last_tick + 1}",
-                tick=n if _is_int(n) else None,
+                False, "ELIMINACAO_FALSA_HEAD",
+                f"Colisão HEAD impossível para jogador(es) {sorted(head_pids)} no ciclo {n}",
+                tick=n, player_id=head_pids[0],
             )
+        return None
 
-        mv = rec.get("mv")
-        el = rec.get("el")
-        fim = rec.get("end")
-        if not isinstance(mv, list) or not isinstance(el, list) or "end" not in rec:
-            return AuditResult(False, "REGISTRO_INVALIDO", f"Campos obrigatórios ausentes no ciclo {n}", tick=n)
-
-        mv_map = {}
-        for item in mv:
-            if not (isinstance(item, (list, tuple)) and len(item) == 3 and all(_is_int(v) for v in item)):
-                return AuditResult(False, "REGISTRO_INVALIDO", f"Movimento mal formado no ciclo {n}", tick=n)
-            pid, nx, ny = item
-            if pid not in self.alive:
-                return AuditResult(False, "JOGADOR_DESCONHECIDO", f"Movimento de jogador inexistente {pid}", tick=n, player_id=pid)
-            if pid in mv_map:
-                return AuditResult(False, "MOVIMENTO_DUPLICADO", f"Jogador {pid} movido duas vezes no ciclo {n}", tick=n, player_id=pid)
-            mv_map[pid] = (nx, ny)
-
-        el_map = {}
-        for item in el:
-            if not (isinstance(item, (list, tuple)) and len(item) == 2 and _is_int(item[0]) and item[1] in VALID_REASONS):
-                return AuditResult(False, "REGISTRO_INVALIDO", f"Eliminação mal formada no ciclo {n}", tick=n)
-            pid, motivo = item
-            if pid not in self.alive:
-                return AuditResult(False, "JOGADOR_DESCONHECIDO", f"Eliminação de jogador inexistente {pid}", tick=n, player_id=pid)
-            if pid in el_map:
-                return AuditResult(False, "ELIMINACAO_DUPLICADA", f"Jogador {pid} eliminado duas vezes no ciclo {n}", tick=n, player_id=pid)
-            if pid in mv_map:
-                return AuditResult(
-                    False,
-                    "MOVIDO_E_ELIMINADO",
-                    f"Jogador {pid} aparece em mv e el no mesmo ciclo {n}",
-                    tick=n,
-                    player_id=pid,
-                )
-            el_map[pid] = motivo
-
-        # 1) Jogadores mortos não podem se mover (ressurreição) nem ser eliminados novamente
-        for pid, vivo in self.alive.items():
-            if not vivo:
-                if pid in mv_map:
-                    return AuditResult(
-                        False,
-                        "RESSURREICAO",
-                        f"Jogador morto {pid} voltou a se mover no ciclo {n}",
-                        tick=n,
-                        player_id=pid,
-                    )
-                if pid in el_map:
-                    return AuditResult(
-                        False,
-                        "ELIMINACAO_DUPLICADA",
-                        f"Jogador já morto {pid} foi eliminado novamente no ciclo {n}",
-                        tick=n,
-                        player_id=pid,
-                    )
-
-        # 2) Todo jogador vivo precisa ter exatamente um destino: mv OU el (sem congelamento)
-        vivos_antes = {pid for pid, vivo in self.alive.items() if vivo}
-        contabilizados = set(mv_map) | set(el_map)
-        omitidos = sorted(vivos_antes - contabilizados)
-        if omitidos:
+    def _validar_transicao_motor(self, n, rec, mv_map, mv_dirs, el_map, desconectados):
+        """Confirma existência de combinação legal de inputs em `game_logic.step()` que reproduz `rec`."""
+        el_nao_disc = sorted(pid for pid, m in el_map.items() if m != "DISC")
+        if len(el_nao_disc) > MAX_AUDIT_PLAYERS:
             return AuditResult(
-                False,
-                "JOGADOR_CONGELADO",
-                f"Jogador(es) vivo(s) {omitidos} congelado(s)/omitido(s) no ciclo {n}",
+                False, "REGISTRO_INVALIDO",
+                f"Total de eliminações excede limite auditável no ciclo {n}",
                 tick=n,
-                player_id=omitidos[0],
             )
 
-        # 3) Validação física de cada movimento em mv
-        from common.game_logic import celulas_cauda_liberadas
-        disc_pids = {pid for pid, m in el_map.items() if m == "DISC"}
+        opcoes_el = [
+            [d for d in DELTA if d != OPOSTO[self.dirs[pid]]]
+            for pid in el_nao_disc
+        ]
+        ultimo_sim = None
+        for escolha in itertools.product(*opcoes_el):
+            direcoes = dict(mv_dirs)
+            for pid, d in zip(el_nao_disc, escolha):
+                direcoes[pid] = d
+            sim = game_logic.step(self._estado, direcoes, desconectados, n)
+            ultimo_sim = sim
+            if _registros_equivalentes(sim, rec, mv_map, el_map):
+                return None
+
+        if not el_nao_disc and ultimo_sim is not None:
+            sim_portals = sorted(tuple(x) for x in ultimo_sim.get("portals_used", ()))
+            rec_portals = sorted(tuple(x) for x in rec.get("portals_used", ()))
+            if sim_portals != rec_portals:
+                return AuditResult(
+                    False, "PORTAL_INVALIDO",
+                    f"Campo portals_used diverge da simulação oficial no ciclo {n}",
+                    tick=n,
+                )
+            if sorted(ultimo_sim.get("boosts_activated", ())) != sorted(rec.get("boosts_activated", ())):
+                return AuditResult(
+                    False, "BOOST_INVALIDO",
+                    f"Campo boosts_activated diverge da simulação oficial no ciclo {n}",
+                    tick=n,
+                )
+
+        return AuditResult(
+            False, "REGISTRO_DIVERGENTE",
+            f"Registro do ciclo {n} diverge das regras determinísticas de game_logic.step()",
+            tick=n,
+        )
+
+    def verify_record(self, rec):
+        """Audita um registro de ciclo `{n, mv, el, end}` e avança `self._estado` via `game_logic`."""
+        parsed, erro = self._validar_cabecalho_e_listas(rec)
+        if erro is not None:
+            return erro
+
+        n, mv_map, el_map, vivos_antes, portal_teleports = parsed
+        desconectados = {pid for pid, m in el_map.items() if m == "DISC"}
         caudas_livres = celulas_cauda_liberadas(
             self.alive,
             self.trails,
             self.max_trail_length,
             self.cells,
-            excluir_pids=disc_pids,
+            excluir_pids=desconectados,
         )
-        novas_dirs = {}
-        alvos_mv = {}
-        for pid, (nx, ny) in mv_map.items():
-            ox, oy = self.heads[pid]
-            dx, dy = nx - ox, ny - oy
 
-            # Verifica se é um teleporte de portal
-            is_portal = pid in portal_teleports
-            if is_portal:
-                from_pos, to_pos = portal_teleports[pid]
-                # Verifica se o destino do teleporte corresponde
-                if (nx, ny) != to_pos:
-                    return AuditResult(
-                        False,
-                        "PORTAL_INVALIDO",
-                        f"Jogador {pid} teleportou para ({nx},{ny}) mas portal sai em {to_pos}",
-                        tick=n,
-                        player_id=pid,
-                    )
-                # Verifica se o jogador podia alcançar a entrada do portal a partir da posição anterior
-                # (movimento normal de 1 célula ou boost de 2 células)
-                fx, fy = from_pos
-                p_dx, p_dy = fx - ox, fy - oy
-                p_dist = abs(p_dx) + abs(p_dy)
-                boost_ativo = self.boost_timers.get(pid, 0) > 0
-                max_dist = 2 if boost_ativo else 1
-                if p_dist > max_dist or p_dist == 0:
-                    return AuditResult(
-                        False,
-                        "PORTAL_INVALIDO",
-                        f"Jogador {pid} em ({ox},{oy}) não alcança entrada do portal ({fx},{fy}) no ciclo {n}",
-                        tick=n,
-                        player_id=pid,
-                    )
-                # Verifica se a direção para o portal é válida (não é reversão)
-                if p_dx != 0:
-                    p_dir = "R" if p_dx > 0 else "L"
-                elif p_dy != 0:
-                    p_dir = "D" if p_dy > 0 else "U"
-                else:
-                    p_dir = None
-                if p_dir and p_dir == OPOSTO[self.dirs[pid]]:
-                    return AuditResult(
-                        False,
-                        "REVERSAO_ILEGAL",
-                        f"Jogador {pid} fez inversão ilegal para entrar no portal no ciclo {n}",
-                        tick=n,
-                        player_id=pid,
-                    )
-                # Portal válido - direção preservada, rastro na SAÍDA (entrada não vira rastro)
-                novas_dirs[pid] = self.dirs[pid]
-                alvos_mv[(nx, ny)] = pid
-                continue
+        mv_dirs, alvos_mv, erro_mv = self._diagnosticar_movimentos(
+            n, mv_map, portal_teleports, caudas_livres
+        )
+        if erro_mv is not None:
+            return erro_mv
 
-            # Verifica se o jogador tem boost ativo
-            boost_ativo = self.boost_timers.get(pid, 0) > 0
+        erro_el = self._diagnosticar_eliminacoes(n, el_map, alvos_mv, caudas_livres)
+        if erro_el is not None:
+            return erro_el
 
-            if boost_ativo:
-                # Com boost, movimento pode ser de 2 células na mesma direção
-                # Encontra a direção unitária
-                if dx != 0:
-                    ux = 1 if dx > 0 else -1
-                    uy = 0
-                elif dy != 0:
-                    ux = 0
-                    uy = 1 if dy > 0 else -1
-                else:
-                    ux = uy = 0
-                
-                # Verifica se o movimento é de 2 células na mesma direção
-                if (dx, dy) == (2 * ux, 2 * uy) or (dx, dy) == (ux, uy):
-                    # Movimento válido com boost (1 ou 2 células)
-                    if (dx, dy) == (2 * ux, 2 * uy):
-                        nova_dir = DELTA_TO_DIR.get((ux, uy))
-                        # Célula intermediária para verificação de colisão
-                        mx, my = ox + ux, oy + uy
-                        # Verifica célula intermediária
-                        if not (0 <= mx < self.width and 0 <= my < self.height):
-                            return AuditResult(
-                                False,
-                                "ATRAVESSOU_PAREDE",
-                                f"Jogador {pid} boostou através da parede em ({mx},{my}) no ciclo {n}",
-                                tick=n,
-                                player_id=pid,
-                            )
-                        if (mx, my) in self.cells and (mx, my) not in caudas_livres:
-                            return AuditResult(
-                                False,
-                                "ATRAVESSOU_RASTRO",
-                                f"Jogador {pid} boostou através de rastro em ({mx},{my}) no ciclo {n}",
-                                tick=n,
-                                player_id=pid,
-                            )
-                    else:
-                        nova_dir = DELTA_TO_DIR.get((dx, dy))
-                else:
-                    nova_dir = None
-            else:
-                # Sem boost: movimento normal de 1 célula
-                nova_dir = DELTA_TO_DIR.get((dx, dy))
-
-            if nova_dir is None:
-                return AuditResult(
-                    False,
-                    "TELEPORTE",
-                    f"Movimento ilegal do jogador {pid} no ciclo {n}: ({ox},{oy}) -> ({nx},{ny})",
-                    tick=n,
-                    player_id=pid,
-                )
-            if nova_dir == OPOSTO[self.dirs[pid]]:
-                return AuditResult(
-                    False,
-                    "REVERSAO_ILEGAL",
-                    f"Jogador {pid} fez inversão ilegal de 180° ({self.dirs[pid]} -> {nova_dir}) no ciclo {n}",
-                    tick=n,
-                    player_id=pid,
-                )
-            if not (0 <= nx < self.width and 0 <= ny < self.height):
-                return AuditResult(
-                    False,
-                    "ATRAVESSOU_PAREDE",
-                    f"Jogador {pid} sobreviveu fora da arena em ({nx},{ny}) no ciclo {n}",
-                    tick=n,
-                    player_id=pid,
-                )
-            if (nx, ny) in self.cells and (nx, ny) not in caudas_livres:
-                return AuditResult(
-                    False,
-                    "ATRAVESSOU_RASTRO",
-                    f"Jogador {pid} atravessou rastro em ({nx},{ny}) sem morrer no ciclo {n}",
-                    tick=n,
-                    player_id=pid,
-                )
-            if (nx, ny) in alvos_mv:
-                outro = alvos_mv[(nx, ny)]
-                return AuditResult(
-                    False,
-                    "SOBREVIVEU_COLISAO_FRONTAL",
-                    f"Jogadores {outro} e {pid} ocuparam ({nx},{ny}) no ciclo {n} sem colisão HEAD",
-                    tick=n,
-                    player_id=pid,
-                )
-            alvos_mv[(nx, ny)] = pid
-            novas_dirs[pid] = nova_dir
-
-        # 4) Validação de plausibilidade física das eliminações
-        head_pids = []
-        for pid, motivo in el_map.items():
-            if motivo == "WALL":
-                alvos = self._possible_targets(pid)
-                # WALL é válido se o alvo está fora da arena OU é um obstáculo
-                wall_valido = any(
-                    not (0 <= tx < self.width and 0 <= ty < self.height) or (tx, ty) in self.obstacles
-                    for tx, ty in alvos
-                )
-                if not wall_valido:
-                    return AuditResult(
-                        False,
-                        "ELIMINACAO_FALSA_WALL",
-                        f"Eliminação WALL impossível para jogador {pid} em {self.heads[pid]} no ciclo {n}",
-                        tick=n,
-                        player_id=pid,
-                    )
-            elif motivo == "TRAIL":
-                alvos = self._possible_targets(pid)
-                # Verifica também a célula intermediária de boost do ciclo atual, se houver
-                boost_intermediate = None
-                old_pos = self.heads.get(pid)
-                if old_pos is not None:
-                    for p, pos in mv_map.items():
-                        if p == pid:
-                            ox, oy = old_pos
-                            nx, ny = pos
-                            dx, dy = nx - ox, ny - oy
-                            if abs(dx) + abs(dy) == 2 and (dx == 0 or dy == 0):
-                                mx, my = ox + dx // 2, oy + dy // 2
-                                boost_intermediate = (mx, my)
-                                break
-                
-                trail_hit = any((tx, ty) in self.cells and (tx, ty) not in caudas_livres for tx, ty in alvos)
-                if boost_intermediate is not None:
-                    trail_hit = trail_hit or (boost_intermediate in self.cells and boost_intermediate not in caudas_livres)
-                
-                if not trail_hit:
-                    return AuditResult(
-                        False,
-                        "ELIMINACAO_FALSA_TRAIL",
-                        f"Eliminação TRAIL impossível para jogador {pid} em {self.heads[pid]} no ciclo {n}",
-                        tick=n,
-                        player_id=pid,
-                    )
-            elif motivo == "HEAD":
-                head_pids.append(pid)
-
-        if head_pids and not self._can_form_head_collisions(head_pids, set(alvos_mv)):
-            return AuditResult(
-                False,
-                "ELIMINACAO_FALSA_HEAD",
-                f"Colisão HEAD impossível para jogador(es) {sorted(head_pids)} no ciclo {n}",
-                tick=n,
-                player_id=head_pids[0],
-            )
-
-        # 5) Validação da condição de fim de partida e vencedor
         vivos_depois = sorted(p for p in vivos_antes if p not in el_map)
         if not vivos_depois:
             fim_esperado = {"result": "DRAW"}
@@ -563,57 +590,20 @@ class RuntimeAntiCheat:
             fim_esperado = {"result": "WIN", "winner": vivos_depois[0]}
         else:
             fim_esperado = None
-
-        if fim != fim_esperado:
+        if rec["end"] != fim_esperado:
             return AuditResult(
-                False,
-                "RESULTADO_FALSO",
-                f"Resultado adulterado no ciclo {n}: recebido {fim!r}, esperado {fim_esperado!r}",
+                False, "RESULTADO_FALSO",
+                f"Resultado adulterado no ciclo {n}: recebido {rec['end']!r}, esperado {fim_esperado!r}",
                 tick=n,
             )
 
-        # 6) Tudo válido: aplica a transição ao estado espelho
-        # Primeiro, determina células intermediárias de boost para adicionar ao rastro
-        intermediate_cells = set()
-        for pid, pos in mv_map.items():
-            old_pos = self.heads.get(pid)
-            if old_pos is not None:
-                ox, oy = old_pos
-                nx, ny = pos
-                dx, dy = nx - ox, ny - oy
-                # Se movimento for de 2 células na mesma direção (boost), adiciona célula intermediária
-                if abs(dx) + abs(dy) == 2 and (dx == 0 or dy == 0):
-                    mx, my = ox + dx // 2, oy + dy // 2
-                    intermediate_cells.add((mx, my))
-        
-        for pid, pos in mv_map.items():
-            self.heads[pid] = pos
-            self.dirs[pid] = novas_dirs[pid]
-            self.cells[pos] = pid
-            trail = self.trails.setdefault(pid, [])
-            trail.append(pos)
-            if self.max_trail_length is not None:
-                while len(trail) > self.max_trail_length:
-                    oldest = trail.pop(0)
-                    if self.cells.get(oldest) == pid:
-                        del self.cells[oldest]
-        
-        # Adiciona células intermediárias de boost ao rastro
-        for cell in intermediate_cells:
-            self.cells[cell] = -1  # -1 indica rastro de boost intermediário (sem dono específico)
-        
-        # Verifica ativação de boost pads (após movimento aplicado)
-        for pid, pos in mv_map.items():
-            if pos in self.boost_pads:
-                # Jogador passou sobre o centro do boost pad (área 3x3)
-                for bx, by in self.boost_pads:
-                    if abs(pos[0] - bx) <= 1 and abs(pos[1] - by) <= 1:
-                        self.boost_timers[pid] = 30
-                        break
-        
-        for pid in el_map:
-            self.alive[pid] = False
+        erro_motor = self._validar_transicao_motor(n, rec, mv_map, mv_dirs, el_map, desconectados)
+        if erro_motor is not None:
+            return erro_motor
+
+        self._estado = game_logic.aplicar_registro(self._estado, rec)
+        self._sync_refs()
         self.last_tick = n
-        if fim is not None:
+        if fim_esperado is not None:
             self.finished = True
         return AuditResult(True, "OK", "Ciclo válido", tick=n)

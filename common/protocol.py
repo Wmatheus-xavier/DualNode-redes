@@ -1,10 +1,89 @@
 # common/protocol.py
+import hashlib
+import hmac
 import json
+import time
+from collections import OrderedDict
 
 PROTOCOL_VERSION = 1
 MAX_UDP_SIZE = 1200
 MAX_LINE_SIZE = 4096
 VALID_DIRS = ("U", "D", "L", "R")
+
+
+class FloodTracker:
+    """Conta descartes por IP de origem numa janela de tempo, com memoria limitada.
+
+    Contra a versao "contador acumulado": aqui a contagem zera a cada janela, entao
+    um peer legitimo que erra de vez em quando nunca vira "flood", e cada IP gera no
+    maximo UM alerta por janela (sem inundar o log). Como a origem de um datagrama
+    UDP pode ser forjada, o numero de IPs rastreados e limitado (`max_ips`; os mais
+    antigos saem primeiro), senao um atacante poderia encher a memoria.
+    """
+
+    def __init__(self, threshold=50, window_s=10.0, max_ips=1024, clock=time.monotonic):
+        self.threshold = int(threshold)
+        self.window_s = float(window_s)
+        self.max_ips = max(1, int(max_ips))
+        self._clock = clock
+        self._ips = OrderedDict()   # ip -> [inicio_da_janela, contagem, ja_alertou]
+
+    def registrar(self, ip):
+        """Registra um descarte de `ip`. Devolve (contagem_na_janela, deve_alertar)."""
+        agora = self._clock()
+        ent = self._ips.get(ip)
+        if ent is None or agora - ent[0] >= self.window_s:
+            ent = [agora, 0, False]
+        ent[1] += 1
+        alertar = ent[1] >= self.threshold and not ent[2]
+        if alertar:
+            ent[2] = True
+        self._ips[ip] = ent
+        self._ips.move_to_end(ip)
+        while len(self._ips) > self.max_ips:
+            self._ips.popitem(last=False)
+        return ent[1], alertar
+
+    def contagem(self, ip):
+        ent = self._ips.get(ip)
+        return ent[1] if ent else 0
+
+    def __len__(self):
+        return len(self._ips)
+
+
+# NOTA: as tres funcoes de HMAC abaixo ainda NAO sao usadas pelo host/cliente. Para
+# autenticar UDP de verdade falta distribuir uma `session_key` secreta por partida
+# (por exemplo dentro do MATCH_START, via lobby/TCP). Uma chave derivada do manifesto
+# ou do codigo-fonte nao serve: o atacante tambem a conhece.
+def compute_udp_hmac(session_key, msg_dict):
+    """Calcula HMAC-SHA256 de uma mensagem UDP para autenticação.
+    
+    Serializa a mensagem (sem o campo hmac) de forma canônica e calcula HMAC.
+    """
+    # Cria cópia sem hmac para serialização
+    msg_copy = {k: v for k, v in msg_dict.items() if k != "hmac"}
+    # Serialização canônica: chaves ordenadas, sem espaços
+    dados = json.dumps(msg_copy, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hmac.new(session_key, dados, hashlib.sha256).hexdigest()
+
+
+def verify_udp_hmac(session_key, msg_dict):
+    """Verifica HMAC-SHA256 de uma mensagem UDP.
+    
+    Retorna True se o HMAC for válido, False caso contrário.
+    """
+    received_hmac = msg_dict.get("hmac")
+    if not isinstance(received_hmac, str) or not received_hmac:
+        return False
+    expected_hmac = compute_udp_hmac(session_key, msg_dict)
+    return hmac.compare_digest(received_hmac, expected_hmac)
+
+
+def add_hmac_to_msg(session_key, msg_dict):
+    """Adiciona campo hmac a uma mensagem (modifica in-place)."""
+    msg_dict["hmac"] = compute_udp_hmac(session_key, msg_dict)
+    return msg_dict
 
 
 REQUIRED_UDP = {

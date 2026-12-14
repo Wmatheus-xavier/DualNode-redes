@@ -110,16 +110,16 @@ void main() {
     float bot_edge = exp(-hn * 26.0);
     float bot_halo = exp(-hn * 11.0);
 
-    float alpha = clamp((mid_dip + top_edge * 0.34 + bot_edge * 0.30) * lead_alpha * u_intensity * flicker_mod, 0.0, 0.76);
+    float alpha = clamp((mid_dip + top_edge * 0.44 + bot_edge * 0.38) * lead_alpha * u_intensity * flicker_mod, 0.0, 0.88);
 
-    // Nucleo incandescente branco-quente (overbright > 1.0 para bloom real) + aura neon
-    float core_band = exp(-pow((hn - 0.42) / 0.10, 2.0));
-    float floor_streak = exp(-pow((hn - 0.07) / 0.08, 2.0));
-    float speed_streaks = 0.90 + 0.14 * sin(v_uv.x * 16.0 - u_time * 24.0 + hn * 6.0);
+    // Nucleo incandescente fiel a cor do jogador + aura neon
+    float core_band = exp(-pow((hn - 0.42) / 0.12, 2.0));
+    float floor_streak = exp(-pow((hn - 0.07) / 0.09, 2.0));
+    float speed_streaks = 0.90 + 0.16 * sin(v_uv.x * 16.0 - u_time * 24.0 + hn * 6.0);
 
-    vec3 body_col = base_col * (0.94 * flow * h_ribs * v_grid * speed_streaks);
-    vec3 hot_core = mix(base_col, vec3(1.0, 1.0, 1.0), 0.68) * ((0.96 * core_band + 0.38 * floor_streak) * speed_streaks);
-    vec3 rail_col = mix(base_col * 1.25, vec3(1.0, 1.0, 1.0), 0.44);
+    vec3 body_col = base_col * (1.08 * flow * h_ribs * v_grid * speed_streaks);
+    vec3 hot_core = mix(base_col, vec3(1.0, 1.0, 1.0), 0.32) * ((0.98 * core_band + 0.42 * floor_streak) * speed_streaks);
+    vec3 rail_col = mix(base_col * 1.38, vec3(1.0, 1.0, 1.0), 0.20);
 
     // Blending pre-multiplicado: nucleo branco-quente + aura neon semitransparente
     vec3 out_rgb = body_col * alpha
@@ -583,6 +583,46 @@ class RibbonBuilder:
         self._dirty_idx_start = 0
         self._dirty_idx_reset = True
         return True
+
+    def trim_to_world_point(self, tx: float, ty: float, max_search_dist: float = 14.0) -> bool:
+        """Corta a cauda exatamente até o ponto mais próximo de `(tx, ty)` (sincronia 1:1 com a lógica)."""
+        if len(self._points) < 2:
+            return False
+        total_length = 0.0
+        for p_i, start in enumerate(self._polylines):
+            end = self._polylines[p_i + 1] if p_i + 1 < len(self._polylines) else len(self._points)
+            if end - start >= 2:
+                total_length += self._cum_dist[end - 1] - self._cum_dist[start]
+
+        best_cut = 0.0
+        best_dist2 = 1e9
+        traversed = 0.0
+        for p_i, start in enumerate(self._polylines):
+            end = self._polylines[p_i + 1] if p_i + 1 < len(self._polylines) else len(self._points)
+            if end - start < 2:
+                continue
+            for i in range(start, end - 1):
+                ax, ay = self._points[i]
+                bx, by = self._points[i + 1]
+                dx, dy = bx - ax, by - ay
+                seg_len = math.hypot(dx, dy)
+                if seg_len < 1e-8:
+                    continue
+                t = max(0.0, min(1.0, ((tx - ax) * dx + (ty - ay) * dy) / (seg_len * seg_len)))
+                px, py = ax + t * dx, ay + t * dy
+                d2 = (tx - px) * (tx - px) + (ty - py) * (ty - py)
+                if d2 < best_dist2:
+                    best_dist2 = d2
+                    best_cut = traversed + t * seg_len
+                traversed += seg_len
+                if traversed >= max_search_dist:
+                    break
+            if traversed >= max_search_dist:
+                break
+
+        if best_dist2 < 1.44 and best_cut > 0.05 and total_length > best_cut + 0.1:
+            return self.trim_to_length(total_length - best_cut)
+        return False
 
     def dirty_range(self) -> tuple[int, int, int, bool]:
         """Retorna `(pt_start, pt_end, idx_start, idx_reset)` pendente de upload."""
@@ -1078,11 +1118,14 @@ class TrailManager:
                     track.builder.push_point(awx, awy)
 
                 pushed = track.builder.push_point(twx, twy)
-                trimmed = (
-                    track.builder.trim_to_length(max_trail_world)
-                    if max_trail_world is not None
-                    else False
-                )
+                trimmed = False
+                tail_map = getattr(frame, "trail_tails", None) if frame is not None else None
+                if tail_map and pid in tail_map:
+                    tc = tail_map[pid]
+                    tail_wx, tail_wy = self._grid_to_world(tc[0], tc[1])
+                    trimmed = track.builder.trim_to_world_point(tail_wx, tail_wy)
+                if not trimmed and max_trail_world is not None:
+                    trimmed = track.builder.trim_to_length(max_trail_world)
                 if pushed or trimmed:
                     track.sync_gpu()
             elif track.pending_single_cell is not None and track.builder.point_count == 0:

@@ -21,7 +21,7 @@ OPOSTO = {"U": "D", "D": "U", "L": "R", "R": "L"}
 DELTA = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
 
 # Limite finito de células do rastro no Mapa 2.2 (200x140)
-MAX_TRAIL_LENGTH_MAPA2 = 40
+MAX_TRAIL_LENGTH_MAPA2 = 100
 
 
 def celulas_cauda_liberadas(alive, trails, max_trail_length, cells, excluir_pids=()):
@@ -322,67 +322,105 @@ def welcome_state(estado, tick_ms):
     return base
 
 
-def step(estado, direcoes, desconectados, n):
-    """Calcula um ciclo do jogo e devolve o registro {n, mv, el, end, portals_used, boosts_activated}.
+def inferir_direcao_movimento(antigo_xy, novo_xy, allow_boost=True):
+    """Infere `(direcao, passo)` de um deslocamento ortogonal de 1 ou 2 celulas.
 
-    É uma função pura: lê `estado`, mas NÃO altera nada dele. Quem quiser o
-    estado novo usa `aplicar_registro` (próximo passo).
-
-    Novidades Mapa 2.2:
-    - Obstáculos sólidos (abismo + pilares) bloqueiam movimento (eliminação WALL)
-    - Boost pads ativam velocidade 2x por 30 ticks (3s @ 100ms/tick)
-    - Portais teleportam preservando direção, cortam rastro (sem segmento fantasma)
-    - Cooldowns: portal 20 ticks (2s), boost pad 50 ticks (5s) por jogador
+    Retorna `(dir_str, passo)` com `passo` em `(1, 2)` ou `(None, 0)` se invalido.
     """
-    eliminados = {}  # pid -> motivo da eliminação neste ciclo
-    portals_used = []  # [(pid, from_x, from_y, to_x, to_y), ...]
-    boosts_activated = []  # [pid, ...]
+    dx = novo_xy[0] - antigo_xy[0]
+    dy = novo_xy[1] - antigo_xy[1]
+    if dx != 0 and dy != 0:
+        return None, 0
+    dist = abs(dx) + abs(dy)
+    if dist == 1:
+        delta = (dx, dy)
+    elif dist == 2 and allow_boost:
+        delta = (dx // 2, dy // 2)
+    else:
+        return None, 0
+    for nome, d in DELTA.items():
+        if d == delta:
+            return nome, dist
+    return None, 0
 
-    # 1) Desconectados morrem primeiro e não se mexem neste ciclo
-    for p in sorted(estado["alive"]):
-        if estado["alive"][p] and p in desconectados:
-            eliminados[p] = "DISC"
 
-    # 2) Decrementa timers de boost e cooldowns de portal
-    boost_timers = dict(estado.get("boost_timers", {}))
-    portal_cooldowns = dict(estado.get("portal_cooldowns", {}))
-    for p in boost_timers:
-        if boost_timers[p] > 0:
-            boost_timers[p] -= 1
-    for p in portal_cooldowns:
-        if portal_cooldowns[p] > 0:
-            portal_cooldowns[p] -= 1
+def reconstruir_estado_welcome(state):
+    """Reconstroi o dicionario de estado inicial completo a partir de `WELCOME.state`."""
+    w = state["width"]
+    h = state["height"]
+    heads, dirs, alive, cells, trails = {}, {}, {}, {}, {}
+    for p in state["players"]:
+        pid = p["pid"]
+        pos = (p["x"], p["y"])
+        heads[pid] = pos
+        dirs[pid] = p["dir"]
+        alive[pid] = True
+        cells[pos] = pid
+        trails[pid] = [pos]
 
-    # 3) Direção efetiva e célula-alvo de cada moto viva
-    alvos = {}  # pid -> (x, y) célula alvo ANTES de portal
-    teleportados = {}  # pid -> (x, y) célula final DEPOIS de portal (se aplicável)
+    max_trail = MAX_TRAIL_LENGTH_MAPA2 if (w == 200 and h == 140) else None
+    estado = {
+        "width": w,
+        "height": h,
+        "heads": heads,
+        "dirs": dirs,
+        "alive": alive,
+        "cells": cells,
+        "trails": trails,
+        "max_trail_length": max_trail,
+        "boost_timers": {pid: 0 for pid in heads},
+        "portal_cooldowns": {pid: 0 for pid in heads},
+    }
+    if w == 200 and h == 140:
+        estado["obstacles"] = gerar_obstaculos_mapa2(w, h)
+        estado["boost_pads"] = gerar_boost_pads_mapa2(w, h)
+        estado["portals"] = gerar_portais_mapa2(w, h)
+    else:
+        estado["obstacles"] = {tuple(pos) for pos in state.get("obstacles", ())}
+        estado["boost_pads"] = {tuple(pos) for pos in state.get("boost_pads", ())}
+        estado["portals"] = {
+            (fx, fy): (tx, ty)
+            for fx, fy, tx, ty in state.get("portals", ())
+        }
+    return estado
 
+
+def avaliar_celula_estatica(x, y, width, height, obstacles, cells, caudas_livres):
+    """Retorna 'WALL', 'TRAIL' ou None se a célula estiver livre neste ciclo."""
+    if not (0 <= x < width and 0 <= y < height) or (x, y) in obstacles:
+        return "WALL"
+    if (x, y) in cells and (x, y) not in caudas_livres:
+        return "TRAIL"
+    return None
+
+
+_avaliar_celula_estatica = avaliar_celula_estatica
+
+
+def _calcular_alvos_ciclo(estado, direcoes, eliminados, boost_timers):
+    """Calcula célula-alvo (e intermediária se boost ativo) de cada moto viva."""
+    alvos = {}
+    intermediarios = {}
     for p in sorted(estado["alive"]):
         if not estado["alive"][p] or p in eliminados:
             continue
         direcao = estado["dirs"][p]
         pedida = direcoes.get(p)
-        # Só vale se for uma direção válida e não for a inversa da atual
         if pedida in DELTA and pedida != OPOSTO[direcao]:
             direcao = pedida
         dx, dy = DELTA[direcao]
         x, y = estado["heads"][p]
-
-        # Boost ativo: move 2 células por tick (salta uma célula intermediária)
-        boost_ativo = boost_timers.get(p, 0) > 0
-        if boost_ativo:
-            # Primeira célula
+        if boost_timers.get(p, 0) > 0:
             x1, y1 = x + dx, y + dy
-            # Segunda célula
-            x2, y2 = x1 + dx, y1 + dy
-            alvos[p] = (x2, y2)
-            # Guarda célula intermediária para colisão
-            alvos[p + 1000] = (x1, y1)  # sentinela para célula intermediária
+            alvos[p] = (x1 + dx, y1 + dy)
+            intermediarios[p] = (x1, y1)
         else:
             alvos[p] = (x + dx, y + dy)
+    return alvos, intermediarios
 
-    # 4) Parede, obstáculos e rastro (olham só o estado do INÍCIO do ciclo,
-    # exceto a ponta mais antiga da cauda que já sai neste ciclo)
+
+def _avaliar_colisoes_estaticas(estado, alvos, intermediarios, desconectados, eliminados):
+    """Avalia parede, obstáculos e rastro (célula intermediária do boost antes da final)."""
     obstacles = estado.get("obstacles", set())
     cells = estado["cells"]
     width = estado["width"]
@@ -399,77 +437,99 @@ def step(estado, direcoes, desconectados, n):
         excluir_pids=desconectados,
     )
 
-    for p, (x, y) in list(alvos.items()):
-        if p >= 1000:  # pula sentinelas de célula intermediária de boost
-            continue
-        # Fora da arena = parede
-        if not (0 <= x < width and 0 <= y < height):
-            eliminados[p] = "WALL"
-        # Obstáculo sólido (abismo ou pilar)
-        elif (x, y) in obstacles:
-            eliminados[p] = "WALL"
-        # Rastro
-        elif (x, y) in cells and (x, y) not in caudas_livres:
-            eliminados[p] = "TRAIL"
+    for p, (fx, fy) in alvos.items():
+        if p in intermediarios:
+            ix, iy = intermediarios[p]
+            motivo_inter = _avaliar_celula_estatica(
+                ix, iy, width, height, obstacles, cells, caudas_livres
+            )
+            if motivo_inter is not None:
+                eliminados[p] = motivo_inter
+                continue
+        motivo_final = _avaliar_celula_estatica(
+            fx, fy, width, height, obstacles, cells, caudas_livres
+        )
+        if motivo_final is not None:
+            eliminados[p] = motivo_final
+    return caudas_livres
 
-    # Verifica células intermediárias de boost (colisão na célula "saltada")
-    for p, (x, y) in list(alvos.items()):
-        if p < 1000:
-            continue
-        real_p = p - 1000
-        if real_p in eliminados:
-            continue
-        if not (0 <= x < width and 0 <= y < height):
-            eliminados[real_p] = "WALL"
-        elif (x, y) in obstacles:
-            eliminados[real_p] = "WALL"
-        elif (x, y) in cells and (x, y) not in caudas_livres:
-            eliminados[real_p] = "TRAIL"
 
-    # 5) Portais: teleporte preservando direção, corta rastro
+def _processar_portais_e_boosts(estado, alvos, eliminados, caudas_livres,
+                                boost_timers, portal_cooldowns):
+    """Processa teleporte de portais e ativação de boost pads usando timers do início do ciclo."""
+    width = estado["width"]
+    height = estado["height"]
+    obstacles = estado.get("obstacles", set())
+    cells = estado["cells"]
     portals = estado.get("portals", {})
-    for p in list(alvos.keys()):
-        if p >= 1000 or p in eliminados:
+    boost_pads = estado.get("boost_pads", set())
+
+    teleportados = {}
+    portals_used = []
+    boosts_activated = []
+
+    for p, (x, y) in alvos.items():
+        if p in eliminados:
             continue
-        x, y = alvos[p]
         if (x, y) in portals and portal_cooldowns.get(p, 0) == 0:
             tx, ty = portals[(x, y)]
-            # Verifica se destino do portal é válido (não parede/obstáculo/rastro)
-            if (0 <= tx < width and 0 <= ty < height and
-                (tx, ty) not in obstacles and
-                ((tx, ty) not in cells or (tx, ty) in caudas_livres)):
+            if _avaliar_celula_estatica(
+                tx, ty, width, height, obstacles, cells, caudas_livres
+            ) is None:
                 teleportados[p] = (tx, ty)
                 portals_used.append((p, x, y, tx, ty))
-                portal_cooldowns[p] = 20  # 2s cooldown
                 # IMPORTANTE: NÃO adiciona célula de entrada do portal ao rastro
                 # O rastro é cortado - não há segmento conectando antes/depois do portal
 
-    # 6) Boost pads: ativa boost se passar por cima (e não está em cooldown)
-    boost_pads = estado.get("boost_pads", set())
-    for p in list(alvos.keys()):
-        if p >= 1000 or p in eliminados or p in teleportados:
+    for p, (x, y) in alvos.items():
+        if p in eliminados or p in teleportados:
             continue
-        x, y = alvos[p]
-        # Verifica se a célula alvo OU a célula intermediária (boost) está em pad
-        cells_to_check = [(x, y)]
-        if boost_timers.get(p, 0) > 0:
-            # Já tem boost ativo, não reativa
-            pass
-        elif _cell_in_boost_pad(x, y, boost_pads):
-            boost_timers[p] = 30  # 3s @ 100ms/tick
+        if boost_timers.get(p, 0) == 0 and _cell_in_boost_pad(x, y, boost_pads):
             boosts_activated.append(p)
-        # Célula intermediária para boost ativo
-        if p + 1000 in alvos:
-            ix, iy = alvos[p + 1000]
-            if _cell_in_boost_pad(ix, iy, boost_pads) and boost_timers.get(p, 0) == 0:
-                boost_timers[p] = 30
-                boosts_activated.append(p)
 
-    # 7) Mesma célula: agrupa as motos que sobraram por célula-alvo FINAL
-    # (após portal, a célula final é a de saída do portal)
+    return teleportados, portals_used, boosts_activated
+
+
+def step(estado, direcoes, desconectados, n):
+    """Calcula um ciclo do jogo e devolve o registro {n, mv, el, end, portals_used, boosts_activated}.
+
+    É uma função pura: lê `estado`, mas NÃO altera nada dele. Quem quiser o
+    estado novo usa `aplicar_registro` (próximo passo).
+
+    Novidades Mapa 2.2:
+    - Obstáculos sólidos (abismo + pilares) bloqueiam movimento (eliminação WALL)
+    - Boost pads ativam velocidade 2x por 30 ticks (3s @ 100ms/tick)
+    - Portais teleportam preservando direção, cortam rastro (sem segmento fantasma)
+    - Cooldowns: portal 20 ticks (2s), boost pad 50 ticks (5s) por jogador
+    """
+    eliminados = {}  # pid -> motivo da eliminação neste ciclo
+
+    # 1) Desconectados morrem primeiro e não se mexem neste ciclo
+    for p in sorted(estado["alive"]):
+        if estado["alive"][p] and p in desconectados:
+            eliminados[p] = "DISC"
+
+    # Timers ativos são lidos no início do ciclo; aplicar_registro faz o decremento.
+    boost_timers = estado.get("boost_timers", {})
+    portal_cooldowns = estado.get("portal_cooldowns", {})
+
+    # 2) Direção efetiva e célula-alvo de cada moto viva
+    alvos, intermediarios = _calcular_alvos_ciclo(estado, direcoes, eliminados, boost_timers)
+
+    # 3) Parede, obstáculos e rastro (célula intermediária do boost verificada antes da final)
+    caudas_livres = _avaliar_colisoes_estaticas(
+        estado, alvos, intermediarios, desconectados, eliminados
+    )
+
+    # 4) Portais e boost pads
+    teleportados, portals_used, boosts_activated = _processar_portais_e_boosts(
+        estado, alvos, eliminados, caudas_livres, boost_timers, portal_cooldowns
+    )
+
+    # 5) Mesma célula: agrupa as motos que sobraram por célula-alvo FINAL
     por_alvo = {}
     for p, alvo in alvos.items():
-        if p >= 1000 or p in eliminados:
+        if p in eliminados:
             continue
         alvo_final = teleportados.get(p, alvo)
         por_alvo.setdefault(alvo_final, []).append(p)
@@ -478,18 +538,18 @@ def step(estado, direcoes, desconectados, n):
             for p in pids:
                 eliminados[p] = "HEAD"
 
-    # 8) Monta o registro
+    # 6) Monta o registro
     mv = []
-    for p, (x, y) in sorted(alvos.items()):
-        if p >= 1000 or p in eliminados:
+    for p, alvo in sorted(alvos.items()):
+        if p in eliminados:
             continue
-        alvo_final = teleportados.get(p, (x, y))
+        alvo_final = teleportados.get(p, alvo)
         mv.append([p, alvo_final[0], alvo_final[1]])
 
     el = [[p, motivo] for p, motivo in sorted(eliminados.items())]
 
-    # 9) Fim da partida: quem sobrou vivo depois deste ciclo
-    vivos = [p for p in sorted(alvos) if p < 1000 and p not in eliminados]
+    # 7) Fim da partida: quem sobrou vivo depois deste ciclo
+    vivos = [p for p in sorted(alvos) if p not in eliminados]
     fim = None
     if not vivos:
         fim = {"result": "DRAW"}
@@ -520,15 +580,10 @@ def aplicar_registro(estado, registro):
 
     # Quem se moveu: atualiza posição, rastro e direção
     for p, x, y in registro["mv"]:
-        antigo_x, antigo_y = heads[p]
-        dx_m, dy_m = x - antigo_x, y - antigo_y
-        if abs(dx_m) + abs(dy_m) == 2 and (dx_m == 0 or dy_m == 0):
-            dx_m, dy_m = dx_m // 2, dy_m // 2
-        # A direção é deduzida de quanto a moto andou (ex.: +1 em x = "R")
-        for nome, delta in DELTA.items():
-            if delta == (dx_m, dy_m):
-                dirs[p] = nome
-                break
+        # A direção é deduzida de quanto a moto andou (1 célula ou 2 com boost)
+        nova_dir, _ = inferir_direcao_movimento(heads[p], (x, y))
+        if nova_dir is not None:
+            dirs[p] = nova_dir
         heads[p] = (x, y)
         cells[(x, y)] = p
         trail = trails.setdefault(p, [])

@@ -199,7 +199,7 @@ class TestLobby(unittest.TestCase):
         self.assertEqual(a.espera("PLAYER_LEFT")["name"], "J2")
         a.manda(p.leave_match())
         self.assertIn("criador", b.espera("MATCH_CANCELLED")["reason"])
-        b.manda(p.list_matches())                  # voltou para REGISTERED
+        b.manda(p.list_matches())                  # voltou para REGISTER_OK
         self.assertEqual(b.espera("MATCH_LIST")["matches"], [])
 
     def test_desconexao_avisa_a_sala(self):
@@ -273,6 +273,108 @@ class TestLobby(unittest.TestCase):
         a.sock.settimeout(0.3)
         with self.assertRaises(socket.timeout):    # nada chega e a conexão continua aberta
             a.sock.recv(4096)
+
+    # ---------- hardening (Commit 2.5) ----------
+
+    def test_limite_max_clientes_recusa_excedente(self):
+        import copy
+        from common.config import DEFAULTS
+
+        srv = LobbyServer(copy.deepcopy(DEFAULTS), bind_host="127.0.0.1", port=0, max_clientes=2)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        abertos = []
+        try:
+            for i in range(2):
+                c = Cli(srv.porta)
+                abertos.append(c)
+                c.manda(p.register(f"U{i}", 6100 + i))
+                c.espera("REGISTER_OK")
+            excedente = Cli(srv.porta)
+            abertos.append(excedente)
+            self.assertTrue(excedente.fechada(timeout=2))
+        finally:
+            for c in abertos:
+                c.sock.close()
+            srv.parar()
+            th.join(timeout=2)
+
+    def test_register_rejeita_ips_invalidos_e_wan_de_lan(self):
+        for ip_ruim in ("224.0.0.1", "255.255.255.255", "169.254.1.2", "240.0.0.1", "8.8.8.8"):
+            c = self.cli()
+            c.manda(p.register("Alvo", 6001, udp_host=ip_ruim))
+            err = c.espera("ERROR")
+            self.assertEqual(err["code"], "INVALID_PARAM", f"IP {ip_ruim} deveria ser rejeitado")
+
+    def test_pending_start_expira_por_timeout_mesmo_com_pong(self):
+        import copy
+        from common import integrity
+        from common.config import DEFAULTS
+
+        srv = LobbyServer(
+            copy.deepcopy(DEFAULTS),
+            bind_host="127.0.0.1",
+            port=0,
+            require_attestation=True,
+            integrity_timeout_s=0.3,
+        )
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        clis = []
+        try:
+            manifest = integrity.load_manifest()
+            bh = manifest["bundle_hash"]
+            for idx, nome in enumerate(("A", "B", "C")):
+                c = Cli(srv.porta)
+                clis.append(c)
+                c.manda(p.register(nome, 6200 + idx, code_hash=bh))
+                c.espera("REGISTER_OK")
+            a, b, c = clis
+            a.manda(p.create_match("Sala", 3))
+            mid = a.espera("MATCH_CREATED")["match_id"]
+            for o in (b, c):
+                o.manda(p.join_match(mid))
+                o.espera("JOIN_OK")
+            a.manda(p.start_match())
+            a.espera("INTEGRITY_CHALLENGE")
+
+            erro_a = None
+            cancel_b = None
+            limite = time.monotonic() + 3.0
+            while (erro_a is None or cancel_b is None) and time.monotonic() < limite:
+                a.manda(p.pong())
+                b.manda(p.pong())
+                c.manda(p.pong())
+                if erro_a is None:
+                    try:
+                        erro_a = a.espera("ERROR", timeout=0.08)
+                    except AssertionError:
+                        pass
+                if cancel_b is None:
+                    try:
+                        cancel_b = b.espera("MATCH_CANCELLED", timeout=0.08)
+                    except AssertionError:
+                        pass
+            self.assertIsNotNone(erro_a)
+            self.assertEqual(erro_a["code"], "INTEGRITY_TIMEOUT")
+            self.assertIsNotNone(cancel_b)
+        finally:
+            for c in clis:
+                c.sock.close()
+            srv.parar()
+            th.join(timeout=2)
+
+    def test_descobrir_ip_lan_fallback_sem_rota_externa(self):
+        from unittest.mock import patch
+        from lobby.server import descobrir_ip_lan
+
+        with patch("socket.socket") as mock_sock_cls, \
+             patch("socket.getaddrinfo", return_value=[
+                 (socket.AF_INET, socket.SOCK_DGRAM, 0, "", ("127.0.0.1", 0)),
+                 (socket.AF_INET, socket.SOCK_DGRAM, 0, "", ("192.168.50.10", 0)),
+             ]):
+            mock_sock_cls.return_value.connect.side_effect = OSError("Network is unreachable")
+            self.assertEqual(descobrir_ip_lan(), "192.168.50.10")
 
 
 if __name__ == "__main__":

@@ -236,15 +236,17 @@ def main():
     os.makedirs("logs", exist_ok=True)
     configurar_log("logs/%s.log" % nome, nivel=cfg["debug"]["log_level"])
 
-    ac = cfg.get("anticheat") or {}
-    if ac.get("enabled", True) and ac.get("verify_code", True):
-        try:
-            check = integrity.verify_local_code(manifest_path=ac.get("manifest_path"))
-            if not check.ok:
-                log.warning("Integridade local falhou: %s", check.reason)
-                print(f"[AVISO ANTI-CHEAT] {check.reason}")
-        except (OSError, ValueError) as e:
-            log.warning("Manifesto de integridade indisponível: %s", e)
+    # Anti-cheat local verification is mandatory (S02-04). Cannot be disabled.
+    try:
+        check = integrity.verify_local_code(manifest_path=cfg.get("anticheat", {}).get("manifest_path"))
+        if not check.ok:
+            log.error("Integridade local falhou: %s", check.reason)
+            print(f"[ERRO ANTI-CHEAT] {check.reason}", file=sys.stderr)
+            sys.exit(1)
+    except (OSError, ValueError) as e:
+        log.error("Manifesto de integridade indisponível ou inválido: %s", e)
+        print(f"[ERRO ANTI-CHEAT] Manifesto de integridade indisponível: {e}", file=sys.stderr)
+        sys.exit(1)
 
     print(f"DualNode - jogador {nome}")
     lobby = None

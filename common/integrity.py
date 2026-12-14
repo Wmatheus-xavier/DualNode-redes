@@ -473,13 +473,14 @@ def load_manifest(manifest_path=None, root_dir=None):
 
 
 def get_expected_manifest(manifest_path=None, root_dir=None):
-    """Carrega o manifesto oficial; se não existir, calcula a partir da cópia local."""
+    """Carrega o manifesto oficial; falha fechada se o arquivo não existir."""
     base = Path(root_dir).resolve() if root_dir is not None else project_root()
     caminho = Path(manifest_path) if manifest_path is not None else (base / MANIFEST_FILENAME)
-    if caminho.is_file():
-        return load_manifest(manifest_path=caminho, root_dir=base)
-    log.warning("Manifesto %s não encontrado; usando hashes locais como referência", caminho)
-    return build_manifest_dict(root_dir=base)
+    if not caminho.is_file():
+        raise FileNotFoundError(
+            f"Manifesto oficial não encontrado em {caminho}; fallback local desabilitado"
+        )
+    return load_manifest(manifest_path=caminho, root_dir=base)
 
 
 def verify_local_code(expected_manifest=None, manifest_path=None, root_dir=None, check_loaded=True):

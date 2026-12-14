@@ -23,6 +23,8 @@ Para ver a tela funcionando sem rede:  python -m peer.ui
 
 import curses
 import logging
+
+from common.game_logic import inferir_direcao_movimento
 import time
 
 _log = logging.getLogger("dualnode.ui")
@@ -235,12 +237,11 @@ class GameView:
 
         Deve ser chamado uma vez por ciclo, em ordem (a camada de rede garante).
         """
-        delta_dir = {(0, -1): "U", (0, 1): "D", (-1, 0): "L", (1, 0): "R"}
         self.tick = rec["n"]
         for pid, x, y in rec["mv"]:
             antigo = self.heads.get(pid)
             if antigo is not None:
-                d = delta_dir.get((x - antigo[0], y - antigo[1]))
+                d, _ = inferir_direcao_movimento(antigo, (x, y), allow_boost=True)
                 if d is not None:
                     self.dirs[pid] = d
             self.heads[pid] = (x, y)

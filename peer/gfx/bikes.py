@@ -124,6 +124,7 @@ uniform float u_time;
 uniform float u_shininess;
 uniform float u_is_tire;
 uniform float u_no_embers;
+uniform float u_wheel_phase;
 
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
@@ -147,19 +148,25 @@ void main() {
 
     vec3 col;
     if (u_is_tire > 0.5) {
-        // Pneu de borracha-carbono fosco com banda de rodagem chevron e ranhuras laterais
-        float r = length(v_local_pos.yz);
-        float ang = atan(v_local_pos.y, v_local_pos.z);
-        float tread_zone = smoothstep(0.138, 0.152, r);
-        float chevron = sin(ang * 32.0 + abs(v_local_pos.x) * 78.0);
+        // Pneu de borracha-carbono fosco com banda de rodagem chevron e ranhuras laterais animadas
+        vec2 w_yz = v_local_pos.yz;
+        if (v_local_pos.y > 0.15) {
+            w_yz = v_local_pos.yz - vec2(0.45, 0.22);
+        } else if (v_local_pos.y < -0.15) {
+            w_yz = v_local_pos.yz - vec2(-0.46, 0.22);
+        }
+        float r = length(w_yz);
+        float ang = atan(w_yz.x, w_yz.y) + u_wheel_phase;
+        float tread_zone = smoothstep(0.130, 0.150, r);
+        float chevron = sin(ang * 24.0 + abs(v_local_pos.x) * 72.0);
         float center_groove = 1.0 - smoothstep(0.0, 0.008, abs(v_local_pos.x));
-        float tread_cut = max(smoothstep(0.55, 0.85, chevron) * 0.38, center_groove * 0.45) * tread_zone;
+        float tread_cut = max(smoothstep(0.42, 0.78, chevron) * 0.52, center_groove * 0.45) * tread_zone;
 
-        // Ranhuras concêntricas e marcações radiais sutis na parede lateral
-        float side_zone = (1.0 - tread_zone) * smoothstep(0.114, 0.124, r);
+        // Ranhuras concêntricas e marcações radiais bem visíveis na parede lateral
+        float side_zone = (1.0 - tread_zone) * smoothstep(0.105, 0.120, r);
         float side_ring = 1.0 - smoothstep(0.0, 0.0035, abs(fract(r * 52.0) - 0.5));
-        float side_tick = smoothstep(0.86, 0.96, cos(ang * 12.0)) * side_zone;
-        float rubber_mod = 1.0 - tread_cut - side_ring * 0.16 * side_zone + side_tick * 0.14;
+        float side_tick = smoothstep(0.70, 0.92, cos(ang * 8.0)) * side_zone;
+        float rubber_mod = 1.0 - tread_cut - side_ring * 0.16 * side_zone + side_tick * 0.28;
 
         vec3 albedo = u_base_col * clamp(rubber_mod, 0.45, 1.18);
         float spec_key = pow(max(dot(N, H_key), 0.0), 14.0) * 0.14;
@@ -280,6 +287,7 @@ uniform vec3 u_neon_color;
 uniform float u_intensity;
 uniform float u_time;
 uniform float u_damage;
+uniform float u_wheel_phase;
 
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
@@ -291,8 +299,17 @@ void main() {
     if (!gl_FrontFacing) N = -N;
     float fres = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 1.6);
     float pulse = 0.95 + 0.05 * sin(u_time * 4.5 + v_local_pos.y * 3.0);
+    float wheel_mod = 1.0;
+    if (abs(v_local_pos.y) > 0.20 && v_local_pos.z < 0.48) {
+        vec2 w_center = v_local_pos.y > 0.0 ? vec2(0.45, 0.22) : vec2(-0.46, 0.22);
+        vec2 rel = v_local_pos.yz - w_center;
+        float w_ang = atan(rel.x, rel.y) + u_wheel_phase;
+        float spokes = 0.55 + 0.45 * smoothstep(-0.25, 0.55, sin(w_ang * 6.0));
+        float arc_pulse = smoothstep(0.76, 0.98, cos(w_ang * 3.0)) * 0.48;
+        wheel_mod = spokes + arc_pulse;
+    }
     vec3 hot_core = mix(u_neon_color, vec3(1.0, 1.0, 1.0), 0.10 + 0.14 * fres);
-    vec3 col = hot_core * (u_intensity * pulse * (1.0 - 0.88 * u_damage));
+    vec3 col = hot_core * (u_intensity * pulse * wheel_mod * (1.0 - 0.88 * u_damage));
     if (u_damage > 0.5) {
         col = vec3(0.06, 0.07, 0.09);
     }
@@ -950,6 +967,7 @@ class BikeManager:
         np.setShaderInput("u_shininess", float(shininess))
         np.setShaderInput("u_is_tire", 1.0 if is_tire else 0.0)
         np.setShaderInput("u_no_embers", 0.0)
+        np.setShaderInput("u_wheel_phase", 0.0)
 
     def spawn(self, pid: int, color: tuple[float, float, float]) -> None:
         """Cria ou reaproveita a malha procedural da lightcycle para o jogador `pid`."""
@@ -1019,6 +1037,7 @@ class BikeManager:
                     nn.setShaderInput("u_intensity", 1.28)
                     nn.setShaderInput("u_time", 0.0)
                     nn.setShaderInput("u_damage", 0.0)
+                    nn.setShaderInput("u_wheel_phase", 0.0)
 
             chassis = glossy_nodes[0] if glossy_nodes else model_inst
             canopy = body_pivot.attachNewNode(f"bike_{pid}_canopy_dummy")
@@ -1344,6 +1363,21 @@ class BikeManager:
                     vis.wheel_pitch_deg = (vis.wheel_pitch_deg - math.degrees(d_rad)) % 360.0
                     vis.rear_wheel.setP(vis.wheel_pitch_deg)
                     vis.front_wheel.setP(vis.wheel_pitch_deg * (_WHEEL_REAR_R / _WHEEL_FRONT_R))
+
+                if self._bike_shader is not None:
+                    wheel_phase_rad = math.radians(vis.wheel_pitch_deg)
+                    if vis.is_real_asset:
+                        for cn in vis.real_chassis_nodes:
+                            cn.setShaderInput("u_wheel_phase", wheel_phase_rad)
+                        if self._real_neon_shader is not None:
+                            for nn in vis.real_neon_nodes:
+                                nn.setShaderInput("u_wheel_phase", wheel_phase_rad)
+                    else:
+                        vis.chassis.setShaderInput("u_wheel_phase", wheel_phase_rad)
+                        if not vis.front_tire.isEmpty():
+                            vis.front_tire.setShaderInput("u_wheel_phase", wheel_phase_rad)
+                        if not vis.rear_tire.isEmpty():
+                            vis.rear_tire.setShaderInput("u_wheel_phase", wheel_phase_rad)
 
                 pulso = 0.86 + 0.14 * math.sin(self._anim_t * 6.5 + pid * 1.3)
                 r, g, b = vis.color

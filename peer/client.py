@@ -26,6 +26,7 @@ import time
 
 from common import integrity
 from common import protocol as proto
+
 from common.anticheat import RuntimeAntiCheat
 from peer.election import (
     aplicar_registro_seguro,
@@ -44,6 +45,7 @@ PASSO_ESPERA = 0.05                          # s entre leituras de teclado/rede 
 TOLERANCIA_ATRASO = 5                        # ciclos de atraso a partir dos quais o relogio e reajustado
 FIM_DURACAO_S = 2.0                          # quanto tempo seguir mandando o ack final depois do fim
 MAX_PACOTES_POR_VOLTA = 64                   # limite de datagramas drenados por iteracao (anti-flood)
+FLOOD_WARNING_THRESHOLD = 50                 # descartes do mesmo IP na janela do FloodTracker => WARNING
 
 
 class ErroPreparacao(Exception):
@@ -303,6 +305,8 @@ class Client:
         self.config = info["config"]
         self.sock = None
         self.descartados = {}   # motivo -> quantidade (so para diagnostico/testes)
+        # Anti-flood: descartes por IP numa janela de tempo (memoria limitada)
+        self._flood = proto.FloodTracker(FLOOD_WARNING_THRESHOLD)
         # preenchidos pelo handshake (Parte 3)
         self.welcome = None            # mensagem WELCOME completa
         self.state = None              # campo 'state' do WELCOME
@@ -331,6 +335,9 @@ class Client:
         self.virou_host = False        # True se este peer foi eleito novo host
         self._host_migrado = None      # instancia Host criada apos migracao (se houver)
         # Anti-cheat (Camada 1: integridade de codigo; Camada 2: auditoria de regras)
+        # A verificacao do codigo LOCAL e obrigatoria no main.py (nao da para desligar
+        # por config/CLI). Aqui, no handshake, continua configuravel: forcar True nao
+        # protege contra quem controla o proprio cliente e quebra os hosts de teste.
         ac = cfg.get("anticheat") if isinstance(cfg, dict) else None
         if isinstance(ac, dict):
             ativo = bool(ac.get("enabled", True))
@@ -426,9 +433,20 @@ class Client:
                 return None
         return None
 
-    def _descartar(self, motivo, detalhe=""):
+    def _descartar(self, motivo, detalhe="", origem=None):
+        primeiro = motivo not in self.descartados
         self.descartados[motivo] = self.descartados.get(motivo, 0) + 1
-        log.debug("datagrama descartado (%s) %s", motivo, detalhe)
+        if origem is not None:
+            ip = origem[0] if isinstance(origem, tuple) else str(origem)
+            n, flood = self._flood.registrar(ip)
+            if flood:
+                log.warning("FLOOD de %s: %d descartes na janela (último motivo: %s)", ip, n, motivo)
+                return
+        # DEBUG some em produção: o 1º descarte de cada motivo sobe para WARNING
+        if primeiro:
+            log.warning("primeiro descarte por '%s' %s", motivo, detalhe)
+        else:
+            log.debug("datagrama descartado (%s) %s", motivo, detalhe)
 
     def _filtrar(self, dados, origem):
         """Aplica as checagens do README (secao 12) do lado do peer.
@@ -443,29 +461,30 @@ class Client:
                 if msg_el is not None and validar_msg_eleicao(msg_el, self.match_id, dono):
                     self._fila_eleicao.append((dono, msg_el))
                     return None
-            self._descartar("origem", "de %s:%s" % origem)
+            self._descartar("origem", "de %s:%s" % origem, origem)
             return None
         # 2) tamanho e decodificacao (protocol.decode nunca levanta excecao)
         msg = proto.decode(dados)
         if msg is None:
-            self._descartar("invalido")
+            self._descartar("invalido", "", origem)
             return None
         # 3) tipo: um peer so recebe WELCOME, TICK e ABORT
         tipo = msg["t"]
         if tipo not in TIPOS_DO_HOST:
-            self._descartar("tipo", tipo)
+            self._descartar("tipo", tipo, origem)
             return None
         # 4) partida
         if msg["m"] != self.match_id:
-            self._descartar("partida", msg["m"])
+            self._descartar("partida", msg["m"], origem)
             return None
         # 5) conteudo interno
         if tipo == "WELCOME" and not validar_state(msg["state"], self.meu_pid):
-            self._descartar("welcome")
+            self._descartar("welcome", "", origem)
             return None
         if tipo == "TICK" and not validar_recs(msg["recs"]):
-            self._descartar("tick")
+            self._descartar("tick", "", origem)
             return None
+        
         return msg
 
     # ---------- Parte 3: handshake ----------
@@ -541,7 +560,23 @@ class Client:
         """Executa Camada 1 (prova de integridade) e Camada 2 (estado inicial) no WELCOME."""
         prova = msg.get("integrity")
         if prova is not None:
-            manifest = self._obter_manifesto_esperado()
+            try:
+                manifest = self._obter_manifesto_esperado()
+            except (OSError, ValueError) as e:
+                motivo = f"Manifesto de integridade ausente ou inválido: {e}"
+                log.error("ANTI-CHEAT (manifesto): %s", motivo)
+                self.cheat_reason = motivo
+                self.cheat_details = {
+                    "ok": False,
+                    "code": "MANIFEST_INVALID",
+                    "reason": motivo,
+                }
+                return {
+                    "ok": False,
+                    "motivo": "HOST_CHEATING",
+                    "reason": motivo,
+                    "details": self.cheat_details,
+                }
             res = integrity.verify_attestation(
                 prova,
                 expected_nonce=self._hello_nonce or "",
@@ -560,6 +595,8 @@ class Client:
                     "details": res.to_dict(),
                 }
         elif self.verify_code:
+            # Falha fechada: sem prova de integridade o host e recusado, independente de
+            # verify_runtime (que so liga/desliga a auditoria de regras da Camada 2).
             motivo = "Host nao enviou prova de integridade do codigo no WELCOME"
             log.error("ANTI-CHEAT (integridade do host): %s", motivo)
             self.cheat_reason = motivo

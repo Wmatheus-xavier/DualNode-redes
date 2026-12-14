@@ -50,6 +50,29 @@ class TestConfig(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_config(["--sim-loss", "1.5"])
 
+    def test_lobby_game_minimos_e_padroes(self):
+        cfg, _ = load_config([])
+        self.assertEqual(cfg["lobby"]["game"], {"width": 200, "height": 140, "tick_ms": 100})
+        for ruim in (
+            {"lobby": {"game": {"width": 4}}},
+            {"lobby": {"game": {"height": 4}}},
+            {"lobby": {"game": {"tick_ms": 9}}},
+        ):
+            caminho = _arquivo(ruim)
+            self.addCleanup(os.remove, caminho)
+            with self.assertRaises(ConfigError):
+                load_config(["--config", caminho])
+
+    def test_manifest_path_inexistente_falha(self):
+        with self.assertRaises(ConfigError):
+            load_config(["--manifest", "nao_existe_manifesto.json"])
+
+    def test_config_example_valido_com_mapa2(self):
+        cfg, _ = load_config(["--config", "config.example.json"])
+        self.assertEqual(cfg["lobby"]["game"]["width"], 200)
+        self.assertEqual(cfg["lobby"]["game"]["height"], 140)
+        self.assertEqual(cfg["lobby"]["game"]["tick_ms"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()

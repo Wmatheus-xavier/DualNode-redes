@@ -230,6 +230,39 @@ class TestTimelineCountdownEMigracao(unittest.TestCase):
         self.assertFalse(f.bikes[1].alive)
         self.assertEqual(f.bikes[1].reason, "DISC")
 
+    def test_bridge_e_timeline_preservam_portais_e_boosts(self):
+        from peer.gfx.bridge import make_record
+
+        rec = {
+            "n": 1,
+            "mv": [[0, 20, 10]],
+            "el": [],
+            "end": None,
+            "portals_used": [[0, 5, 5, 20, 10]],
+            "boosts_activated": [0],
+        }
+        msg = make_record(rec)
+        tl = Timeline()
+        tl.reset(40, 20, {0: (4, 5, "R")}, 100, now=1.0)
+        tl.push_record(msg["rec"], now=1.0)
+        self.assertEqual(tl._active_portals_used, [(0, 5.0, 5.0, 20.0, 10.0)])
+        self.assertEqual(tl._active_boosts_activated, [0])
+
+    def test_direcao_atualiza_em_curva_com_boost_2x(self):
+        from peer.ui import GameView
+
+        tl = Timeline()
+        tl.reset(40, 20, {0: (10, 10, "R")}, 100, now=1.0)
+        tl.push_record({"n": 1, "mv": [[0, 10, 12]], "el": [], "end": None}, now=1.0)
+        f = tl.sample(1.0)
+        self.assertEqual(f.bikes[0].dir, "D")
+
+        gv = GameView(my_pid=0, names={0: "Alice"})
+        gv.heads = {0: (10, 10)}
+        gv.dirs = {0: "R"}
+        gv.apply_record({"n": 1, "mv": [[0, 10, 12]], "el": [], "end": None})
+        self.assertEqual(gv.dirs[0], "D")
+
 
 if __name__ == "__main__":
     unittest.main()

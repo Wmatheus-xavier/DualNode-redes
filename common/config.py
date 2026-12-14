@@ -13,6 +13,7 @@ DEFAULTS = {
     "lobby": {
         "host": "127.0.0.1",
         "port": 5000,
+        "game": {"width": 200, "height": 140, "tick_ms": 100},
     },
     "peer": {
         "name": None,
@@ -50,7 +51,6 @@ OVERRIDES = {
     "sim_loss": "debug.sim_loss",
     "sim_delay_ms": "debug.sim_delay_ms",
     "log_level": "debug.log_level",
-    "anticheat_enabled": "anticheat.enabled",
     "manifest_path": "anticheat.manifest_path",
 }
 
@@ -72,8 +72,6 @@ def build_parser():
     ap.add_argument("--sim-loss", dest="sim_loss", type=float)
     ap.add_argument("--sim-delay-ms", dest="sim_delay_ms", type=int)
     ap.add_argument("--log-level", dest="log_level")
-    ap.add_argument("--no-anticheat", dest="anticheat_enabled", action="store_false",
-                    default=None, help="desativa a verificação anti-cheat")
     ap.add_argument("--manifest", dest="manifest_path", default=None,
                     help="caminho do arquivo integrity_manifest.json")
     return ap
@@ -128,6 +126,9 @@ def _texto(cfg, caminho, pode_nulo=False):
 def validar(cfg):
     _texto(cfg, "lobby.host")
     _inteiro(cfg, "lobby.port", 1, 65535)
+    _inteiro(cfg, "lobby.game.width", 5)
+    _inteiro(cfg, "lobby.game.height", 5)
+    _inteiro(cfg, "lobby.game.tick_ms", 10)
 
     _texto(cfg, "peer.bind_host")
     _texto(cfg, "peer.advertise_host", pode_nulo=True)
@@ -165,6 +166,9 @@ def validar(cfg):
         if not isinstance(ac[flag], bool):
             raise ConfigError(f"'anticheat.{flag}' deve ser booleano (veio {ac[flag]!r})")
     _texto(cfg, "anticheat.manifest_path", pode_nulo=True)
+    mpath = ac["manifest_path"]
+    if mpath is not None and not os.path.isfile(mpath):
+        raise ConfigError(f"'anticheat.manifest_path' aponta para arquivo inexistente: {mpath!r}")
 
 
 def load_config(argv=None, parser=None):

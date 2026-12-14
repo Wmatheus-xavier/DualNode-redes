@@ -10,7 +10,7 @@ import re
 import time
 
 from peer.gfx.palette import DEFAULT_TICK_MS, DELTA_TO_DIR
-from common.game_logic import MAX_TRAIL_LENGTH_MAPA2
+from common.game_logic import MAX_TRAIL_LENGTH_MAPA2, inferir_direcao_movimento
 from peer.gfx.state import (
     EVENT_ELIMINATED,
     EVENT_END,
@@ -201,6 +201,10 @@ class Timeline:
             "el": [list(e) for e in rec.get("el", ())],
             "end": dict(rec["end"]) if isinstance(rec.get("end"), dict) else rec.get("end"),
         }
+        if "portals_used" in rec:
+            copia["portals_used"] = [list(p) for p in rec["portals_used"]]
+        if "boosts_activated" in rec:
+            copia["boosts_activated"] = [int(pid) for pid in rec["boosts_activated"]]
 
         if self._active is None or self._active_finished:
             self._activate_record(copia, agora)
@@ -294,7 +298,7 @@ class Timeline:
             ox, oy = bike.cell
             bike.prev_cell = (ox, oy)
             bike.cell = (nx, ny)
-            deduzida = DELTA_TO_DIR.get((nx - ox, ny - oy))
+            deduzida, _ = inferir_direcao_movimento((ox, oy), (nx, ny), allow_boost=True)
             if deduzida is not None:
                 bike.dir = deduzida
             self._pending_events.append(
@@ -449,6 +453,11 @@ class Timeline:
             result=dict(self._result) if isinstance(self._result, dict) else self._result,
             confirming=self._confirming,
             cells=dict(self._cells),
+            trail_tails={
+                pid: t[0]
+                for pid, t in self._trails.items()
+                if t and self._max_trail_length is not None and len(t) >= self._max_trail_length
+            },
             portals_used=list(self._active_portals_used),
             boosts_activated=list(self._active_boosts_activated),
         )
