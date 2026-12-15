@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import logging
 import math
 
+from peer.gfx.ascii_textures import stamp_glyph_bgra
 from peer.gfx.palette import REASON_LABELS, player_color
 from peer.gfx.state import (
     EVENT_ELIMINATED,
@@ -207,57 +208,77 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
     }
 
 
+def minimap_texture_dims(width: int, height: int) -> tuple[int, int]:
+    """Devolve `(tex_w, tex_h)` potência-de-2 em pixels para a grade ASCII 8x8 do minimapa."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    cols = 16 if w <= 16 else 32
+    rows = 16 if h <= 16 else 16
+    if w >= 2 * h:
+        rows = 16
+    return (cols * 8, rows * 8)
+
+
+def _map_grid_to_ascii_cell(
+    gx: float,
+    gy: float,
+    width: int,
+    height: int,
+    cols: int,
+    rows: int,
+) -> tuple[int, int]:
+    """Mapeia coordenada da arena `(gx, gy)` para célula interior `(cx, cy)` do minimapa."""
+    w = max(1, int(width))
+    h = max(1, int(height))
+    cx = 1 + int((max(0.0, min(float(w - 1), float(gx))) / max(1.0, float(w))) * max(1, cols - 2))
+    cy = 1 + int((max(0.0, min(float(h - 1), float(gy))) / max(1.0, float(h))) * max(1, rows - 2))
+    return (max(1, min(cols - 2, cx)), max(1, min(rows - 2, cy)))
+
+
 def build_minimap_base_rgba(
     width: int,
     height: int,
     obstacles: set[tuple[int, int]] | None = None,
     portals: dict[tuple[int, int], tuple[int, int]] | None = None,
 ) -> bytes:
-    """Constrói buffer RGBA (bottom-up para Panda3D) com fundo, grade, borda, pilares e portais."""
+    """Constrói buffer RGBA (bottom-up para Panda3D) em glifos ASCII 8x8."""
     w = max(1, int(width))
     h = max(1, int(height))
-    buf = bytearray(w * h * 4)
+    tex_w, tex_h = minimap_texture_dims(w, h)
+    cols, rows = tex_w // 8, tex_h // 8
+    buf = bytearray(tex_w * tex_h * 4)
     # Fundo escuro semitransparente (BGRA para Panda3D FRgba)
-    bg = bytes((28, 16, 8, 220))
+    bg_u8 = (8, 16, 28, 220)
+    bg = bytes((bg_u8[2], bg_u8[1], bg_u8[0], bg_u8[3]))
     for i in range(0, len(buf), 4):
         buf[i : i + 4] = bg
 
-    def _set_px(gx: int, gy: int, r: int, g: int, b: int, a: int) -> None:
-        if 0 <= gx < w and 0 <= gy < h:
-            row = h - 1 - gy
-            idx = (row * w + gx) * 4
-            buf[idx] = b
-            buf[idx + 1] = g
-            buf[idx + 2] = r
-            buf[idx + 3] = a
+    # Grade sutil em '.' a cada 5 celulas ASCII
+    for cx in range(1, cols - 1):
+        for cy in range(1, rows - 1):
+            if cx % 5 == 0 or cy % 5 == 0:
+                stamp_glyph_bgra(buf, tex_w, tex_h, cx, cy, ".", (56, 36, 16, 225), bg_u8)
 
-    # Grade sutil a cada 20 células
-    for gx in range(0, w, 20):
-        for gy in range(h):
-            _set_px(gx, gy, 16, 36, 56, 225)
-    for gy in range(0, h, 20):
-        for gx in range(w):
-            _set_px(gx, gy, 16, 36, 56, 225)
+    # Borda externa ASCII ('+', '-', '|') em ciano
+    border_col = (40, 220, 255, 255)
+    for cx in range(cols):
+        stamp_glyph_bgra(buf, tex_w, tex_h, cx, 0, "+", border_col, bg_u8) if cx in (0, cols - 1) else stamp_glyph_bgra(buf, tex_w, tex_h, cx, 0, "-", border_col, bg_u8)
+        stamp_glyph_bgra(buf, tex_w, tex_h, cx, rows - 1, "+", border_col, bg_u8) if cx in (0, cols - 1) else stamp_glyph_bgra(buf, tex_w, tex_h, cx, rows - 1, "-", border_col, bg_u8)
+    for cy in range(1, rows - 1):
+        stamp_glyph_bgra(buf, tex_w, tex_h, 0, cy, "|", border_col, bg_u8)
+        stamp_glyph_bgra(buf, tex_w, tex_h, cols - 1, cy, "|", border_col, bg_u8)
 
-    # Borda externa 1px ciano
-    for gx in range(w):
-        _set_px(gx, 0, 40, 220, 255, 255)
-        _set_px(gx, h - 1, 40, 220, 255, 255)
-    for gy in range(h):
-        _set_px(0, gy, 40, 220, 255, 255)
-        _set_px(w - 1, gy, 40, 220, 255, 255)
-
-    # Pilares
+    # Pilares '#'
     if obstacles:
         for gx, gy in obstacles:
-            _set_px(int(gx), int(gy), 210, 160, 80, 255)
+            cx, cy = _map_grid_to_ascii_cell(gx, gy, w, h, cols, rows)
+            stamp_glyph_bgra(buf, tex_w, tex_h, cx, cy, "#", (210, 160, 80, 255), bg_u8)
 
-    # Portais
+    # Portais 'O'
     if portals:
         for px, py in portals:
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    _set_px(int(px) + dx, int(py) + dy, 60, 220, 255, 255)
+            cx, cy = _map_grid_to_ascii_cell(px, py, w, h, cols, rows)
+            stamp_glyph_bgra(buf, tex_w, tex_h, cx, cy, "O", (60, 220, 255, 255), bg_u8)
 
     return bytes(buf)
 
@@ -270,33 +291,34 @@ def render_minimap_rgba(
     bikes: dict | None,
     my_pid: int | None = None,
 ) -> bytearray:
-    """Pinta rastros e posições atuais das motos sobre o buffer base do minimapa."""
+    """Pinta rastros ('0'..'3') e motos ('@') em glifos ASCII 8x8 sobre o minimapa."""
     w = max(1, int(width))
     h = max(1, int(height))
+    tex_w, tex_h = minimap_texture_dims(w, h)
+    cols, rows = tex_w // 8, tex_h // 8
     buf = bytearray(base_rgba)
-
-    def _set_px(gx: int, gy: int, r: int, g: int, b: int, a: int) -> None:
-        if 0 <= gx < w and 0 <= gy < h:
-            row = h - 1 - gy
-            idx = (row * w + gx) * 4
-            buf[idx] = b
-            buf[idx + 1] = g
-            buf[idx + 2] = r
-            buf[idx + 3] = a
 
     if cells:
         for (gx, gy), pid in cells.items():
+            cx, cy = _map_grid_to_ascii_cell(gx, gy, w, h, cols, rows)
             if pid < 0:
-                _set_px(int(gx), int(gy), 180, 220, 255, 255)
+                stamp_glyph_bgra(buf, tex_w, tex_h, cx, cy, "*", (180, 220, 255, 255))
             else:
                 cr, cg, cb = player_color(int(pid))
-                _set_px(
-                    int(gx),
-                    int(gy),
-                    max(0, min(255, int(cr * 255))),
-                    max(0, min(255, int(cg * 255))),
-                    max(0, min(255, int(cb * 255))),
-                    255,
+                ch = str(int(pid) % 10)
+                stamp_glyph_bgra(
+                    buf,
+                    tex_w,
+                    tex_h,
+                    cx,
+                    cy,
+                    ch,
+                    (
+                        max(0, min(255, int(cr * 255))),
+                        max(0, min(255, int(cg * 255))),
+                        max(0, min(255, int(cb * 255))),
+                        255,
+                    ),
                 )
 
     if bikes:
@@ -304,21 +326,15 @@ def render_minimap_rgba(
             if not getattr(bike, "alive", False):
                 continue
             bx, by = bike.cell
+            cx, cy = _map_grid_to_ascii_cell(bx, by, w, h, cols, rows)
             cr, cg, cb = player_color(int(pid))
             r8 = max(0, min(255, int(min(1.0, cr * 0.65 + 0.35) * 255)))
             g8 = max(0, min(255, int(min(1.0, cg * 0.65 + 0.35) * 255)))
             b8 = max(0, min(255, int(min(1.0, cb * 0.65 + 0.35) * 255)))
             if my_pid is not None and int(pid) == int(my_pid):
-                for dx in range(-2, 3):
-                    for dy in range(-2, 3):
-                        _set_px(int(bx) + dx, int(by) + dy, r8, g8, b8, 255)
-                for dx in (-1, 0, 1):
-                    for dy in (-1, 0, 1):
-                        _set_px(int(bx) + dx, int(by) + dy, 255, 255, 255, 255)
+                stamp_glyph_bgra(buf, tex_w, tex_h, cx, cy, "@", (255, 255, 255, 255), (r8, g8, b8, 255))
             else:
-                for dx in (-1, 0, 1):
-                    for dy in (-1, 0, 1):
-                        _set_px(int(bx) + dx, int(by) + dy, r8, g8, b8, 255)
+                stamp_glyph_bgra(buf, tex_w, tex_h, cx, cy, "@", (r8, g8, b8, 255))
 
     return buf
 
@@ -1017,7 +1033,8 @@ class Hud:
             self._minimap_base = build_minimap_base_rgba(w, h, obs, portals)
             self._minimap_dims = (w, h)
             self._minimap_last_tick = -1
-            tex.setup2dTexture(w, h, Texture.TUnsignedByte, Texture.FRgba)
+            tex_w, tex_h = minimap_texture_dims(w, h)
+            tex.setup2dTexture(tex_w, tex_h, Texture.TUnsignedByte, Texture.FRgba)
 
         if frame.tick == self._minimap_last_tick:
             return

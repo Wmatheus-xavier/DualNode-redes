@@ -12,6 +12,11 @@ import math
 import time
 
 from common.game_logic import MAX_TRAIL_LENGTH_MAPA2
+from peer.gfx.ascii_textures import (
+    GLSL_ASCII_HELPER,
+    build_ascii_trail_texture,
+    make_ascii_atlas_texture,
+)
 from peer.gfx.palette import (
     CELL_SIZE,
     DIR_DELTA,
@@ -61,7 +66,7 @@ uniform float u_head_u;
 uniform vec3 u_trail_color;
 varying vec4 v_color;
 varying vec2 v_uv;
-
+""" + GLSL_ASCII_HELPER + """
 void main() {
     float h = clamp(v_uv.y, 0.0, 1.0);
     // Separa faixa de ancoragem no piso (v_uv.y == 0 e alpha == 0.72) da cortina vertical
@@ -79,12 +84,15 @@ void main() {
     }
 
     if (is_floor > 0.5) {
-        // Ancoragem luminosa fina rente ao piso com decaimento lateral suave (zero borda quadrada)
         float lat = clamp((v_color.a - 0.70) / 0.14, 0.0, 1.0);
         float edge_fall = clamp(1.0 - abs(lat * 2.0 - 1.0), 0.0, 1.0);
         float fall = edge_fall * edge_fall;
-        float f_alpha = clamp(0.48 * fall * lead_alpha * lead_s * u_intensity * flicker_mod, 0.0, 0.64);
-        vec3 f_rgb = mix(base_col, vec3(1.0, 1.0, 1.0), 0.30 * edge_fall) * (1.22 * u_intensity * flicker_mod);
+        vec2 f_grid = vec2(v_uv.x * 4.5, lat * 2.0);
+        vec2 f_cuv = fract(f_grid);
+        float fg_idx = edge_fall > 0.5 ? 19.0 : 17.0; // '=' / '-'
+        float f_mask = ascii_glyph(fg_idx, f_cuv);
+        float f_alpha = clamp(0.48 * fall * lead_alpha * lead_s * u_intensity * flicker_mod * mix(0.28, 1.0, f_mask), 0.0, 0.64);
+        vec3 f_rgb = mix(base_col, vec3(1.0, 1.0, 1.0), 0.30 * edge_fall) * (1.22 * u_intensity * flicker_mod * mix(0.28, 1.25, f_mask));
         gl_FragColor = vec4(f_rgb * f_alpha, f_alpha);
         return;
     }
@@ -96,15 +104,11 @@ void main() {
     }
     float hn = clamp((h - h_min) / max(0.001, h_max - h_min), 0.0, 1.0);
 
-    // Textura interna de energia holografica (pulsos longitudinais + micro-bandas horizontais)
     float flow = 0.90 + 0.10 * sin(v_uv.x * 2.6 - u_time * 5.0);
     float h_ribs = 0.93 + 0.07 * sin(hn * 30.0 + u_time * 2.4);
     float v_grid = 0.96 + 0.04 * sin(v_uv.x * 14.0);
-
-    // Corpo semitransparente calibrado para evitar blowout branco em sobreposicoes
     float mid_dip = 0.38 + 0.08 * pow(abs(hn - 0.50) * 2.0, 1.8);
 
-    // Bordas superior e inferior luminosas finas e bem definidas (acompanham o funil na saida do emissor)
     float top_edge = smoothstep(0.925, 0.992, hn);
     float top_halo = exp(-(1.0 - hn) * 20.0);
     float bot_edge = exp(-hn * 26.0);
@@ -112,7 +116,6 @@ void main() {
 
     float alpha = clamp((mid_dip + top_edge * 0.44 + bot_edge * 0.38) * lead_alpha * u_intensity * flicker_mod, 0.0, 0.88);
 
-    // Nucleo incandescente fiel a cor do jogador + aura neon
     float core_band = exp(-pow((hn - 0.42) / 0.12, 2.0));
     float floor_streak = exp(-pow((hn - 0.07) / 0.09, 2.0));
     float speed_streaks = 0.90 + 0.16 * sin(v_uv.x * 16.0 - u_time * 24.0 + hn * 6.0);
@@ -121,11 +124,27 @@ void main() {
     vec3 hot_core = mix(base_col, vec3(1.0, 1.0, 1.0), 0.32) * ((0.98 * core_band + 0.42 * floor_streak) * speed_streaks);
     vec3 rail_col = mix(base_col * 1.38, vec3(1.0, 1.0, 1.0), 0.20);
 
-    // Blending pre-multiplicado: nucleo branco-quente + aura neon semitransparente
     vec3 out_rgb = body_col * alpha
         + hot_core * lead_alpha * (0.65 + 0.35 * lead_s) * u_intensity * flicker_mod
         + rail_col * lead_alpha * (top_edge * 0.54 + top_halo * 0.14 + bot_edge * 0.46 + bot_halo * 0.12)
         * u_intensity * flicker_mod;
+
+    // Padrao ASCII na cortina de luz: bordas '=', nucleo '@'/'#'/'>', aura '~'/'-'/':'
+    vec2 t_grid = vec2(v_uv.x * 4.5, hn * 4.0);
+    vec2 t_cid = floor(t_grid);
+    vec2 t_cuv = fract(t_grid);
+    float glyph_idx = 6.0; // '~'
+    if (hn > 0.84 || hn < 0.16) {
+        glyph_idx = mod(t_cid.x, 4.0) < 0.5 ? 20.0 : 19.0; // '#' / '='
+    } else if (core_band > 0.35) {
+        float phase_c = floor(mod(t_cid.x - u_time * 10.0, 4.0));
+        glyph_idx = phase_c < 1.0 ? 15.0 : (phase_c < 2.0 ? 20.0 : (phase_c < 3.0 ? 27.0 : 13.0)); // '@' / '#' / '>' / '%'
+    } else {
+        glyph_idx = mod(t_cid.x + t_cid.y, 2.0) < 0.5 ? 6.0 : 4.0; // '~' / '-'
+    }
+    float g_mask = ascii_glyph(glyph_idx, t_cuv);
+    out_rgb *= mix(0.24, 1.28, g_mask);
+    alpha *= mix(0.32, 1.0, g_mask);
 
     gl_FragColor = vec4(out_rgb, alpha);
 }
@@ -752,6 +771,8 @@ class _PlayerTrail:
         root_np,
         shader,
         quality: str,
+        ascii_atlas=None,
+        fallback_tex=None,
     ) -> None:
         from panda3d.core import (
             Geom,
@@ -799,6 +820,10 @@ class _PlayerTrail:
             self.np.setShaderInput("u_flicker", 0.0)
             self.np.setShaderInput("u_head_u", -1.0)
             self.np.setShaderInput("u_trail_color", color)
+            if ascii_atlas is not None:
+                self.np.setShaderInput("u_ascii_atlas", ascii_atlas)
+        elif fallback_tex is not None:
+            self.np.setTexture(fallback_tex)
 
     def reset(self, color: tuple[float, float, float]) -> None:
         self.color = color
@@ -905,6 +930,8 @@ class TrailManager:
         self._height = int(getattr(scene, "height", 20) or 20)
         self._tracks: dict[int, _PlayerTrail] = {}
         self._shader = None
+        self._ascii_atlas = None
+        self._fallback_tex = None
         self._root = None
         self._elapsed = 0.0
         self._last_update_t: float | None = None
@@ -936,6 +963,7 @@ class TrailManager:
                 self._shader = None
 
         if self._shader is not None:
+            self._ascii_atlas = make_ascii_atlas_texture()
             # Alpha pre-multiplicado: corpo verdadeiramente semitransparente (48-58%) + bordas neon
             self._root.setAttrib(
                 ColorBlendAttrib.make(
@@ -945,6 +973,7 @@ class TrailManager:
                 )
             )
         else:
+            self._fallback_tex = build_ascii_trail_texture(64)
             self._root.setTransparency(TransparencyAttrib.MAlpha)
 
     def _grid_to_world(self, gx: float, gy: float) -> tuple[float, float]:
@@ -967,6 +996,8 @@ class TrailManager:
                 root_np=self._root,
                 shader=self._shader,
                 quality=self.quality,
+                ascii_atlas=self._ascii_atlas,
+                fallback_tex=self._fallback_tex,
             )
             self._tracks[pid] = track
         return track
@@ -1149,6 +1180,8 @@ class TrailManager:
         for track in self._tracks.values():
             track.destroy()
         self._tracks.clear()
+        self._ascii_atlas = None
+        self._fallback_tex = None
         if self._root is not None:
             self._root.removeNode()
             self._root = None

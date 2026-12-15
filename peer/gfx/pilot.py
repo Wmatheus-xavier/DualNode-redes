@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
+from peer.gfx.ascii_textures import GLSL_ASCII_HELPER, make_ascii_atlas_texture
 from peer.gfx.mesh_builder import (
     SmoothMeshBuilder,
     catmull_rom_chain,
@@ -33,12 +34,16 @@ attribute vec4 p3d_Vertex;
 attribute vec3 p3d_Normal;
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
+varying vec3 v_local_pos;
+varying vec3 v_local_n;
 
 void main() {
     vec4 mv = p3d_ModelViewMatrix * p3d_Vertex;
     gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
     v_view_pos = mv.xyz;
     v_view_n = normalize(p3d_NormalMatrix * p3d_Normal);
+    v_local_pos = p3d_Vertex.xyz;
+    v_local_n = normalize(p3d_Normal);
 }
 """
 
@@ -46,7 +51,9 @@ _VISOR_FRAG = """#version 120
 uniform vec3 u_visor_col;
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
-
+varying vec3 v_local_pos;
+varying vec3 v_local_n;
+""" + GLSL_ASCII_HELPER + """
 void main() {
     vec3 N = normalize(v_view_n);
     vec3 V = normalize(-v_view_pos);
@@ -54,10 +61,15 @@ void main() {
     vec3 H = normalize(L + V);
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.4);
     float spec = pow(max(dot(N, H), 0.0), 96.0) * 0.72;
-    // Vidro blindado iluminado: núcleo profundo luminoso + reflexo especular + borda intensa
     vec3 core = u_visor_col * (0.62 + 0.58 * (1.0 - fresnel * 0.4));
     vec3 rim = mix(u_visor_col, vec3(0.90, 0.98, 1.0), 0.65) * fresnel * 0.85;
     vec3 col = core + rim + vec3(spec);
+
+    vec2 uv_t = triplanar_ascii_uv(v_local_pos, v_local_n, 28.0);
+    vec2 cuv = fract(uv_t);
+    float lum = clamp(max(col.r, max(col.g, col.b)) * 0.65, 0.15, 0.99);
+    float g_mask = ascii_ramp(lum, cuv);
+    col *= mix(0.28, 1.30, g_mask);
     gl_FragColor = vec4(col, 1.0);
 }
 """
@@ -547,6 +559,7 @@ def build_pilot(
     *,
     bike_shader=None,
     real_cockpit: bool = False,
+    ascii_atlas=None,
 ) -> PilotVisual:
     """Constrói e acopla o piloto articulado completo sob `parent` (`body_pivot`)."""
     rgb = (float(color[0]), float(color[1]), float(color[2]))
@@ -595,6 +608,9 @@ def build_pilot(
     circ_mat = make_emissive_material(rgb, intensity=1.28)
     visor_mat = make_emissive_material(visor_col, intensity=1.35)
 
+    if bike_shader is not None and ascii_atlas is None:
+        ascii_atlas = make_ascii_atlas_texture()
+
     for s_np in (suit_armor, lower_suit):
         s_np.setMaterial(suit_mat, 1)
         if bike_shader is not None:
@@ -608,6 +624,7 @@ def build_pilot(
             s_np.setShaderInput("u_shininess", 42.0)
             s_np.setShaderInput("u_is_tire", 0.0)
             s_np.setShaderInput("u_no_embers", 1.0)
+            s_np.setShaderInput("u_ascii_atlas", ascii_atlas)
 
     helmet.setMaterial(helmet_mat, 1)
     if bike_shader is not None:
@@ -621,6 +638,7 @@ def build_pilot(
         helmet.setShaderInput("u_shininess", 128.0)
         helmet.setShaderInput("u_is_tire", 0.0)
         helmet.setShaderInput("u_no_embers", 1.0)
+        helmet.setShaderInput("u_ascii_atlas", ascii_atlas)
 
     visor.setLightOff()
     visor.setMaterial(visor_mat, 1)
@@ -632,6 +650,7 @@ def build_pilot(
         if sh_v is not None:
             visor.setShader(sh_v)
             visor.setShaderInput("u_visor_col", visor_col)
+            visor.setShaderInput("u_ascii_atlas", ascii_atlas)
 
     for c_np in (upper_circuits, lower_circuits, helmet_circuits):
         c_np.setLightOff()
@@ -672,6 +691,7 @@ def kill_pilot(
     glitch_emissive_shader=None,
     color: tuple[float, float, float] = (0.0, 0.9, 1.0),
     anim_t: float = 0.0,
+    ascii_atlas=None,
 ) -> None:
     """Sincroniza o piloto com o estado de eliminação (traje apagado/chamuscado ou holograma DISC)."""
     if pilot is None:
@@ -691,12 +711,15 @@ def kill_pilot(
             em.setDepthWrite(False)
             em.setBin("transparent", 20)
         if glitch_emissive_shader is not None:
+            if ascii_atlas is None:
+                ascii_atlas = make_ascii_atlas_texture()
             for em in emissives:
                 em.setShader(glitch_emissive_shader)
                 em.setShaderInput("u_accent_col", color)
                 em.setShaderInput("u_tint_scale", (1.0, 1.0, 1.0, 0.85))
                 em.setShaderInput("u_glitch", 0.52)
                 em.setShaderInput("u_time", anim_t)
+                em.setShaderInput("u_ascii_atlas", ascii_atlas)
         return
 
     # Reseta rotação da cabeça ao morrer para não congelar em ângulo de curva

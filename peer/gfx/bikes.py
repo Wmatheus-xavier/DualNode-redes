@@ -42,6 +42,13 @@ from panda3d.core import (
     TransparencyAttrib,
 )
 
+from peer.gfx.ascii_textures import (
+    GLSL_ASCII_HELPER,
+    build_ascii_headlight_cone_texture,
+    build_ascii_player_aura_texture,
+    build_ascii_underglow_texture,
+    make_ascii_atlas_texture,
+)
 from peer.gfx.bike_asset import load_moto_template
 from peer.gfx.mesh_builder import (
     SmoothMeshBuilder,
@@ -99,6 +106,7 @@ attribute vec3 p3d_Normal;
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
 varying vec3 v_local_pos;
+varying vec3 v_local_n;
 
 void main() {
     vec4 vpos = p3d_Vertex;
@@ -112,6 +120,7 @@ void main() {
     v_view_pos = mv_pos.xyz;
     v_view_n = normalize(p3d_NormalMatrix * p3d_Normal);
     v_local_pos = p3d_Vertex.xyz;
+    v_local_n = normalize(p3d_Normal);
 }
 """
 
@@ -129,7 +138,8 @@ uniform float u_wheel_phase;
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
 varying vec3 v_local_pos;
-
+varying vec3 v_local_n;
+""" + GLSL_ASCII_HELPER + """
 void main() {
     vec3 N = normalize(v_view_n);
     vec3 V = normalize(-v_view_pos);
@@ -147,8 +157,12 @@ void main() {
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), mix(3.0, 2.2, u_is_tire));
 
     vec3 col;
+    float tread_cut = 0.0;
+    float seam = 0.0;
+    float crack = 0.0;
+    vec2 tire_uv = vec2(0.0);
+
     if (u_is_tire > 0.5) {
-        // Pneu de borracha-carbono fosco com banda de rodagem chevron e ranhuras laterais animadas
         vec2 w_yz = v_local_pos.yz;
         if (v_local_pos.y > 0.15) {
             w_yz = v_local_pos.yz - vec2(0.45, 0.22);
@@ -157,12 +171,12 @@ void main() {
         }
         float r = length(w_yz);
         float ang = atan(w_yz.x, w_yz.y) + u_wheel_phase;
+        tire_uv = vec2(ang * 4.5, v_local_pos.x * 26.0);
         float tread_zone = smoothstep(0.130, 0.150, r);
         float chevron = sin(ang * 24.0 + abs(v_local_pos.x) * 72.0);
         float center_groove = 1.0 - smoothstep(0.0, 0.008, abs(v_local_pos.x));
-        float tread_cut = max(smoothstep(0.42, 0.78, chevron) * 0.52, center_groove * 0.45) * tread_zone;
+        tread_cut = max(smoothstep(0.42, 0.78, chevron) * 0.52, center_groove * 0.45) * tread_zone;
 
-        // Ranhuras concêntricas e marcações radiais bem visíveis na parede lateral
         float side_zone = (1.0 - tread_zone) * smoothstep(0.105, 0.120, r);
         float side_ring = 1.0 - smoothstep(0.0, 0.0035, abs(fract(r * 52.0) - 0.5));
         float side_tick = smoothstep(0.70, 0.92, cos(ang * 8.0)) * side_zone;
@@ -179,27 +193,24 @@ void main() {
         vec3 rim_glow = mix(vec3(0.16, 0.32, 0.52), u_accent_col, 0.30) * fresnel * 0.16;
         col = amb + diff + spec_col + rim_glow;
     } else {
-        // Carenagem metálica clearcoat escura calibrada (sem estouro branco)
         float spec_pow = mix(u_shininess, 20.0, u_damage);
         float spec_key = pow(max(dot(N, H_key), 0.0), spec_pow) * mix(0.62, 0.24, u_damage);
         float spec_rim = pow(max(dot(N, H_rim), 0.0), spec_pow * 0.55) * mix(0.38, 0.16, u_damage);
 
-        // Linhas finas de painel escuras
         float d_seam_y = abs(fract(v_local_pos.y * 3.8 + 0.5) - 0.5);
         float d_seam_x = abs(abs(v_local_pos.x) - 0.052);
-        float seam = max(
+        seam = max(
             1.0 - smoothstep(0.0, 0.016, d_seam_y),
             (1.0 - smoothstep(0.0, 0.004, d_seam_x)) * 0.65
         );
         float panel_mod = 1.0 - 0.34 * seam;
 
-        // Dano visível na carcaça abatida: manchas chamuscadas + fissuras incandescentes laranja-fogo
         float scorch_n = 0.5 + 0.5 * sin(v_local_pos.y * 15.0 + sin(v_local_pos.z * 22.0) * 2.4)
                                * cos(v_local_pos.x * 20.0 + v_local_pos.y * 9.0);
         float scorch = smoothstep(0.28, 0.72, scorch_n) * u_damage;
         float crack_wave = abs(sin(v_local_pos.y * 10.5 + v_local_pos.z * 14.0 + v_local_pos.x * 8.0));
-        float crack = (1.0 - smoothstep(0.0, 0.135, crack_wave))
-                    * smoothstep(0.32, 0.72, scorch_n) * u_damage;
+        crack = (1.0 - smoothstep(0.0, 0.135, crack_wave))
+              * smoothstep(0.32, 0.72, scorch_n) * u_damage;
         float ember_pulse = 0.72 + 0.28 * sin(u_time * 8.0 + v_local_pos.y * 12.0);
 
         vec3 albedo = mix(u_base_col, vec3(0.095, 0.104, 0.128), u_damage) * panel_mod;
@@ -221,7 +232,6 @@ void main() {
 
     float out_alpha = 1.0;
 
-    // Estado Glitch (DISC): holograma sci-fi legível com contornos Fresnel intensos e scanlines limpas
     if (u_glitch > 0.001) {
         float scan_band = 0.5 + 0.5 * sin(v_local_pos.z * 78.0 - u_time * 26.0);
         float scan_sharp = smoothstep(0.18, 0.70, scan_band);
@@ -234,6 +244,27 @@ void main() {
             discard;
         }
     }
+
+    vec2 uv_a = u_is_tire > 0.5 ? tire_uv : triplanar_ascii_uv(v_local_pos, v_local_n, 24.0);
+    vec2 cid = floor(uv_a);
+    vec2 cuv = fract(uv_a);
+    float g_mask = 1.0;
+    if (u_glitch > 0.001) {
+        float h = fract(sin(dot(cid + vec2(floor(u_time * 16.0)), vec2(12.9898, 78.233))) * 43758.5453);
+        float g_idx = h < 0.35 ? 31.0 : (h < 0.70 ? 44.0 : 32.0); // '0', '1', '!'
+        g_mask = ascii_glyph(g_idx, cuv);
+    } else if (u_is_tire > 0.5) {
+        float g_idx = tread_cut > 0.22 ? (mod(cid.x, 2.0) < 0.5 ? 26.0 : 27.0) : 19.0; // '<', '>', '='
+        g_mask = ascii_glyph(g_idx, cuv);
+    } else if (u_damage > 0.5 && crack > 0.25) {
+        g_mask = ascii_glyph(23.0, cuv); // 'X'
+    } else if (seam > 0.35) {
+        g_mask = ascii_glyph(17.0, cuv); // '-'
+    } else {
+        float lum = max(col.r, max(col.g, col.b));
+        g_mask = ascii_ramp(clamp(lum * 1.65 + 0.10, 0.10, 0.99), cuv);
+    }
+    col *= mix(0.24, 1.32, g_mask);
 
     gl_FragColor = vec4(col, out_alpha);
 }
@@ -248,14 +279,23 @@ uniform float u_time;
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
 varying vec3 v_local_pos;
-
+varying vec3 v_local_n;
+""" + GLSL_ASCII_HELPER + """
 void main() {
     float scan = smoothstep(0.20, 0.74, 0.5 + 0.5 * sin(v_local_pos.z * 78.0 - u_time * 26.0));
     float slice_cut = sin(v_local_pos.z * 58.0 + u_time * 22.0) * sin(v_local_pos.y * 16.0 - u_time * 9.0);
     if (u_glitch > 0.001 && slice_cut < -0.80) {
         discard;
     }
+    vec2 uv_a = triplanar_ascii_uv(v_local_pos, v_local_n, 24.0);
+    vec2 cid = floor(uv_a);
+    vec2 cuv = fract(uv_a);
+    float h = fract(sin(dot(cid + vec2(floor(u_time * 18.0)), vec2(12.9898, 78.233))) * 43758.5453);
+    float g_idx = h < 0.33 ? 31.0 : (h < 0.66 ? 44.0 : 20.0); // '0', '1', '#'
+    float g_mask = ascii_glyph(g_idx, cuv);
+
     vec3 col = mix(u_accent_col, vec3(0.55, 0.98, 1.0), 0.48) * u_tint_scale.rgb * (0.72 + 0.72 * scan);
+    col *= mix(0.28, 1.30, g_mask);
     float alpha = clamp((0.48 + 0.48 * scan) * u_tint_scale.a * (1.0 - u_glitch * 0.18), 0.32, 0.95);
     gl_FragColor = vec4(col, alpha);
 }
@@ -272,6 +312,7 @@ attribute vec3 p3d_Normal;
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
 varying vec3 v_local_pos;
+varying vec3 v_local_n;
 
 void main() {
     vec4 mv_pos = p3d_ModelViewMatrix * p3d_Vertex;
@@ -279,6 +320,7 @@ void main() {
     v_view_pos = mv_pos.xyz;
     v_view_n = normalize(p3d_NormalMatrix * p3d_Normal);
     v_local_pos = p3d_Vertex.xyz;
+    v_local_n = normalize(p3d_Normal);
 }
 """
 
@@ -292,7 +334,8 @@ uniform float u_wheel_phase;
 varying vec3 v_view_pos;
 varying vec3 v_view_n;
 varying vec3 v_local_pos;
-
+varying vec3 v_local_n;
+""" + GLSL_ASCII_HELPER + """
 void main() {
     vec3 V = normalize(-v_view_pos);
     vec3 N = normalize(v_view_n);
@@ -300,16 +343,26 @@ void main() {
     float fres = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 1.6);
     float pulse = 0.95 + 0.05 * sin(u_time * 4.5 + v_local_pos.y * 3.0);
     float wheel_mod = 1.0;
+    vec2 uv_a = triplanar_ascii_uv(v_local_pos, v_local_n, 26.0);
+    float is_wheel = 0.0;
     if (abs(v_local_pos.y) > 0.20 && v_local_pos.z < 0.48) {
+        is_wheel = 1.0;
         vec2 w_center = v_local_pos.y > 0.0 ? vec2(0.45, 0.22) : vec2(-0.46, 0.22);
         vec2 rel = v_local_pos.yz - w_center;
         float w_ang = atan(rel.x, rel.y) + u_wheel_phase;
         float spokes = 0.55 + 0.45 * smoothstep(-0.25, 0.55, sin(w_ang * 6.0));
         float arc_pulse = smoothstep(0.76, 0.98, cos(w_ang * 3.0)) * 0.48;
         wheel_mod = spokes + arc_pulse;
+        uv_a = vec2(w_ang * 5.0, length(rel) * 32.0);
     }
+    vec2 cid = floor(uv_a);
+    vec2 cuv = fract(uv_a);
+    float g_idx = is_wheel > 0.5 ? (mod(cid.x, 2.0) < 0.5 ? 30.0 : 31.0) : (mod(cid.x + cid.y, 3.0) < 1.0 ? 15.0 : 20.0); // 'O'/'0' or '@'/'#'
+    float g_mask = ascii_glyph(g_idx, cuv);
+
     vec3 hot_core = mix(u_neon_color, vec3(1.0, 1.0, 1.0), 0.10 + 0.14 * fres);
     vec3 col = hot_core * (u_intensity * pulse * wheel_mod * (1.0 - 0.88 * u_damage));
+    col *= mix(0.28, 1.30, g_mask);
     if (u_damage > 0.5) {
         col = vec3(0.06, 0.07, 0.09);
     }
@@ -319,75 +372,18 @@ void main() {
 
 
 def _tex_underglow() -> Texture:
-    """Textura procedural de brilho difuso elíptico sob a moto."""
-    size = 64
-    img = PNMImage(size, size, 4)
-    half = (size - 1) * 0.5
-    for py in range(size):
-        ny = (py - half) / half
-        for px in range(size):
-            nx = (px - half) / half
-            r2 = nx * nx + ny * ny
-            if r2 >= 1.0:
-                a = 0.0
-            else:
-                a = math.exp(-4.2 * r2) * ((1.0 - r2) ** 1.6)
-            img.setXelA(px, py, a, a, a, a)
-    tex = Texture("dualnode_bike_underglow")
-    tex.load(img)
-    tex.setWrapU(SamplerState.WMClamp)
-    tex.setWrapV(SamplerState.WMClamp)
-    return tex
+    """Textura procedural de brilho difuso elíptico sob a moto em símbolos ASCII."""
+    return build_ascii_underglow_texture(64)
 
 
 def _tex_headlight_cone() -> Texture:
-    """Textura procedural de facho de luz cônico projetado à frente no chão."""
-    size = 64
-    img = PNMImage(size, size, 4)
-    for py in range(size):
-        v = py / float(size - 1)
-        half_span = 0.09 + 0.35 * v
-        long_fade = ((1.0 - v) ** 1.8) * min(1.0, v * 10.0)
-        for px in range(size):
-            u = abs(px / float(size - 1) - 0.5)
-            if u >= half_span:
-                a = 0.0
-            else:
-                lat = math.cos((u / half_span) * 0.5 * math.pi) ** 2.2
-                a = lat * long_fade
-            img.setXelA(px, py, a, a, a, a)
-    tex = Texture("dualnode_bike_headlight_cone")
-    tex.load(img)
-    tex.setWrapU(SamplerState.WMClamp)
-    tex.setWrapV(SamplerState.WMClamp)
-    return tex
+    """Textura procedural de facho de luz cônico projetado à frente no chão em ASCII."""
+    return build_ascii_headlight_cone_texture(64)
 
 
 def _tex_player_aura() -> Texture:
-    """Aura luminosa suave no piso para destacar o jogador local (sem anel chapado)."""
-    size = 64
-    img = PNMImage(size, size, 4)
-    half = (size - 1) * 0.5
-    for py in range(size):
-        ny = (py - half) / half
-        for px in range(size):
-            nx = (px - half) / half
-            r = math.hypot(nx, ny)
-            if r >= 1.0:
-                a = 0.0
-            else:
-                base_glow = math.exp(-3.6 * r * r) * ((1.0 - r) ** 1.7)
-                fwd_accent = 0.0
-                if ny > 0.18:
-                    ang_fall = math.exp(-((nx / max(0.16, 0.52 - 0.34 * ny)) ** 2) * 3.4)
-                    fwd_accent = ang_fall * math.exp(-((ny - 0.54) / 0.22) ** 2) * 0.34
-                a = min(1.0, base_glow * 0.44 + fwd_accent)
-            img.setXelA(px, py, a, a, a, a)
-    tex = Texture("dualnode_bike_player_aura")
-    tex.load(img)
-    tex.setWrapU(SamplerState.WMClamp)
-    tex.setWrapV(SamplerState.WMClamp)
-    return tex
+    """Aura luminosa suave no piso para destacar o jogador local em ASCII."""
+    return build_ascii_player_aura_texture(64)
 
 
 def _build_textured_quad(nome: str, x0: float, x1: float, y0: float, y1: float, tex: Texture) -> NodePath:
@@ -897,6 +893,7 @@ class BikeManager:
         self._last_camera_mode: str = "OVERVIEW"
 
         self._refl_mask = getattr(scene, "refl_mask", BitMask32.bit(REFL_CAM_BIT))
+        self._ascii_atlas = make_ascii_atlas_texture()
         self._tex_glow = _tex_underglow()
         self._tex_aura = _tex_player_aura()
         self._tex_cone = _tex_headlight_cone() if self.quality != "low" else None
@@ -968,6 +965,7 @@ class BikeManager:
         np.setShaderInput("u_is_tire", 1.0 if is_tire else 0.0)
         np.setShaderInput("u_no_embers", 0.0)
         np.setShaderInput("u_wheel_phase", 0.0)
+        np.setShaderInput("u_ascii_atlas", self._ascii_atlas)
 
     def spawn(self, pid: int, color: tuple[float, float, float]) -> None:
         """Cria ou reaproveita a malha procedural da lightcycle para o jogador `pid`."""
@@ -1038,6 +1036,7 @@ class BikeManager:
                     nn.setShaderInput("u_time", 0.0)
                     nn.setShaderInput("u_damage", 0.0)
                     nn.setShaderInput("u_wheel_phase", 0.0)
+                    nn.setShaderInput("u_ascii_atlas", self._ascii_atlas)
 
             chassis = glossy_nodes[0] if glossy_nodes else model_inst
             canopy = body_pivot.attachNewNode(f"bike_{pid}_canopy_dummy")
@@ -1247,6 +1246,7 @@ class BikeManager:
             self.quality,
             bike_shader=self._bike_shader,
             real_cockpit=is_real_asset,
+            ascii_atlas=self._ascii_atlas,
         )
 
         vis = _BikeVisual(
@@ -1448,6 +1448,7 @@ class BikeManager:
                     em.setShaderInput("u_tint_scale", (1.0, 1.0, 1.0, 0.85))
                     em.setShaderInput("u_glitch", 0.52)
                     em.setShaderInput("u_time", self._anim_t)
+                    em.setShaderInput("u_ascii_atlas", self._ascii_atlas)
             kill_pilot(
                 vis.pilot,
                 self._mat_chassis_dead,
@@ -1457,6 +1458,7 @@ class BikeManager:
                 glitch_emissive_shader=self._glitch_emissive_shader,
                 color=vis.color,
                 anim_t=self._anim_t,
+                ascii_atlas=self._ascii_atlas,
             )
             return
 
@@ -1700,6 +1702,8 @@ class BikeManager:
             self.root.removeNode()
         self._bike_shader = None
         self._glitch_emissive_shader = None
+        self._real_neon_shader = None
+        self._ascii_atlas = None
         self._tex_glow = None
         self._tex_aura = None
         self._tex_cone = None
