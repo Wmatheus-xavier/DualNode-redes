@@ -11,6 +11,7 @@ import logging
 import math
 import random
 
+from peer.gfx.ascii_textures import build_ascii_fx_beam_texture, build_ascii_fx_ring_texture
 from peer.gfx.palette import CELL_SIZE, REFL_CAM_BIT
 
 log = logging.getLogger("dualnode.gfx.fx")
@@ -977,6 +978,7 @@ class FxManager:
         refl_mask = getattr(self.scene, "refl_mask", BitMask32.bit(REFL_CAM_BIT))
         rings_root = self._root.attachNewNode("fx_rings_root")
         rings_root.hide(refl_mask)
+        rings_root.setTexture(build_ascii_fx_ring_texture(64))
         ring_gnode = self._build_ring_geom_node()
         for i in range(self.sim.max_rings):
             r_np = rings_root.attachNewNode(ring_gnode)
@@ -988,6 +990,7 @@ class FxManager:
         beam_gnode = self._build_beam_geom_node()
         self._beam_np = self._root.attachNewNode(beam_gnode)
         self._beam_np.setName("fx_victory_beam")
+        self._beam_np.setTexture(build_ascii_fx_beam_texture(64))
         self._beam_np.hide()
 
     def _build_ring_geom_node(self):
@@ -1001,22 +1004,27 @@ class FxManager:
         )
 
         segs = 32
-        vdata = GeomVertexData("fx_ring_vd", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+        vdata = GeomVertexData("fx_ring_vd", GeomVertexFormat.getV3c4t2(), Geom.UHStatic)
         vdata.setNumRows(segs * 3)
         vw = GeomVertexWriter(vdata, "vertex")
         cw = GeomVertexWriter(vdata, "color")
+        tw = GeomVertexWriter(vdata, "texcoord")
         tris = GeomTriangles(Geom.UHStatic)
 
         r_in, r_mid, r_out = 0.68, 0.88, 1.0
         for i in range(segs):
             ang = (i / segs) * math.tau
+            u = (i / segs) * 24.0
             ca, sa = math.cos(ang), math.sin(ang)
             vw.addData3(ca * r_in, sa * r_in, 0.0)
             cw.addData4(1.0, 1.0, 1.0, 0.0)
+            tw.addData2(u, 0.0)
             vw.addData3(ca * r_mid, sa * r_mid, 0.0)
             cw.addData4(1.0, 1.0, 1.0, 1.0)
+            tw.addData2(u, 0.5)
             vw.addData3(ca * r_out, sa * r_out, 0.0)
             cw.addData4(1.0, 1.0, 1.0, 0.0)
+            tw.addData2(u, 1.0)
 
         for i in range(segs):
             n = (i + 1) % segs
@@ -1045,26 +1053,29 @@ class FxManager:
 
         segs = 24
         # 2 cilindros concêntricos (externo + núcleo interno) com 3 anéis de altura cada
-        vdata = GeomVertexData("fx_beam_vd", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+        vdata = GeomVertexData("fx_beam_vd", GeomVertexFormat.getV3c4t2(), Geom.UHStatic)
         vdata.setNumRows(segs * 6)
         vw = GeomVertexWriter(vdata, "vertex")
         cw = GeomVertexWriter(vdata, "color")
+        tw = GeomVertexWriter(vdata, "texcoord")
         tris = GeomTriangles(Geom.UHStatic)
 
         layers = [
-            # (radius, [ (z, brightness, alpha), ... ])
-            (0.70, ((0.02, 0.9, 0.72), (1.8, 0.85, 0.40), (9.5, 0.4, 0.0))),
-            (0.26, ((0.02, 1.0, 0.95), (2.2, 1.0, 0.55), (10.5, 0.6, 0.0))),
+            # (radius, [ (z, brightness, alpha, v), ... ])
+            (0.70, ((0.02, 0.9, 0.72, 0.0), (1.8, 0.85, 0.40, 2.5), (9.5, 0.4, 0.0, 10.0))),
+            (0.26, ((0.02, 1.0, 0.95, 0.0), (2.2, 1.0, 0.55, 2.5), (10.5, 0.6, 0.0, 10.0))),
         ]
 
         base_row = 0
         for radius, rings_z in layers:
             for i in range(segs):
                 ang = (i / segs) * math.tau
+                u = (i / segs) * 16.0
                 cx, cy = math.cos(ang) * radius, math.sin(ang) * radius
-                for z, bright, alpha in rings_z:
+                for z, bright, alpha, tv in rings_z:
                     vw.addData3(cx, cy, z)
                     cw.addData4(bright, bright, bright, alpha)
+                    tw.addData2(u, tv)
             for i in range(segs):
                 n = (i + 1) % segs
                 a = base_row + i * 3

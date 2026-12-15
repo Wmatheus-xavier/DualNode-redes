@@ -19,6 +19,12 @@ import random
 from dataclasses import dataclass
 
 from common.game_logic import posicoes_iniciais
+from peer.gfx.ascii_textures import (
+    GLSL_ASCII_HELPER,
+    build_ascii_flash_texture,
+    build_ascii_grid_texture,
+    make_ascii_atlas_texture,
+)
 from peer.gfx.palette import (
     BG_COLOR,
     CELL_SIZE,
@@ -155,9 +161,9 @@ uniform float u_twinkle;
 uniform float u_glint;
 varying vec4 v_color;
 varying vec2 v_uv;
-
+""" + GLSL_ASCII_HELPER + """
 void main() {
-    // Pontos estelares ultranítidos (1-3 px), sem virar bolhas borradas
+    // Pontos estelares em glifos ASCII nitidos ('*', '+', '.')
     vec2 d = v_uv;
     float r2 = dot(d, d);
     if (r2 > 1.0) discard;
@@ -166,8 +172,11 @@ void main() {
                                  + exp(-abs(d.y) * 18.0) * exp(-abs(d.x) * 4.5)) * 0.25;
     float phase = v_color.a * 6.2831853;
     float tw = 1.0 - u_twinkle + u_twinkle * (0.5 + 0.5 * sin(u_time * 1.9 + phase));
-    float energy = clamp((core + cross_glint) * tw, 0.0, 1.0);
-    // Mantém brilho nítido sem estourar bloom em bolas grandes
+    float lum = max(v_color.r, max(v_color.g, v_color.b));
+    float g_idx = lum > 0.75 ? 9.0 : (lum > 0.48 ? 8.0 : 1.0);
+    float mask = ascii_glyph(g_idx, d * 0.5 + 0.5);
+    float energy = clamp((core + cross_glint * 0.5 + mask * 0.85) * tw, 0.0, 1.0);
+    if (mask < 0.1 && core < 0.35) discard;
     vec3 col = min(v_color.rgb * energy, vec3(0.86));
     gl_FragColor = vec4(col, energy);
 }
@@ -209,49 +218,48 @@ uniform vec4 u_bike_col[4];     // (r, g, b, is_local)
 
 varying vec2 v_world_xy;
 varying vec4 v_refl_clip;
-
+""" + GLSL_ASCII_HELPER + """
 void main() {
     vec2 half_wh = u_arena_dims.xy;
     vec2 cell_coord = (v_world_xy + half_wh) / u_cell_size;
     vec2 fw = max(fwidth(cell_coord), vec2(0.0005));
 
-    // Grade fina por célula e linhas principais a cada 5 células (azul elétrico com filtro anti-aliasing de horizonte)
-    vec2 aa_minor = clamp(1.0 - smoothstep(0.10, 0.36, fw), 0.0, 1.0);
-    vec2 aa_major = clamp(1.0 - smoothstep(0.08, 0.34, fw * 0.2), 0.0, 1.0);
+    // Grade ASCII 4x4 caracteres por celula 1.0m da arena
+    vec2 char_coord = cell_coord * 4.0;
+    vec2 char_id = floor(char_coord);
+    vec2 char_uv = fract(char_coord);
+    vec2 q_cell = (char_id + 0.5) * 0.25;
+    vec2 q_world = q_cell * u_cell_size - half_wh;
 
-    vec2 f = abs(fract(cell_coord - 0.5) - 0.5);
-    vec2 line_core_v = smoothstep(fw * 1.10 + vec2(0.011), vec2(0.0), f) * aa_minor;
-    vec2 line_halo_v = smoothstep(fw * 2.4 + vec2(0.068), vec2(0.0), f) * (aa_minor * aa_minor);
-    float minor_core = max(line_core_v.x, line_core_v.y);
-    float minor_halo = max(line_halo_v.x, line_halo_v.y);
+    vec2 mod_min = mod(char_id, 4.0);
+    vec2 mod_maj = mod(char_id, 20.0);
+    float on_min_x = step(mod_min.x, 0.5);
+    float on_min_y = step(mod_min.y, 0.5);
+    float on_maj_x = step(mod_maj.x, 0.5);
+    float on_maj_y = step(mod_maj.y, 0.5);
 
-    vec2 f5 = abs(fract(cell_coord * 0.2 - 0.5) - 0.5) * 5.0;
-    vec2 maj_core_v = smoothstep(fw * 1.35 + vec2(0.020), vec2(0.0), f5) * aa_major;
-    vec2 maj_halo_v = smoothstep(fw * 3.0 + vec2(0.095), vec2(0.0), f5) * (aa_major * aa_major);
-    float major_core = max(maj_core_v.x, maj_core_v.y);
-    float major_halo = max(maj_halo_v.x, maj_halo_v.y);
+    float minor_core = max(on_min_x, on_min_y);
+    float major_core = max(on_maj_x, on_maj_y);
 
-    // Piso escuro espelhado contínuo de obsidiana/ardósia (mesma leitura na pista e ao redor dos pilares)
-    float cam_dist = length(vec3(v_world_xy - u_cam_pos.xy, u_cam_pos.z));
+    float cam_dist = length(vec3(q_world - u_cam_pos.xy, u_cam_pos.z));
     float view_z = clamp(u_cam_pos.z / max(cam_dist, 0.01), 0.0, 1.0);
     float grazing_damp = mix(0.45, 1.0, smoothstep(0.04, 0.24, view_z));
     float moire_fade = (1.0 / (1.0 + cam_dist * 0.008)) * grazing_damp;
-    float r_center = length(v_world_xy);
+    float r_center = length(q_world);
     float pulse = 0.95 + 0.05 * sin(u_time * 1.45 - r_center * 0.16);
 
-    vec2 cell_sub = abs(fract(cell_coord) - 0.5);
+    vec2 cell_sub = abs(fract(q_cell) - 0.5);
     float tile_micro = 1.0 - 0.15 * smoothstep(0.32, 0.49, max(cell_sub.x, cell_sub.y));
     vec3 base_col = u_floor_color * tile_micro;
 
-    // Borda discreta sob o meio-fio físico da pista jogável (sem retângulo neon berrante)
-    vec2 edge_d = abs(abs(v_world_xy) - half_wh);
-    float on_perimeter = step(abs(v_world_xy.x), half_wh.x + 0.18) * step(abs(v_world_xy.y), half_wh.y + 0.18);
+    vec2 edge_d = abs(abs(q_world) - half_wh);
+    float on_perimeter = step(abs(q_world.x), half_wh.x + 0.18) * step(abs(q_world.y), half_wh.y + 0.18);
     float min_edge = min(edge_d.x, edge_d.y);
     float edge_razor = exp(-min_edge * 28.0) * on_perimeter;
     vec3 border_col = mix(u_grid_color, u_wall_color, 0.65) * (edge_razor * 0.26);
 
-    // Reflexão planar calibrada (< 72% para nunca superar o brilho do objeto e evitar ampulheta flutuante)
     float refl_occ = 0.0;
+    float refl_lum_fx = 0.0;
     if (u_has_refl > 0.5) {
         vec2 ndc = v_refl_clip.xy / max(0.0001, v_refl_clip.w);
         vec2 uv_norm = clamp(ndc * 0.5 + 0.5, 0.001, 0.999);
@@ -262,21 +270,21 @@ void main() {
         refl4 += texture2D(u_refl_tex, clamp(ruv + vec2(0.0, off.y * 1.3), vec2(0.0), max_uv)) * 0.26;
         refl4 += texture2D(u_refl_tex, clamp(ruv - vec2(0.0, off.y * 1.3), vec2(0.0), max_uv)) * 0.26;
 
-        vec3 view_dir = normalize(u_cam_pos - vec3(v_world_xy, 0.0));
+        vec3 view_dir = normalize(u_cam_pos - vec3(q_world, 0.0));
         float fresnel = 0.30 + 0.46 * pow(1.0 - clamp(view_dir.z, 0.0, 1.0), 2.0);
         float refl_mix = clamp(fresnel * u_refl_strength * 0.84, 0.0, 0.74);
         refl_occ = clamp(refl4.a * refl_mix, 0.0, 0.68);
         float refl_lum = max(refl4.r, max(refl4.g, refl4.b));
+        refl_lum_fx = refl_lum * refl_mix;
         float neon_boost = smoothstep(0.28, 0.90, refl_lum) * refl_mix * 0.48;
         base_col = mix(base_col, refl4.rgb * 0.88, refl_mix) + refl4.rgb * neon_boost;
     }
 
-    // Iluminação integrada no piso sob cada moto (substitui anéis chapados)
     vec3 bike_floor = vec3(0.0);
     vec3 bike_grid = vec3(0.0);
     for (int i = 0; i < 4; i++) {
         if (u_bike_pos[i].w > 0.5) {
-            float d = length(v_world_xy - u_bike_pos[i].xy);
+            float d = length(q_world - u_bike_pos[i].xy);
             float rad = max(u_bike_pos[i].z, 0.5);
             float soft = exp(-(d * d) / (rad * rad * 0.55));
             float wide = exp(-d / (rad * 1.20));
@@ -287,7 +295,6 @@ void main() {
         }
     }
 
-    // Pulsos de luz localizados (impactos / colisões)
     vec3 flash_floor = vec3(0.0);
     vec3 flash_grid = vec3(0.0);
     for (int i = 0; i < 8; i++) {
@@ -295,7 +302,7 @@ void main() {
             float age = clamp(u_flash_pos[i].z, 0.0, 1.0);
             float strength = u_flash_pos[i].w;
             float decay = (1.0 - age) * (1.0 - age) * strength;
-            float d = length(v_world_xy - u_flash_pos[i].xy);
+            float d = length(q_world - u_flash_pos[i].xy);
             float ring_r = 0.35 + age * 5.2;
             float sigma = 0.42 + age * 0.58;
             float ring = exp(-pow((d - ring_r) / sigma, 2.0));
@@ -306,15 +313,41 @@ void main() {
         }
     }
 
-    // Painéis arquitetônicos no vidro escuro azul-petróleo
     vec3 subtle_minor = u_grid_color * 0.62;
     vec3 subtle_major = mix(u_grid_color, u_wall_color, 0.26) * 0.70;
-    vec3 lines_col = subtle_minor * (minor_core * 0.38 + minor_halo * 0.10)
-                   + subtle_major * (major_core * 0.60 + major_halo * 0.16);
+    vec3 lines_col = subtle_minor * (minor_core * 0.42)
+                   + subtle_major * (major_core * 0.68);
     lines_col *= moire_fade * pulse * (1.0 - refl_occ * 0.48);
     lines_col += (flash_grid + bike_grid) * (minor_core * 0.26 + major_core * 0.34);
 
-    vec3 color = base_col + border_col + bike_floor + flash_floor + lines_col;
+    vec3 cell_color = base_col + border_col + bike_floor + flash_floor + lines_col;
+    float fx_lum = max(max(bike_floor.r, max(bike_floor.g, bike_floor.b)),
+                       max(flash_floor.r, max(flash_floor.g, flash_floor.b)));
+    float total_lum = max(refl_lum_fx, fx_lum);
+
+    float glyph_idx = 1.0;
+    if (on_maj_x > 0.5 && on_maj_y > 0.5) {
+        glyph_idx = 20.0; // '#'
+    } else if (on_min_x > 0.5 && on_min_y > 0.5) {
+        glyph_idx = 18.0; // '+'
+    } else if (on_maj_y > 0.5) {
+        glyph_idx = 19.0; // '='
+    } else if (on_min_y > 0.5) {
+        glyph_idx = 17.0; // '-'
+    } else if (on_maj_x > 0.5 || on_min_x > 0.5) {
+        glyph_idx = 16.0; // '|'
+    } else if (total_lum > 0.04) {
+        float r_idx = floor(clamp(total_lum * 1.45 + 0.12, 0.12, 0.999) * 15.99);
+        glyph_idx = r_idx;
+    } else {
+        glyph_idx = mod(char_id.x + char_id.y, 2.0) < 0.5 ? 1.0 : 3.0; // '.' / ':'
+    }
+
+    float g_mask = ascii_glyph(glyph_idx, char_uv);
+    float dist_fade = smoothstep(28.0, 62.0, cam_dist);
+    vec3 ascii_col = mix(cell_color * 0.22, cell_color * 1.28, g_mask);
+    vec3 color = mix(ascii_col, cell_color * 0.72, dist_fade * 0.65);
+
     float fog_f = 1.0 - exp(-pow(cam_dist * 0.0155, 1.35));
     color = mix(color, vec3(0.072, 0.148, 0.198), clamp(fog_f, 0.0, 0.90));
     gl_FragColor = vec4(color, 1.0);
@@ -338,38 +371,126 @@ _CEILING_FRAG = """#version 120
 uniform vec3 u_cam_pos;
 uniform vec3 u_fog_color;
 varying vec3 v_world_pos;
-
+""" + GLSL_ASCII_HELPER + """
 void main() {
-    // Teto industrial coffered com paineis skylight ciano e grades perfuradas com filtro AA
-    vec2 cell = v_world_pos.xy / 9.0;
+    // Teto industrial coffered em glifos ASCII
+    vec2 char_coord = v_world_pos.xy * 1.45;
+    vec2 char_id = floor(char_coord);
+    vec2 char_uv = fract(char_coord);
+    vec2 q_xy = (char_id + 0.5) / 1.45;
+
+    vec2 cell = q_xy / 9.0;
     vec2 idx = floor(cell);
     vec2 f = fract(cell);
-    float edge_beam = smoothstep(0.055, 0.015, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)));
+    float edge_dist = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y));
+    float edge_beam = smoothstep(0.055, 0.015, edge_dist);
     float hash = fract(sin(dot(idx, vec2(127.1, 311.7))) * 43758.5453);
 
     vec3 metal = vec3(0.038, 0.034, 0.032);
     vec3 col = metal;
+    float glyph_idx = 1.0; // '.'
 
     if (hash > 0.68 && abs(f.x - 0.5) < 0.34 && abs(f.y - 0.5) < 0.34) {
         float inner = smoothstep(0.35, 0.24, max(abs(f.x - 0.5), abs(f.y - 0.5)));
         col = mix(vec3(0.05, 0.32, 0.46), vec3(0.68, 0.97, 1.00), inner);
+        glyph_idx = inner > 0.5 ? 15.0 : 13.0; // '@' / '%'
     } else if (hash > 0.24) {
-        vec2 dot_coord = v_world_pos.xy * 1.45;
-        vec2 fw_dot = max(fwidth(dot_coord), vec2(0.001));
-        float aa_dot = clamp(1.0 - smoothstep(0.22, 0.52, max(fw_dot.x, fw_dot.y)), 0.0, 1.0);
-        vec2 dot_uv = fract(dot_coord) - 0.5;
-        float dot_mask = smoothstep(0.24, 0.11, length(dot_uv)) * aa_dot;
-        col += vec3(0.06, 0.26, 0.35) * dot_mask * 0.78;
+        col += vec3(0.06, 0.26, 0.35) * 0.78;
+        glyph_idx = 11.0; // 'o'
+    } else {
+        glyph_idx = mod(char_id.x + char_id.y, 2.0) < 0.5 ? 1.0 : 4.0; // '.' / '-'
     }
 
-    float trim = smoothstep(0.075, 0.052, min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y))) * (1.0 - edge_beam);
+    float trim = smoothstep(0.075, 0.052, edge_dist) * (1.0 - edge_beam);
     col = mix(col, vec3(0.024, 0.042, 0.060), edge_beam * 0.85);
     col += vec3(0.0, 0.76, 0.98) * trim * 0.82;
+    if (edge_beam > 0.4) {
+        glyph_idx = 20.0; // '#'
+    } else if (trim > 0.3) {
+        glyph_idx = 19.0; // '='
+    }
 
+    float g_mask = ascii_glyph(glyph_idx, char_uv);
     float d = length(v_world_pos - u_cam_pos);
+    float dist_fade = smoothstep(32.0, 72.0, d);
+    vec3 ascii_col = mix(col * 0.22, col * 1.28, g_mask);
+    col = mix(ascii_col, col * 0.75, dist_fade * 0.65);
+
     float fog_f = 1.0 - exp(-pow(d * 0.0165, 1.35));
     col = mix(col, u_fog_color, clamp(fog_f, 0.0, 0.92));
     gl_FragColor = vec4(col, 1.0);
+}
+"""
+
+_MEGA_ASCII_VERT = """#version 120
+uniform mat4 p3d_ModelViewProjectionMatrix;
+uniform mat4 p3d_ModelMatrix;
+attribute vec4 p3d_Vertex;
+attribute vec3 p3d_Normal;
+attribute vec4 p3d_Color;
+varying vec3 v_world_pos;
+varying vec3 v_world_n;
+varying vec4 v_color;
+
+void main() {
+    vec4 wp = p3d_ModelMatrix * p3d_Vertex;
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    v_world_pos = wp.xyz;
+    v_world_n = normalize((p3d_ModelMatrix * vec4(p3d_Normal, 0.0)).xyz);
+    v_color = p3d_Color;
+}
+"""
+
+_MEGA_ASCII_FRAG = """#version 120
+uniform vec3 u_cam_pos;
+uniform vec3 u_fog_color;
+uniform float u_is_neon;
+varying vec3 v_world_pos;
+varying vec3 v_world_n;
+varying vec4 v_color;
+""" + GLSL_ASCII_HELPER + """
+void main() {
+    vec2 uv_t = triplanar_ascii_uv(v_world_pos, v_world_n, 2.8);
+    vec2 cid = floor(uv_t);
+    vec2 cuv = fract(uv_t);
+
+    float is_amber = step(0.70, v_color.r) * step(0.45, v_color.g) * step(v_color.b, 0.35);
+    float is_bright_cyan = step(0.55, v_color.g) * step(0.65, v_color.b) * step(v_color.r, 0.40);
+    float is_emissive = max(u_is_neon, max(is_amber, is_bright_cyan));
+
+    vec3 base_col = v_color.rgb;
+    float glyph_idx = 3.0; // ':'
+    if (is_amber > 0.5) {
+        glyph_idx = mod(cid.x + cid.y, 2.0) < 0.5 ? 21.0 : 22.0; // '/' / '\'
+    } else if (is_emissive > 0.5) {
+        float m = mod(cid.x, 4.0);
+        glyph_idx = m < 0.5 ? 20.0 : (m < 2.5 ? 19.0 : 15.0); // '#' / '=' / '@'
+    } else {
+        vec3 N = normalize(v_world_n);
+        vec3 L = normalize(vec3(0.42, 0.35, 0.84));
+        float ndl = max(dot(N, L), 0.0);
+        base_col = base_col * (0.58 + 0.58 * ndl);
+        vec2 pm = mod(cid, 4.0);
+        if (pm.x < 0.5 && pm.y < 0.5) {
+            glyph_idx = 18.0; // '+'
+        } else if (pm.y < 0.5) {
+            glyph_idx = 17.0; // '-'
+        } else if (pm.x < 0.5) {
+            glyph_idx = 16.0; // '|'
+        } else {
+            glyph_idx = ndl > 0.55 ? 20.0 : (ndl > 0.25 ? 3.0 : 1.0);
+        }
+    }
+
+    float g_mask = ascii_glyph(glyph_idx, cuv);
+    float d = length(v_world_pos - u_cam_pos);
+    float dist_fade = smoothstep(32.0, 72.0, d);
+    vec3 ascii_col = mix(base_col * 0.22, base_col * 1.28, g_mask);
+    vec3 col = mix(ascii_col, base_col * 0.78, dist_fade * 0.65);
+
+    float fog_f = 1.0 - exp(-pow(d * 0.0155, 1.35));
+    col = mix(col, u_fog_color, clamp(fog_f, 0.0, 0.90));
+    gl_FragColor = vec4(col, v_color.a);
 }
 """
 
@@ -399,13 +520,29 @@ uniform vec3 u_fog_color;
 varying vec4 v_color;
 varying vec2 v_uv;
 varying vec3 v_world_pos;
-
+""" + GLSL_ASCII_HELPER + """
 void main() {
+    vec2 grid_uv = vec2(v_uv.x * 4.0, v_uv.y * 18.0);
+    vec2 cid = floor(grid_uv);
+    vec2 cuv = fract(grid_uv);
+    float t_step = floor(u_time * 12.0 + cid.y * 0.7 + cid.x * 1.3);
+    float rnd = fract(sin(dot(cid + vec2(t_step), vec2(12.9898, 78.233))) * 43758.5453);
+
     float core = exp(-abs(v_uv.x - 0.5) * 9.5);
     float aura = exp(-abs(v_uv.x - 0.5) * 3.0);
     float pulse = 0.78 + 0.22 * sin(u_time * 18.0 + v_uv.y * 12.0);
+
+    float glyph_idx = 16.0; // '|'
+    if (core > 0.38) {
+        glyph_idx = rnd < 0.35 ? 34.0 : (rnd < 0.70 ? 32.0 : 15.0); // 'Z', '!', '@'
+    } else {
+        glyph_idx = rnd < 0.33 ? 21.0 : (rnd < 0.66 ? 22.0 : 9.0); // '/', '\', '*'
+    }
+    float g_mask = ascii_glyph(glyph_idx, cuv);
+
     vec3 col = mix(vec3(1.0, 0.58, 0.08), vec3(1.0, 0.96, 0.80), core) * (core * 1.55 + aura * 0.65) * pulse;
-    float alpha = clamp((core * 0.96 + aura * 0.45) * pulse, 0.0, 1.0);
+    col *= mix(0.25, 1.35, g_mask);
+    float alpha = clamp((core * 0.96 + aura * 0.45) * pulse * mix(0.22, 1.0, g_mask), 0.0, 1.0);
     float d = length(v_world_pos - u_cam_pos);
     float fog_f = 1.0 - exp(-pow(d * 0.0145, 1.40));
     col = mix(col, u_fog_color * alpha, clamp(fog_f * 0.72, 0.0, 0.85));
@@ -430,16 +567,20 @@ uniform vec3 u_wall_color;
 uniform float u_time;
 uniform float u_edge_len;
 varying vec2 v_uv;
-
+""" + GLSL_ASCII_HELPER + """
 void main() {
     // v_uv.y = 0 na borda externa do piso, 1 na borda interna
+    vec2 grid_uv = vec2(v_uv.x * u_edge_len * 3.0, v_uv.y * 2.0);
+    vec2 cuv = fract(grid_uv);
     float edge_dist = v_uv.y;
     float razor = exp(-edge_dist * 16.0);
     float feather = exp(-edge_dist * 4.5) * 0.45;
     float pulse = 0.85 + 0.15 * sin(v_uv.x * u_edge_len * 0.85 - u_time * 2.6);
     float energy = (razor * 1.25 + feather) * pulse;
-    vec3 col = mix(u_wall_color, vec3(0.55, 0.95, 1.0), razor * 0.78) * energy;
-    gl_FragColor = vec4(col, clamp(energy, 0.0, 1.0));
+    float glyph_idx = edge_dist < 0.45 ? 19.0 : (edge_dist < 0.75 ? 17.0 : 3.0); // '=' / '-' / ':'
+    float g_mask = ascii_glyph(glyph_idx, cuv);
+    vec3 col = mix(u_wall_color, vec3(0.55, 0.95, 1.0), razor * 0.78) * energy * mix(0.25, 1.25, g_mask);
+    gl_FragColor = vec4(col, clamp(energy * mix(0.25, 1.0, g_mask), 0.0, 1.0));
 }
 """
 
@@ -803,75 +944,13 @@ def _criar_piso_celulas(nome: str, cells, width: int, height: int, cell_size: fl
 
 
 def _criar_textura_grade_procedural(size: int = 128):
-    """Gera textura tileable escura com grade azul elétrica para fallback/`low`."""
-    from panda3d.core import PNMImage, Texture
-
-    img = PNMImage(size, size, 4)
-    fr, fg, fb = FLOOR_COLOR
-    gr, gg, gb = GRID_COLOR
-    wr, wg, wb = WALL_COLOR
-
-    for y in range(size):
-        dy = min(y, size - 1 - y)
-        for x in range(size):
-            dx = min(x, size - 1 - x)
-            d = min(dx, dy)
-            if d <= 1:
-                t = 1.0 if d == 0 else 0.72
-                img.setXelA(
-                    x,
-                    y,
-                    min(1.0, gr * t * 1.4 + wr * 0.20),
-                    min(1.0, gg * t * 1.4 + wg * 0.20),
-                    min(1.0, gb * t * 1.4 + wb * 0.20),
-                    1.0,
-                )
-            elif d <= 4:
-                halo = (5 - d) / 4.0 * 0.28
-                img.setXelA(
-                    x,
-                    y,
-                    min(1.0, fr + gr * halo),
-                    min(1.0, fg + gg * halo),
-                    min(1.0, fb + gb * halo),
-                    1.0,
-                )
-            else:
-                img.setXelA(x, y, fr, fg, fb, 1.0)
-
-    tex = Texture("arena_grid_proc")
-    tex.load(img)
-    tex.setWrapU(Texture.WM_repeat)
-    tex.setWrapV(Texture.WM_repeat)
-    tex.setMinfilter(Texture.FT_linear_mipmap_linear)
-    tex.setMagfilter(Texture.FT_linear)
-    return tex
+    """Gera textura tileable ASCII com grade azul elétrica para fallback/`low`."""
+    return build_ascii_grid_texture(size, FLOOR_COLOR, GRID_COLOR, WALL_COLOR)
 
 
 def _criar_textura_flash_procedural(size: int = 96):
-    """Gera anel luminoso radial branco para pulsos de `flash()` no modo fallback/`low`."""
-    from panda3d.core import PNMImage, Texture
-
-    img = PNMImage(size, size, 4)
-    half = (size - 1) * 0.5
-    for y in range(size):
-        ny = (y - half) / half
-        for x in range(size):
-            nx = (x - half) / half
-            r = math.hypot(nx, ny)
-            if r >= 1.0:
-                img.setXelA(x, y, 0.0, 0.0, 0.0, 0.0)
-            else:
-                ring = math.exp(-((r - 0.74) / 0.16) ** 2)
-                core = math.exp(-(r * 2.2) ** 2) * 0.45
-                val = min(1.0, ring + core)
-                img.setXelA(x, y, 1.0, 1.0, 1.0, val)
-
-    tex = Texture("arena_flash_ring")
-    tex.load(img)
-    tex.setWrapU(Texture.WM_clamp)
-    tex.setWrapV(Texture.WM_clamp)
-    return tex
+    """Gera anel luminoso radial em ASCII para pulsos de `flash()` no modo fallback/`low`."""
+    return build_ascii_flash_texture(size)
 
 
 def _spawns_seguros(width: int, height: int) -> dict[int, tuple[int, int, str]]:
@@ -931,6 +1010,8 @@ class ArenaScene:
         self._stars_np = None
         self._star_layers: list = []
         self._mega_root = None
+        self._mega_metal_np = None
+        self._mega_neon_np = None
         self._ceiling_np = None
         self._lightning_np = None
         self._skyline_np = None
@@ -940,6 +1021,7 @@ class ArenaScene:
 
         self._glsl_ok = self._detectar_glsl()
         self._use_glsl = bool(self._cfg.use_glsl and self._glsl_ok)
+        self._ascii_atlas = make_ascii_atlas_texture()
 
         self._setup_background()
         self._setup_lights()
@@ -1333,6 +1415,7 @@ class ArenaScene:
                 lnp.setShaderInput("u_time", 0.0)
                 lnp.setShaderInput("u_twinkle", float(twinkle))
                 lnp.setShaderInput("u_glint", float(glint))
+                lnp.setShaderInput("u_ascii_atlas", self._ascii_atlas)
             self._star_layers.append(lnp)
 
         self._stars_np = stars_root
@@ -1367,8 +1450,9 @@ class ArenaScene:
         metal_tris.setIndexType(Geom.NTUint32)
         m_idx = 0
 
-        neon_v = GeomVertexData("mega_neon", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+        neon_v = GeomVertexData("mega_neon", GeomVertexFormat.getV3n3c4(), Geom.UHStatic)
         neon_vw = GeomVertexWriter(neon_v, "vertex")
+        neon_nw = GeomVertexWriter(neon_v, "normal")
         neon_cw = GeomVertexWriter(neon_v, "color")
         neon_tris = GeomTriangles(Geom.UHStatic)
         neon_tris.setIndexType(Geom.NTUint32)
@@ -1391,8 +1475,14 @@ class ArenaScene:
 
         def add_neon_quad(p0, p1, p2, p3, col):
             nonlocal n_idx
+            ux, uy, uz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+            vx, vy, vz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            mag = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+            nx, ny, nz = nx / mag, ny / mag, nz / mag
             for pt in (p0, p1, p2, p3):
                 neon_vw.addData3(*pt)
+                neon_nw.addData3(nx, ny, nz)
                 neon_cw.addData4(*col)
             neon_tris.addVertices(n_idx, n_idx + 1, n_idx + 2)
             neon_tris.addVertices(n_idx, n_idx + 2, n_idx + 3)
@@ -1574,6 +1664,22 @@ class ArenaScene:
         neon_np.setTwoSided(True)
         neon_np.flattenStrong()
 
+        if self._use_glsl:
+            sh_mega = Shader.make(Shader.SL_GLSL, _MEGA_ASCII_VERT, _MEGA_ASCII_FRAG)
+            if sh_mega is not None:
+                metal_np.setShader(sh_mega)
+                metal_np.setShaderInput("u_cam_pos", (0.0, -10.0, 2.0))
+                metal_np.setShaderInput("u_fog_color", BG_COLOR)
+                metal_np.setShaderInput("u_is_neon", 0.0)
+                metal_np.setShaderInput("u_ascii_atlas", self._ascii_atlas)
+                neon_np.setShader(sh_mega)
+                neon_np.setShaderInput("u_cam_pos", (0.0, -10.0, 2.0))
+                neon_np.setShaderInput("u_fog_color", BG_COLOR)
+                neon_np.setShaderInput("u_is_neon", 1.0)
+                neon_np.setShaderInput("u_ascii_atlas", self._ascii_atlas)
+        self._mega_metal_np = metal_np
+        self._mega_neon_np = neon_np
+
         # Teto coffered com painéis skylight ciano + grades perfuradas
         ceil_np = _criar_quad_xy("mega_ceiling", -outer_x, outer_x, -outer_y, outer_y, z=ceil_z)
         ceil_np.reparentTo(mega_root)
@@ -1585,6 +1691,7 @@ class ArenaScene:
                 ceil_np.setShader(sh_ceil)
                 ceil_np.setShaderInput("u_cam_pos", (0.0, -10.0, 2.0))
                 ceil_np.setShaderInput("u_fog_color", BG_COLOR)
+                ceil_np.setShaderInput("u_ascii_atlas", self._ascii_atlas)
         else:
             ceil_np.setColor(0.04, 0.08, 0.12, 1.0)
         self._ceiling_np = ceil_np
@@ -1651,6 +1758,7 @@ class ArenaScene:
                     lnp.setShaderInput("u_time", 0.0)
                     lnp.setShaderInput("u_cam_pos", (0.0, -10.0, 2.0))
                     lnp.setShaderInput("u_fog_color", BG_COLOR)
+                    lnp.setShaderInput("u_ascii_atlas", self._ascii_atlas)
             self._lightning_np = lnp
 
         self._mega_root = mega_root
@@ -1718,6 +1826,7 @@ class ArenaScene:
                     self._bike_col_arr[i] = LVecBase4f(0.0, 0.0, 0.0, 0.0)
                 floor_np.setShaderInput("u_bike_pos", self._bike_pos_arr)
                 floor_np.setShaderInput("u_bike_col", self._bike_col_arr)
+                floor_np.setShaderInput("u_ascii_atlas", self._ascii_atlas)
                 floor_shader_ok = True
             else:
                 log.warning("Shader GLSL do chão falhou ao compilar; usando textura procedural")
@@ -1946,6 +2055,7 @@ class ArenaScene:
                 enp.setShaderInput("u_wall_color", WALL_COLOR)
                 enp.setShaderInput("u_time", 0.0)
                 enp.setShaderInput("u_edge_len", float(length))
+                enp.setShaderInput("u_ascii_atlas", self._ascii_atlas)
             else:
                 enp.setColor(WALL_COLOR[0], WALL_COLOR[1], WALL_COLOR[2], 0.32)
 
@@ -1956,7 +2066,7 @@ class ArenaScene:
             return
         from panda3d.core import CardMaker, ColorBlendAttrib, TransparencyAttrib
 
-        tex = _criar_textura_flash_procedural(96)
+        tex = _criar_textura_flash_procedural(128)
         cm = CardMaker("arena_flash_disc")
         cm.setFrame(-1.0, 1.0, -1.0, 1.0)
         for i in range(MAX_FLASHES):
@@ -2123,6 +2233,14 @@ class ArenaScene:
         self._mapa2_obstacles_np = obs_root.attachNewNode(gn_obs)
         self._mapa2_obstacles_np.setTwoSided(True)
         self._mapa2_obstacles_np.flattenStrong()
+        if self._use_glsl:
+            sh_obs = Shader.make(Shader.SL_GLSL, _MEGA_ASCII_VERT, _MEGA_ASCII_FRAG)
+            if sh_obs is not None:
+                self._mapa2_obstacles_np.setShader(sh_obs)
+                self._mapa2_obstacles_np.setShaderInput("u_cam_pos", (0.0, -10.0, 2.0))
+                self._mapa2_obstacles_np.setShaderInput("u_fog_color", BG_COLOR)
+                self._mapa2_obstacles_np.setShaderInput("u_is_neon", 0.0)
+                self._mapa2_obstacles_np.setShaderInput("u_ascii_atlas", self._ascii_atlas)
 
         # Raios elétricos dourados nos pilares internos Tesla
         if mapa2_tesla_centers:
@@ -2186,6 +2304,7 @@ class ArenaScene:
                     lnp.setShaderInput("u_time", 0.0)
                     lnp.setShaderInput("u_cam_pos", (0.0, -10.0, 2.0))
                     lnp.setShaderInput("u_fog_color", BG_COLOR)
+                    lnp.setShaderInput("u_ascii_atlas", self._ascii_atlas)
             self._mapa2_lightning_np = lnp
 
         # --- BOOST PADS: Áreas 3x3 brilhantes no piso com shader emissivo ---
@@ -2198,12 +2317,15 @@ class ArenaScene:
         uniform mat4 p3d_ModelMatrix;
         attribute vec4 p3d_Vertex;
         attribute vec4 p3d_Color;
+        attribute vec2 p3d_MultiTexCoord0;
         varying vec4 v_color;
+        varying vec2 v_uv;
         varying vec2 v_world_xy;
         void main() {
             vec4 wp = p3d_ModelMatrix * p3d_Vertex;
             gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
             v_color = p3d_Color;
+            v_uv = p3d_MultiTexCoord0;
             v_world_xy = wp.xy;
         }
         """
@@ -2212,13 +2334,21 @@ class ArenaScene:
         uniform float u_time;
         uniform vec3 u_boost_color;
         varying vec4 v_color;
+        varying vec2 v_uv;
         varying vec2 v_world_xy;
+        """ + GLSL_ASCII_HELPER + """
         void main() {
+            vec2 grid_uv = v_uv * 6.0;
+            vec2 cid = floor(grid_uv);
+            vec2 cuv = fract(grid_uv);
             float pulse = 0.6 + 0.4 * sin(u_time * 6.0 + v_world_xy.x * 0.5 + v_world_xy.y * 0.5);
-            float dist = length(v_world_xy - vec2(0.0));
+            float dist = length((v_uv - 0.5) * 3.0);
             float falloff = smoothstep(1.8, 0.2, dist);
-            vec3 col = u_boost_color * pulse * falloff;
-            float alpha = 0.45 * pulse * falloff;
+            float anim = floor(mod(cid.y - u_time * 6.0, 4.0));
+            float glyph_idx = anim < 1.0 ? 28.0 : (anim < 2.0 ? 27.0 : (anim < 3.0 ? 20.0 : 9.0)); // '^', '>', '#', '*'
+            float g_mask = ascii_glyph(glyph_idx, cuv);
+            vec3 col = u_boost_color * pulse * falloff * mix(0.25, 1.35, g_mask);
+            float alpha = 0.48 * pulse * falloff * mix(0.30, 1.0, g_mask);
             gl_FragColor = vec4(col, alpha);
         }
         """
@@ -2233,21 +2363,23 @@ class ArenaScene:
             # Cria quad 3x3 células centrado no pad
             cell_size = CELL_SIZE
             half_extent = 1.5 * cell_size
-            vdata = GeomVertexData(f"boost_{bx}_{by}", GeomVertexFormat.getV3c4(), Geom.UHStatic)
+            vdata = GeomVertexData(f"boost_{bx}_{by}", GeomVertexFormat.getV3c4t2(), Geom.UHStatic)
             vdata.setNumRows(4)
             vw = GeomVertexWriter(vdata, "vertex")
             cw = GeomVertexWriter(vdata, "color")
+            tw = GeomVertexWriter(vdata, "texcoord")
             # Cor base do boost (ciano brilhante)
             boost_color = (0.0, 0.95, 1.0, 1.0)
             corners = [
-                (wx - half_extent, wy - half_extent, 0.006),
-                (wx + half_extent, wy - half_extent, 0.006),
-                (wx + half_extent, wy + half_extent, 0.006),
-                (wx - half_extent, wy + half_extent, 0.006),
+                ((wx - half_extent, wy - half_extent, 0.006), (0.0, 0.0)),
+                ((wx + half_extent, wy - half_extent, 0.006), (1.0, 0.0)),
+                ((wx + half_extent, wy + half_extent, 0.006), (1.0, 1.0)),
+                ((wx - half_extent, wy + half_extent, 0.006), (0.0, 1.0)),
             ]
-            for pt in corners:
+            for pt, uv in corners:
                 vw.addData3(*pt)
                 cw.addData4(*boost_color)
+                tw.addData2(*uv)
             tris = GeomTriangles(Geom.UHStatic)
             tris.addVertices(0, 1, 2)
             tris.addVertices(0, 2, 3)
@@ -2265,6 +2397,7 @@ class ArenaScene:
                 pad_geom_np.setShader(boost_shader)
                 pad_geom_np.setShaderInput("u_boost_color", (0.0, 0.95, 1.0))
                 pad_geom_np.setShaderInput("u_time", 0.0)
+                pad_geom_np.setShaderInput("u_ascii_atlas", self._ascii_atlas)
             boost_pads_np_list.append(pad_np)
 
         self._mapa2_boost_pads_np = boost_root
@@ -2299,14 +2432,21 @@ class ArenaScene:
         varying vec4 v_color;
         varying vec2 v_uv;
         varying vec3 v_world_pos;
+        """ + GLSL_ASCII_HELPER + """
         void main() {
+            vec2 grid_uv = vec2(v_uv.x * 12.0, v_uv.y * 16.0);
+            vec2 cid = floor(grid_uv);
+            vec2 cuv = fract(grid_uv);
             float h = v_uv.y;
             float ring = exp(-pow((h - 0.5) / 0.15, 2.0));
             float swirl = sin(v_uv.x * 12.0 - u_time * 8.0 + h * 20.0) * 0.15;
             float pulse = 0.7 + 0.3 * sin(u_time * 4.0 + u_portal_phase * 3.14);
+            float cyc = floor(mod(cid.x + cid.y - u_time * 8.0, 5.0));
+            float glyph_idx = cyc < 1.0 ? 15.0 : (cyc < 2.0 ? 30.0 : (cyc < 3.0 ? 31.0 : (cyc < 4.0 ? 35.0 : 9.0))); // '@','O','0','S','*'
+            float g_mask = ascii_glyph(glyph_idx, cuv);
             vec3 base = mix(u_portal_color_a, u_portal_color_b, h);
-            vec3 col = base * (ring * 2.0 + swirl + 0.5) * pulse;
-            float alpha = clamp((ring * 1.5 + 0.3) * pulse, 0.0, 0.85);
+            vec3 col = base * (ring * 2.0 + swirl + 0.5) * pulse * mix(0.24, 1.32, g_mask);
+            float alpha = clamp((ring * 1.5 + 0.3) * pulse * mix(0.25, 1.0, g_mask), 0.0, 0.85);
             gl_FragColor = vec4(col, alpha);
         }
         """
@@ -2385,6 +2525,7 @@ class ArenaScene:
                         ring_geom_np.setShaderInput("u_portal_color_b", col_accent)
                         ring_geom_np.setShaderInput("u_portal_phase", phase)
                         ring_geom_np.setShaderInput("u_time", 0.0)
+                        ring_geom_np.setShaderInput("u_ascii_atlas", self._ascii_atlas)
 
                 # Partículas orbitais ao redor do portal (fallback sem shader)
                 if not self._use_glsl:
@@ -2460,6 +2601,12 @@ class ArenaScene:
             self._floor_np.setShaderInput("u_cam_pos", cam_pos)
         if self._use_glsl and self._ceiling_np is not None and not self._ceiling_np.isEmpty():
             self._ceiling_np.setShaderInput("u_cam_pos", cam_pos)
+        if self._use_glsl and self._mega_metal_np is not None and not self._mega_metal_np.isEmpty():
+            self._mega_metal_np.setShaderInput("u_cam_pos", cam_pos)
+        if self._use_glsl and self._mega_neon_np is not None and not self._mega_neon_np.isEmpty():
+            self._mega_neon_np.setShaderInput("u_cam_pos", cam_pos)
+        if self._use_glsl and self._mapa2_obstacles_np is not None and not self._mapa2_obstacles_np.isEmpty():
+            self._mapa2_obstacles_np.setShaderInput("u_cam_pos", cam_pos)
         if self._use_glsl and self._lightning_np is not None and not self._lightning_np.isEmpty():
             self._lightning_np.setShaderInput("u_cam_pos", cam_pos)
         if self._use_glsl and self._mapa2_lightning_np is not None and not self._mapa2_lightning_np.isEmpty():
@@ -2730,7 +2877,7 @@ class ArenaScene:
                 self._has_fog = False
         self._lights.clear()
 
-        for np in (self._floor_np, self._ceiling_np, self._lightning_np, *self._wall_nodes, *self._star_layers):
+        for np in (self._floor_np, self._ceiling_np, self._mega_metal_np, self._mega_neon_np, self._lightning_np, *self._wall_nodes, *self._star_layers):
             if np is not None and not np.isEmpty():
                 try:
                     np.clearShader()
@@ -2742,6 +2889,7 @@ class ArenaScene:
         self._fallback_flash_nodes.clear()
         self._flash_slots = [None] * MAX_FLASHES
         self._bike_lights.clear()
+        self._ascii_atlas = None
 
         # Mapa 2.0 cleanup
         for attr in ('_mapa2_obstacles_np', '_mapa2_lightning_np', '_mapa2_abyss_rim_np', '_mapa2_boost_pads_np', '_mapa2_portals_np'):
@@ -2766,6 +2914,8 @@ class ArenaScene:
         self._spawn_pads_np = None
         self._stars_np = None
         self._mega_root = None
+        self._mega_metal_np = None
+        self._mega_neon_np = None
         self._ceiling_np = None
         self._lightning_np = None
         self._skyline_np = None
