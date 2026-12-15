@@ -8,6 +8,7 @@ Trabalho prático de Redes de Computadores: projeto e implementação de um prot
 - **Linguagem:** Python 3.10+ (somente a API de sockets da biblioteca padrão para a rede). Os comandos deste README usam `python3`; em algumas distribuições o comando equivalente é `python`
 - **Transporte:** TCP (jogador ↔ lobby) e UDP (jogador ↔ jogador)
 - **Jogadores por partida:** 3 a 4, cada um em um processo separado
+- **Mapas:** Mapa 1 (40×20, simples) e Mapa 2 (200×140, com obstáculos, boost pads e portais)
 
 ---
 
@@ -24,14 +25,15 @@ Trabalho prático de Redes de Computadores: projeto e implementação de um prot
 8. [Regras e simulação do jogo](#8-regras-e-simulação-do-jogo)
 9. [Protocolo de aplicação: Lobby (TCP)](#9-protocolo-de-aplicação-lobby-tcp)
 10. [Protocolo de aplicação: Partida (UDP)](#10-protocolo-de-aplicação-partida-udp)
-11. [Máquinas de estados](#11-máquinas-de-estados)
-12. [Mensagens inválidas, inesperadas ou ausentes](#12-mensagens-inválidas-inesperadas-ou-ausentes)
-13. [Escolha do protocolo de transporte](#13-escolha-do-protocolo-de-transporte)
-14. [Consistência de estado](#14-consistência-de-estado)
-15. [Tolerância a falhas](#15-tolerância-a-falhas)
-16. [Cenários de teste](#16-cenários-de-teste)
-17. [Decisões de projeto e limitações](#17-decisões-de-projeto-e-limitações)
-18. [Equipe](#18-equipe)
+11. [Eleição de Host e Anti-Cheat](#11-eleição-de-host-e-anti-cheat)
+12. [Máquinas de estados](#12-máquinas-de-estados)
+13. [Mensagens inválidas, inesperadas ou ausentes](#13-mensagens-inválidas-inesperadas-ou-ausentes)
+14. [Escolha do protocolo de transporte](#14-escolha-do-protocolo-de-transporte)
+15. [Consistência de estado](#15-consistência-de-estado)
+16. [Tolerância a falhas](#16-tolerância-a-falhas)
+17. [Cenários de teste](#17-cenários-de-teste)
+18. [Decisões de projeto e limitações](#18-decisões-de-projeto-e-limitações)
+19. [Equipe](#19-equipe)
 
 ---
 
@@ -46,7 +48,9 @@ O sistema tem dois tipos de processo:
 | **Lobby** | Registra jogadores, cria/lista partidas e entrega a cada participante os endereços dos demais. **Não participa da partida.** |
 | **Jogador (peer)** | Conecta ao lobby, cria ou entra em uma partida e, ao iniciá-la, troca mensagens UDP diretamente com os outros jogadores. |
 
-Dentro de uma partida, o jogador que a criou atua como **host (árbitro)**: ele é o único que decide o resultado de cada ciclo. Os demais enviam suas direções e aplicam, em ordem, os resultados que o host publica (ver [seção 14](#14-consistência-de-estado)).
+Dentro de uma partida, o jogador que a criou atua como **host (árbitro)**: ele é o único que decide o resultado de cada ciclo. Os demais enviam suas direções e aplicam, em ordem, os resultados que o host publica (ver [seção 15](#15-consistência-de-estado)).
+
+**Anti-cheat:** O sistema implementa verificação de integridade de código (HMAC sobre manifesto de arquivos) e eleição automática de novo host caso o host original caia. A verificação local é obrigatória na inicialização; o lobby pode desafiar os peers a provar integridade via desafio-resposta criptográfico.
 
 ## 2. Arquitetura
 
@@ -88,7 +92,7 @@ sequenceDiagram
     Note over L: lobby pode cair aqui sem afetar a partida
 ```
 
-Depois do `MATCH_START`, **nenhuma mensagem de jogo passa pelo lobby**. Como o processo do jogador cuida da partida em um único laço e não atende o TCP durante ela, o lobby **não envia `PING` a quem está em partida** (estado `IN_GAME`). A conexão continua aberta: no fim, o host tenta enviar `MATCH_END` ao lobby (melhor esforço) e os demais voltam ao menu com o primeiro pedido (seção 11). Se o lobby cair antes ou durante a partida, a partida em andamento não é afetada.
+Depois do `MATCH_START`, **nenhuma mensagem de jogo passa pelo lobby**. Como o processo do jogador cuida da partida em um único laço e não atende o TCP durante ela, o lobby **não envia `PING` a quem está em partida** (estado `IN_GAME`). A conexão continua aberta: no fim, o host tenta enviar `MATCH_END` ao lobby (melhor esforço) e os demais voltam ao menu com o primeiro pedido (seção 12). Se o lobby cair antes ou durante a partida, a partida em andamento não é afetada.
 
 ## 3. Estrutura do projeto
 
@@ -114,7 +118,7 @@ DualNode/
 │   ├── config.py          # leitura de configuração
 │   └── simnet.py          # simulador de perda/atraso (só para testes)
 ├── tests/                 # testes automáticos (unittest)
-├── testes_manuais/        # scripts de teste e de cenários (seção 16)
+├── testes_manuais/        # scripts de teste e de cenários (seção 17)
 ├── docs/
 ├── logs/                  # gerado em execução
 ├── config.example.json
@@ -147,7 +151,7 @@ Endereços e portas **não ficam no código**: vêm de um arquivo `config.json` 
   "lobby": {
     "host": "127.0.0.1",
     "port": 5000,
-    "game": { "width": 40, "height": 20, "tick_ms": 100 }
+    "game": { "width": 200, "height": 140, "tick_ms": 100 }
   },
   "peer": {
     "name": null,
@@ -160,10 +164,18 @@ Endereços e portas **não ficam no código**: vêm de um arquivo `config.json` 
     "host_timeout_ms": 3000,
     "hello_retry_ms": 500,
     "hello_deadline_ms": 10000,
+    "election_timeout_ms": 1500,
     "lobby_ping_ms": 5000,
     "lobby_dead_ms": 15000
   },
-  "debug": { "sim_loss": 0.0, "sim_delay_ms": 0, "log_level": "INFO" }
+  "debug": { "sim_loss": 0.0, "sim_delay_ms": 0, "log_level": "INFO" },
+  "anticheat": {
+    "enabled": true,
+    "verify_code": true,
+    "verify_runtime": true,
+    "strict_lobby": false,
+    "manifest_path": null
+  }
 }
 ```
 
@@ -171,17 +183,23 @@ Endereços e portas **não ficam no código**: vêm de um arquivo `config.json` 
 |-------|---------------------------|-----------|--------|
 | `lobby.host` | `--lobby-host` (ou `--host`) | Onde os jogadores encontram o lobby. No próprio lobby, define a interface em que ele escuta (sem a opção, escuta em todas) | `127.0.0.1` |
 | `lobby.port` | `--lobby-port` (ou `--port`) | Porta TCP do lobby | `5000` |
-| `lobby.game.*` | (só no `config.json`) | Largura, altura e `tick_ms` da arena. **Definidos pelo lobby** e entregues a todos no `MATCH_START`, para que todos usem valores idênticos | `40`, `20`, `100` |
+| `lobby.game.*` | (só no `config.json`) | Largura, altura e `tick_ms` da arena. **Definidos pelo lobby** e entregues a todos no `MATCH_START`, para que todos usem valores idênticos | `200`, `140`, `100` |
 | `peer.name` | `--name` | Nome do jogador: 1 a 16 caracteres `[A-Za-z0-9_-]`, único no lobby | `Jogador` |
 | `peer.bind_host` | `--bind-host` | Interface em que o jogador escuta o UDP | `0.0.0.0` |
 | `peer.advertise_host` | `--advertise-host` | IP que o jogador informa aos outros. Se vazio, o lobby usa o IP de origem da conexão TCP | vazio |
 | `peer.udp_port` | `--udp-port` | Porta UDP do jogador (1024 a 65535). **Cada jogador precisa de uma porta diferente** quando estão na mesma máquina | `6001` |
-| `timeouts.*` | (só no `config.json`) | Prazos de detecção de falha (ver [seção 15](#15-tolerância-a-falhas)) | tabela acima |
+| `timeouts.*` | (só no `config.json`) | Prazos de detecção de falha (ver [seção 16](#16-tolerância-a-falhas)) | tabela acima |
+| `timeouts.election_timeout_ms` | (só no `config.json`) | Tempo máximo para eleição de novo host após queda do host original | `1500` |
 | `debug.sim_loss` | `--sim-loss` | Só para testes: perda de datagramas simulada (0 a 1), nos dois sentidos, no host | `0` |
 | `debug.sim_delay_ms` | `--sim-delay-ms` | Só para testes: atraso simulado em cada sentido, no host | `0` |
 | `debug.log_level` | `--log-level` | Nível de log (`DEBUG`, `INFO`, ...) | `INFO` |
+| `anticheat.enabled` | (só no `config.json`) | Ativa/desativa o sistema de anti-cheat (verificação local sempre obrigatória) | `true` |
+| `anticheat.verify_code` | (só no `config.json`) | Verifica integridade do código via manifesto HMAC | `true` |
+| `anticheat.verify_runtime` | (só no `config.json`) | Verifica integridade em tempo de execução | `true` |
+| `anticheat.strict_lobby` | (só no `config.json`) | Exige prova de integridade no lobby (desafio-resposta) | `false` |
+| `anticheat.manifest_path` | `--manifest` | Caminho do arquivo `integrity_manifest.json` | `null` |
 
-O host lê da configuração exatamente estas chaves: `peer.bind_host`, `timeouts.hello_deadline_ms`, `timeouts.peer_timeout_ms` e, opcionalmente, `debug.sim_loss` e `debug.sim_delay_ms`. O campo `config` da mensagem `MATCH_START` (largura, altura e `tick_ms`) é outra coisa: descreve a arena.
+O host lê da configuração exatamente estas chaves: `peer.bind_host`, `timeouts.hello_deadline_ms`, `timeouts.peer_timeout_ms`, `timeouts.election_timeout_ms` e, opcionalmente, `debug.sim_loss` e `debug.sim_delay_ms`. O campo `config` da mensagem `MATCH_START` (largura, altura e `tick_ms`) é outra coisa: descreve a arena.
 
 ## 6. Como executar
 
@@ -196,13 +214,13 @@ Todos os comandos são executados **a partir da raiz do projeto** (a pasta que c
 | Ver a tela do jogo sem rede (demo local) | `python3 main.py --demo` |
 | Ver todas as opções | `python3 main.py --help` |
 | Rodar os testes automáticos | `python3 -m unittest discover -s tests` |
-| Rodar os testes do host e os cenários sem lobby | ver [seção 16](#16-cenários-de-teste) |
+| Rodar os testes do host e os cenários sem lobby | ver [seção 17](#17-cenários-de-teste) |
 
 Nos comandos, `python3` é o nome usual em Linux; em algumas instalações o equivalente é `python`.
 
 ### Início rápido: uma máquina, quatro terminais
 
-Os padrões já servem para jogar na mesma máquina (lobby em `127.0.0.1:5000`). Só é preciso uma porta UDP **diferente** para cada jogador e um nome diferente:
+Os padrões já servem para jogar na mesma máquina (lobby em `127.0.0.1:5000`, arena 200×140). Só é preciso uma porta UDP **diferente** para cada jogador e um nome diferente:
 
 ```bash
 # terminal 1: o lobby
@@ -335,20 +353,30 @@ Mais detalhes de arquitetura, benchmark e execução headless em [`docs/UI3D.md`
 
 ## 8. Regras e simulação do jogo
 
-**Arena:** grade de `width × height` (padrão 40 × 20). Coordenadas `(x, y)` com `x` crescendo para a direita e `y` crescendo para baixo. Direções: `U` (y−1), `D` (y+1), `L` (x−1), `R` (x+1).
+**Arena:** grade de `width × height` (padrão 200 × 140 para o Mapa 2, 40 × 20 para o Mapa 1 legado). Coordenadas `(x, y)` com `x` crescendo para a direita e `y` crescendo para baixo. Direções: `U` (y−1), `D` (y+1), `L` (x−1), `R` (x+1).
+
+**Mapas disponíveis:**
+- **Mapa 1 (legado):** 40×20, arena vazia, rastro ilimitado
+- **Mapa 2 (padrão):** 200×140, com obstáculos, boost pads, portais e limite de rastro (`MAX_TRAIL_LENGTH_MAPA2`)
 
 **Ciclo:** a cada `tick_ms` (padrão 100 ms, 10 ciclos/s), todas as motos vivas avançam exatamente uma célula.
 
-**Posições iniciais** (o `pid` é o *slot* atribuído pelo lobby, 0 a 3; o host é sempre o `pid` 0):
+**Posições iniciais no Mapa 2 (padrão)** (o `pid` é o *slot* atribuído pelo lobby, 0 a 3; o host é sempre o `pid` 0):
 
 | pid | Posição inicial | Direção |
 |-----|-----------------|---------|
 | 0 | (5, 5) | R |
-| 1 | (34, 14) | L |
-| 2 | (20, 1) | D |
-| 3 | (20, 18) | U |
+| 1 | (194, 134) | L |
+| 2 | (100, 1) | D |
+| 3 | (100, 138) | U |
 
 A célula inicial de cada moto já conta como rastro.
+
+**Elementos do Mapa 2:**
+- **Obstáculos:** células intransponíveis geradas proceduralmente (colisão = `WALL`)
+- **Boost pads:** ao passar, a moto ganha velocidade extra por alguns ciclos (move 2 células/ciclo)
+- **Portais:** pares de células ligadas; ao entrar em um, a moto sai no outro mantendo a direção
+- **Limite de rastro:** rastro máximo de `MAX_TRAIL_LENGTH_MAPA2` células; células mais antigas desaparecem
 
 **Algoritmo do ciclo (normativo, executado só pelo host).** Todas as decisões usam o estado do *início* do ciclo, portanto não dependem da ordem dos jogadores:
 
@@ -358,7 +386,7 @@ A célula inicial de cada moto já conta como rastro.
    - `WALL`: o alvo está fora da arena.
    - `TRAIL`: o alvo está ocupado por qualquer rastro (de motos vivas ou eliminadas, e inclui a célula atual de cada moto, o que também elimina trocas de posição frente a frente).
    - `HEAD`: duas ou mais motos têm o mesmo alvo; **todas** são eliminadas.
-   - `DISC`: desconexão detectada (ver seção 15), aplicada antes de calcular o movimento do ciclo.
+   - `DISC`: desconexão detectada (ver seção 16), aplicada antes de calcular o movimento do ciclo.
 4. **Movimento.** As motos que sobreviveram entram no alvo e a célula passa a ser rastro. Motos eliminadas **não avançam**; seus rastros anteriores permanecem.
 5. **Fim.** Se restarem 1 moto viva, ela vence (`WIN`). Se restarem 0 (as últimas foram eliminadas no mesmo ciclo), é `DRAW`.
 
@@ -379,6 +407,8 @@ O resultado do ciclo é publicado como um **registro de ciclo** (campo `recs` da
 | `LEAVE_MATCH` | (nenhum) | Sai da partida em que está (antes de iniciar). |
 | `START_MATCH` | (nenhum) | Só o criador. Exige ≥ 3 jogadores. |
 | `MATCH_END` | `winner` (pid ou `null` em empate) | Host informa o fim da partida. Opcional e melhor esforço: só se a conexão com o lobby ainda estiver aberta. |
+| `HOST_MIGRATED` | `match_id`, `host_slot`, `epoch` | Novo host informa ao lobby que assumiu a partida (após eleição). |
+| `INTEGRITY_PROOF` | `nonce`, `bundle_hash`, `hmac`, `files` | Resposta ao desafio de integridade do lobby (HMAC do manifesto de arquivos). |
 | `PING` / `PONG` | (nenhum) | Verificação de vida, nos dois sentidos. |
 
 ### Lobby → Jogador
@@ -392,6 +422,8 @@ O resultado do ciclo é publicado como um **registro de ciclo** (campo `recs` da
 | `PLAYER_JOINED` / `PLAYER_LEFT` | `slot`, `name` | Mudança na sala em que o jogador está. |
 | `MATCH_CANCELLED` | `reason` | Partida cancelada (ex.: criador saiu antes do início). |
 | `MATCH_START` | `match_id`, `host_slot` (=0), `config` `{width, height, tick_ms}`, `players`: lista de `{slot, name, host, port}` | Início. Contém tudo o necessário para a fase UDP. |
+| `INTEGRITY_CHALLENGE` | `nonce` | Desafio de integridade: o jogador deve responder com `INTEGRITY_PROOF`. |
+| `INTEGRITY_OK` | (nenhum) | Verificação de integridade aprovada. |
 | `ERROR` | `code`, `msg` | Falha ao processar a requisição. |
 
 **Códigos de `ERROR`:** `BAD_FORMAT`, `UNKNOWN_TYPE`, `BAD_STATE`, `INVALID_PARAM`, `NAME_TAKEN`, `MATCH_NOT_FOUND`, `MATCH_FULL`, `MATCH_STARTED`, `NOT_CREATOR`, `NOT_ENOUGH_PLAYERS`.
@@ -408,7 +440,7 @@ Exemplo de `MATCH_START`:
 
 ## 10. Protocolo de aplicação: Partida (UDP)
 
-**Formato:** um objeto JSON UTF-8 por datagrama, no máximo **1200 bytes** (evita fragmentação IP). Campos comuns: `v` (versão, 1), `t` (tipo), `m` (`match_id`), `pid` (slot do remetente). Todo datagrama é validado antes de ser processado (seção 12).
+**Formato:** um objeto JSON UTF-8 por datagrama, no máximo **1200 bytes** (evita fragmentação IP). Campos comuns: `v` (versão, 1), `t` (tipo), `m` (`match_id`), `pid` (slot do remetente). Todo datagrama é validado antes de ser processado (seção 13).
 
 ### Mensagens
 
@@ -419,6 +451,9 @@ Exemplo de `MATCH_START`:
 | `INPUT` | peer → host | `pid`, `iseq` (inteiro crescente, a partir de 1), `dir` (`U`/`D`/`L`/`R`), `ack` (último ciclo aplicado, 0 se nenhum) | Direção desejada, **enviada em todo ciclo**, mesmo sem mudança. Serve como comando, confirmação e sinal de vida. |
 | `TICK` | host → peer | `recs`: lista de registros de ciclo (consecutivos, no máximo 8) | Resultados dos ciclos. Enviado a cada `tick_ms` **desde o `WELCOME`** até o fim: na espera dos demais jogadores e na contagem vai com `recs` vazio (sinal de vida). Durante o jogo, cada peer recebe a janela que corresponde ao seu `ack`. |
 | `ABORT` | host → peers | `reason` (`host saiu`, `host interrompido (Ctrl+C)` ou `jogadores insuficientes`) | Host encerra a partida de forma controlada. Enviado 3 vezes, com 50 ms entre elas, apenas a peers conectados. É melhor esforço: os peers também detectam por timeout. |
+| `ELECTION` | peer → peer | `pid`, `epoch`, `tick`, `alive` | Candidata-se a novo host; inclui último ciclo conhecido e se está vivo. |
+| `ELECTION_OK` | peer → peer | `pid`, `epoch`, `tick`, `alive` | Aceita candidatura do remetente (mesmo formato de `ELECTION`). |
+| `NEW_HOST` | peer → peer | `pid`, `epoch`, `tick` | Anuncia o novo host eleito; todos atualizam seu estado e passam a enviar `INPUT` para ele. |
 
 **Registro de ciclo** (elemento de `recs`):
 
@@ -458,11 +493,57 @@ O UDP não garante entrega, ordem nem ausência de duplicatas. O protocolo resol
 | `hello_deadline_ms` | 10000 ms | `timeouts` |
 | `peer_timeout_ms` | 3000 ms (30 `INPUT` seguidos perdidos) | `timeouts` |
 | `host_timeout_ms` | 3000 ms | `timeouts` (cliente) |
+| `election_timeout_ms` | 1500 ms | `timeouts` |
 | Janela de registros por `TICK` | 8 | constante `JANELA` |
 | Tamanho máximo do datagrama | 1200 bytes | constante `MAX_DATAGRAMA` |
 | Reajuste do relógio do ciclo | atraso maior que 5 ciclos | constante `TOLERANCIA_ATRASO` |
 
-## 11. Máquinas de estados
+## 11. Eleição de Host e Anti-Cheat
+
+### 11.1 Eleição de Host (Migração)
+
+Se o host original cai (processo morto, rede, `Q` ou `Ctrl+C`), os peers restantes iniciam uma **eleição determinística** para escolher um novo host. O processo:
+
+1. **Detecção**: peers param de receber `TICK` por `host_timeout_ms` (padrão 3 s).
+2. **Candidatura**: cada peer vivo envia `ELECTION` (broadcast UDP) com seu `pid`, `epoch` (incrementado a cada eleição), `tick` (último ciclo aplicado) e `alive` (bool).
+3. **Votação**: peers recebem `ELECTION` de outros, validam (origem, `match_id`, `epoch`, tipos) e respondem com `ELECTION_OK` se aceitam a prioridade do candidato.
+4. **Prioridade determinística** (maior tupla vence):
+   - Maior `tick` conhecido (continuidade de histórico)
+   - Vivo (`alive=True`) antes de espectador (`alive=False`)
+   - Menor `pid` como desempate
+5. **Anúncio**: o vencedor envia `NEW_HOST` com seu `pid`, `epoch` e `tick`. Todos atualizam o endereço do host e passam a enviar `INPUT` para ele.
+6. **Reconstrução de estado**: o novo host reconstrói o estado do jogo a partir do último `TICK` conhecido (até 8 ciclos de histórico) e continua a simulação.
+
+O `epoch` evita eleições concorrentes: apenas a eleição com maior `epoch` é considerada válida. Se houver empate de `epoch`, a prioridade acima decide.
+
+### 11.2 Anti-Cheat (Integridade de Código)
+
+O sistema implementa verificação de integridade em duas camadas:
+
+#### Verificação Local (Obrigatória, na inicialização)
+- Ao iniciar, `main.py` calcula HMAC-SHA256 de todos os arquivos `.py` do projeto (exceto `__pycache__`, `logs/`, `tmp/`, `.git/`, `.venv/`) usando uma chave derivada do próprio código-fonte.
+- Compara com `integrity_manifest.json` (gerado na build/entrega). Se divergir, o processo aborta com código 1.
+- Não pode ser desativado (`anticheat.enabled` não afeta esta verificação).
+
+#### Verificação Remota (Opcional, via Lobby)
+- Configurada por `anticheat.strict_lobby = true`.
+- Lobby envia `INTEGRITY_CHALLENGE` com `nonce` aleatório.
+- Jogador responde com `INTEGRITY_PROOF` contendo:
+  - `nonce` (eco)
+  - `bundle_hash` (hash do manifesto)
+  - `hmac` (HMAC-SHA256 do `nonce + bundle_hash` com chave secreta derivada do manifesto)
+  - `files` (lista de arquivos e hashes individuais)
+- Lobby verifica o HMAC e compara com manifesto conhecido. Se falhar, desconecta o jogador.
+
+**Chaves HMAC**: A chave secreta é derivada do manifesto de integridade (arquivos + hashes), não do código-fonte bruto. Isso impede que um atacante com acesso ao repositório forge a prova sem conhecer o manifesto oficial de entrega.
+
+### 11.3 Códigos de `ERROR` Adicionais
+
+Além dos códigos da seção 9:
+- `INTEGRITY_FAILED`: prova de integridade inválida ou arquivo modificado
+- `ELECTION_CONFLICT`: eleição com `epoch` inválido ou conflitante
+
+## 12. Máquinas de estados
 
 ### Sessão com o lobby (lado do lobby, por conexão TCP)
 
@@ -485,7 +566,7 @@ stateDiagram-v2
 | `CONNECTED` | `REGISTER`, `PONG` | `ERROR BAD_STATE` |
 | `REGISTERED` | `LIST_MATCHES`, `CREATE_MATCH`, `JOIN_MATCH`, `PONG` | `ERROR BAD_STATE` |
 | `IN_ROOM` | `LEAVE_MATCH`, `START_MATCH` (criador), `LIST_MATCHES`, `PONG` | `ERROR BAD_STATE` |
-| `IN_GAME` | `MATCH_END` (host, opcional), `HOST_MIGRATED` | ignorada. O lobby **não** envia `PING` a quem está em partida; um pedido de menu (`LIST_MATCHES`, `CREATE_MATCH` ou `JOIN_MATCH`) devolve o jogador ao menu |
+| `IN_GAME` | `MATCH_END` (host, opcional), `HOST_MIGRATED`, `INTEGRITY_PROOF` | ignorada. O lobby **não** envia `PING` a quem está em partida; um pedido de menu (`LIST_MATCHES`, `CREATE_MATCH` ou `JOIN_MATCH`) devolve o jogador ao menu |
 
 ### Jogador comum (peer ≠ host) durante a partida
 
@@ -527,7 +608,7 @@ stateDiagram-v2
 - `ENDING`: reenvia o registro final apenas a quem ainda não confirmou, até todos confirmarem ou o `peer_timeout_ms` acabar. A tecla `Q` aqui só interrompe a espera: o resultado real da partida é preservado.
 - `ABORTED`: o host saiu antes do fim da partida (`Q` ou `Ctrl+C`) ou nenhum peer apareceu. Envia `ABORT` e encerra.
 
-## 12. Mensagens inválidas, inesperadas ou ausentes
+## 13. Mensagens inválidas, inesperadas ou ausentes
 
 ### UDP (partida)
 
@@ -572,7 +653,7 @@ Nunca se responde com erro a UDP inválido: isso evitaria amplificação e *loop
 | Cliente sem responder `PING` por `lobby_dead_ms` | Lobby fecha e remove o jogador (se estava em sala, notifica com `PLAYER_LEFT`). |
 | Lobby sem resposta a uma requisição (jogador) | Jogador reexibe o menu e permite tentar de novo; após `lobby_dead_ms` sem nenhum dado, considera o lobby indisponível. |
 
-## 13. Escolha do protocolo de transporte
+## 14. Escolha do protocolo de transporte
 
 **Lobby: TCP.** O tráfego é esporádico (registro, listar, entrar), exige entrega e ordem (não faz sentido perder um `JOIN_MATCH` ou receber `MATCH_START` antes do `PLAYER_JOINED`) e o fechamento da conexão é um indicador natural de que o jogador saiu. O custo extra do TCP é irrelevante nessa frequência.
 
@@ -584,7 +665,7 @@ Nunca se responde com erro a UDP inválido: isso evitaria amplificação e *loop
 
 **Custo/limitação assumida:** a lógica de confiabilidade fica no código do grupo. Sem *congestion control*, o que é aceitável nessa escala (4 jogadores, pacotes < 1200 bytes, poucas dezenas de datagramas/s).
 
-## 14. Consistência de estado
+## 15. Consistência de estado
 
 **Requisito:** todos os jogadores devem chegar ao mesmo resultado (quais motos colidiram, em que ciclo e quem venceu).
 
@@ -600,9 +681,9 @@ Nunca se responde com erro a UDP inválido: isso evitaria amplificação e *loop
 | Complexidade | Baixa | Alta |
 | Ponto único de falha | Sim (o host) | Não |
 
-O ponto único de falha é aceito pelo enunciado, desde que a falha do host encerre a partida de forma controlada (seção 15). A principal desvantagem é a **latência**: a direção de um peer leva até meio RTT para chegar ao host e o resultado leva outro meio RTT para voltar. Em LAN isso é inferior a 1 ciclo (100 ms). O host joga com atraso zero, uma vantagem conhecida e documentada.
+O ponto único de falha é aceito pelo enunciado, desde que a falha do host encerre a partida de forma controlada (seção 16). A principal desvantagem é a **latência**: a direção de um peer leva até meio RTT para chegar ao host e o resultado leva outro meio RTT para voltar. Em LAN isso é inferior a 1 ciclo (100 ms). O host joga com atraso zero, uma vantagem conhecida e documentada.
 
-## 15. Tolerância a falhas
+## 16. Tolerância a falhas
 
 | Falha | Detecção | Comportamento |
 |-------|----------|---------------|
@@ -614,14 +695,15 @@ O ponto único de falha é aceito pelo enunciado, desde que a falha do host ence
 | **Peer eliminado no jogo e depois some** | Host: sem `INPUT` | Nenhum `DISC` falso: só se elimina quem ainda está vivo. |
 | **Último `TICK` perdido** | Host: `ack` do peer menor que o último ciclo | O host reenvia o registro final até confirmar (`ENDING`). |
 | **Host sai voluntariamente** (`Q` ou `Ctrl+C`) antes do fim | Ação do usuário | `ABORT` (3 vezes) aos peers conectados, em qualquer fase. Depois do fim da partida, só para de esperar e o resultado real é preservado. |
-| **Host cai sem avisar** (processo morto, rede) | Peers: sem `TICK` por `host_timeout_ms` (3 s) | Cada peer encerra a partida de forma **controlada** (`HOST_LOST`): mostra mensagem, para de enviar e volta ao menu. Não há eleição de novo host. |
+| **Host cai sem avisar** (processo morto, rede) | Peers: sem `TICK` por `host_timeout_ms` (3 s) | Peers iniciam **eleição de novo host** (seção 11.1). Se eleição suceder, partida continua com novo host; se falhar (ex.: só 1 peer vivo), encerra com `HOST_LOST`. |
 | **`ABORT` perdido** | Peers: sem `TICK` por `host_timeout_ms` | O mesmo caminho da queda do host: o `ABORT` só acelera o aviso. |
 | **Perda de pacotes UDP** | `ack` atrasado no host | Recuperação automática pela janela de registros dos `TICK`. |
 | **Peer lento** (mas vivo) | `ack` atrasando | Recebe até 8 ciclos por datagrama para se atualizar. Se parar de enviar `INPUT` por 3 s, é tratado como desconectado. |
+| **Integridade de código violada** | Verificação local (inicialização) ou desafio do lobby | Processo aborta imediatamente (local) ou lobby desconecta jogador (remoto). Partida continua sem o jogador trapaceiro. |
 
-Nenhum jogador fica travado indefinidamente: todo estado de espera tem um prazo (`hello_deadline_ms`, `peer_timeout_ms`, `host_timeout_ms`).
+Nenhum jogador fica travado indefinidamente: todo estado de espera tem um prazo (`hello_deadline_ms`, `peer_timeout_ms`, `host_timeout_ms`, `election_timeout_ms`).
 
-## 16. Cenários de teste
+## 17. Cenários de teste
 
 Registrar logs/capturas de cada cenário no relatório técnico. O critério de aprovação é sempre o mesmo: **todos os processos terminam com o mesmo resultado e as mesmas eliminações, nos mesmos ciclos.**
 
@@ -632,7 +714,7 @@ Registrar logs/capturas de cada cenário no relatório técnico. O critério de 
 | 3 | **Empate** | Últimos vivos eliminados no mesmo ciclo | `end: DRAW` em todos |
 | 4 | **Desconexão de peer** | `kill -9` em um jogador no meio da partida | Após ~3 s o host publica `DISC`; os demais continuam |
 | 5 | **Falha do lobby** | Encerrar o lobby com a partida em andamento | A partida segue até o fim sem interrupção |
-| 6 | **Falha do host** | `kill -9` no host (jogador 0) | Em ~3 s os demais encerram a partida de forma controlada |
+| 6 | **Falha do host com eleição** | `kill -9` no host (jogador 0) com ≥2 peers vivos | Em ~3 s os peers elegem novo host; partida continua e termina normalmente |
 | 7 | **Saída voluntária do host** | `Q` na contagem, `Q` no jogo e `Ctrl+C` no jogo | Os peers recebem o `ABORT` na hora, com o motivo |
 | 8 | **Perda de pacotes e atraso** | `sim` no host: 20% de perda, depois 20% com 80 ms de atraso | Jogo segue e todos terminam com o mesmo resultado |
 | 9 | **Último `TICK` perdido** | Um peer descarta os `TICK` que carregam o fim | O host insiste e o peer recebe o resultado (ou o host desiste depois do prazo) |
@@ -640,6 +722,10 @@ Registrar logs/capturas de cada cenário no relatório técnico. O critério de 
 | 11 | **Mensagens inválidas** | Enviar datagramas/linhas malformados (ex.: `echo '{"x":1}' \| nc -u host 6001`; `nc host 5000`) | UDP descartado; TCP responde `ERROR`; nada trava |
 | 12 | **Máquinas diferentes** | Lobby e jogadores em máquinas distintas da mesma rede | Mesmo comportamento do cenário 1 |
 | 13 | **Cancelamento na sala** | Criador sai antes de iniciar | `MATCH_CANCELLED` para os demais |
+| 14 | **Eleição de host** | Host cai (`kill -9`) com 3 peers vivos; um peer tem `tick` maior | Peer com maior `tick` vence; `NEW_HOST` broadcast; partida continua |
+| 15 | **Anti-cheat local** | Modificar um arquivo `.py` do projeto antes de rodar | Processo aborta na inicialização com erro de integridade |
+| 16 | **Anti-cheat remoto (strict_lobby)** | `anticheat.strict_lobby=true`, jogador envia `INTEGRITY_PROOF` inválido | Lobby desconecta jogador com `INTEGRITY_FAILED` |
+| 17 | **Mapa 2 (obstáculos, boost, portais)** | Partida com arena 200×140 (padrão) | Obstáculos causam `WALL`, boost pads dão velocidade extra, portais teletransportam |
 
 ### Testes do módulo do host (sem o lobby)
 
@@ -663,7 +749,7 @@ Quando um peer não conecta, o que olhar:
 | `sem WELCOME` e o log do host não mostra nada | Os pacotes não chegam: firewall, IP do host errado ou rede que isola os clientes. Testar com `nc -u -l 6001` no host e `nc -u IP 6001` no peer |
 | O peer recebe o `WELCOME` e depois `host sumiu` | O firewall **do peer** bloqueia o UDP de volta |
 
-## 17. Decisões de projeto e limitações
+## 18. Decisões de projeto e limitações
 
 **Decisões**
 
@@ -672,26 +758,34 @@ Quando um peer não conecta, o que olhar:
 - Relógio do ciclo monotônico, agendando cada ciclo a partir do anterior, para que um atraso pontual não se acumule.
 - Fim confiável (`ENDING`) e sinal de vida desde o `WELCOME`, para que nem o último `TICK` perdido nem um peer lento deixem alguém sem o resultado ou desistindo.
 - Saída controlada do host (`ABORT` em rajada de 3, espaçada), com o timeout do cliente como garantia.
+- **Eleição de host determinística** (seção 11.1): prioridade por `tick` conhecido > vivo > menor `pid`, com `epoch` para evitar conflitos.
+- **Anti-cheat em duas camadas** (seção 11.2): verificação local obrigatória (HMAC do manifesto) + desafio-resposta opcional via lobby.
+- **Mapa 2 padrão** (200×140): obstáculos, boost pads, portais e limite de rastro para gameplay mais rico.
 - JSON como formato de mensagem: legível para depuração e permitido pelo enunciado. Em contrapartida, ocupa mais bytes que um formato binário; ainda assim, os datagramas ficam bem abaixo de 1200 bytes.
 - Configuração do jogo (arena, velocidade) centralizada no lobby e entregue em `MATCH_START`, para que todos os participantes usem valores idênticos.
+- HMAC para autenticação UDP preparado em `protocol.py` (funções `compute_udp_hmac`, `verify_udp_hmac`, `add_hmac_to_msg`), pendente de distribuição de `session_key` via `MATCH_START`.
 
 **Limitações conhecidas**
 
-- Se o host cair, a partida termina (sem eleição de novo host).
-- O host tem latência zero em relação aos demais.
+- **Eleição de host**: se o host cair e houver apenas 1 peer vivo, a partida termina (não há com quem eleger). Com ≥2 peers, a eleição prossegue.
+- O host tem latência zero em relação aos demais (vantagem conhecida).
 - **Janela contra atraso da rede.** O `ack` que o host conhece está sempre uma ida e volta atrasado, e a janela cobre 8 ciclos (800 ms). Com atraso de ida e volta menor que isso, tudo funciona. Medimos com atraso simulado: 1,2 s de ida e volta deixa os peers atrasados, mas eles terminam com o resultado certo; com 2 s, eles não alcançam o host antes de ele encerrar. Em rede local o atraso é de poucos milissegundos. A saída seria aumentar a janela (cabem cerca de 14 registros em 1200 bytes) ou compactar o formato.
 - **O fim não tem garantia absoluta.** O host nunca tem certeza de que um peer soube o resultado: se todos os reenvios se perderem, ele desiste depois do prazo (é o problema dos dois generais). Com 30% de perda, perder 8 `TICK` seguidos é cerca de 0,007%.
-- Sem autenticação nem proteção contra um host malicioso; a validação de origem por `host:port` protege apenas contra interferência acidental.
-- Sem controle de congestionamento, o que é aceitável nesta escala.
+- Anti-cheat remoto depende de `anticheat.strict_lobby=true` e manifesto oficial; sem isso, só a verificação local atua.
+- Sem controle de congestionamento UDP, o que é aceitável nesta escala (4 jogadores, pacotes < 1200 bytes, poucas dezenas de datagramas/s).
 - Se um peer trocar de direção duas vezes dentro do mesmo ciclo, só a última direção válida é considerada.
 - O processo do jogador trata a partida em um único laço e não atende o TCP do lobby durante ela.
 - Sem suporte a NAT/Internet; o alvo é uma rede local.
+- HMAC UDP não ativado por falta de distribuição segura de `session_key` (exigiria TLS no lobby ou troca de chaves Diffie-Hellman).
 
 **Principais dificuldades encontradas**
 
 - *Host:* a deriva do relógio ao dormir um intervalo fixo por ciclo; o último datagrama perdido, que deixava um peer sem o resultado; um peer lento que desistia durante a espera dos demais (só apareceu ao testar com IPs diferentes); a validação de origem, que exige que cada peer envie do mesmo socket em que escuta; e o conflito entre `print` e a tela do terminal, resolvido com log em arquivo.
+- *Eleição:* convergência determinística entre peers com estados ligeiramente diferentes (rede, timing); reconstrução de estado a partir de histórico parcial (`TICK` com janela de 8).
+- *Anti-cheat:* geração de manifesto reproduzível; deriva de hashes entre ambientes; HMAC sem chave secreta compartilhada de forma segura.
+- *Mapa 2:* geração procedural determinística de obstáculos/boosts/portais sincronizada entre todos os peers via seed do `MATCH_START`.
 
-## 18. Equipe
+## 19. Equipe
 
 | Nome | Matrícula | Responsabilidades |
 |------|-----------|-------------------|
