@@ -28,18 +28,24 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from peer.gfx.ascii_post import AsciiPostFX
+from peer.gfx.bench import DEFAULT_NAMES, gerar_partida_sintetica
 from peer.gfx.bikes import BikeManager
 from peer.gfx.camera import CameraRig
 from peer.gfx.fx import FxManager
 from peer.gfx.hud import Hud
-from peer.gfx.palette import BG_COLOR, QUALITY_LEVELS, player_color
+from peer.gfx.motion import MotionModel
+from peer.gfx.palette import BG_COLOR, QUALITY_LEVELS, WALL_COLOR, player_color
 from peer.gfx.scene import ArenaScene
 from peer.gfx.state import (
+    EVENT_ELIMINATED,
+    EVENT_END,
     PHASE_PLAYING,
     BikeState,
     FrameState,
     Pose,
 )
+from peer.gfx.timeline import Timeline
 from peer.gfx.trails import TrailManager
 
 
@@ -412,6 +418,148 @@ def run_qa(
         base.destroy()
 
 
+def run_ascii_qa(
+    quality: str = "high",
+    out_dir: str = "docs/img",
+    backend: str = "auto",
+) -> dict:
+    """Captura pares ANTES/DEPOIS dos 4 momentos de partida com `AsciiPostFX`."""
+    os.makedirs(out_dir, exist_ok=True)
+    base, used_backend = _open_offscreen_base(backend=backend)
+    scene = bikes = trails = fx = camera = hud = post = None
+    outputs: dict[str, str] = {}
+
+    try:
+        base.disableMouse()
+        base.setBackgroundColor(*BG_COLOR, 1.0)
+        if getattr(base, "camLens", None) is not None:
+            base.camLens.setMinFov(47.0)
+            base.camLens.setNear(0.05)
+            base.camLens.setFar(1200.0)
+
+        width, height = 40, 20
+        welcome, registros = gerar_partida_sintetica(width=width, height=height)
+        tick_ms = int(welcome.get("tick_ms", 60))
+        timeline = Timeline(tick_ms=tick_ms)
+        motion = MotionModel(tick_ms=tick_ms)
+
+        scene = ArenaScene(base, width, height, quality=quality)
+        bikes = BikeManager(base, scene, quality=quality)
+        trails = TrailManager(base, scene, quality=quality)
+        camera = CameraRig(base, scene)
+        fx = FxManager(base, scene, quality=quality, on_shake=camera.shake)
+        hud = Hud(base, quality=quality)
+        post = AsciiPostFX(preset=quality, enabled=False)
+        post.setup(base, base.render, base.cam)
+
+        t_sim = 100.0
+        timeline.reset(width, height, welcome["players"], tick_ms=tick_ms, countdown_ms=2600, t_welcome=t_sim, now=t_sim)
+        timeline.set_meta(my_pid=0, names=DEFAULT_NAMES, status="", result=None, confirming=False, now=t_sim)
+        f0 = timeline.sample(t_sim)
+        motion.reset(f0)
+        for pid in f0.bikes:
+            bikes.spawn(pid, player_color(pid))
+        trails.reset(width, height)
+
+        sim_dt = 1.0 / 60.0
+        reg_idx = 0
+        next_push_t = t_sim + 18 * sim_dt
+        saved: set[str] = set()
+        post_elim = 0
+
+        def _cap_pair(tag: str, slug: str) -> None:
+            p_bef = os.path.join(out_dir, f"ascii_post_{slug}_before.png")
+            p_aft = os.path.join(out_dir, f"ascii_post_{slug}_after.png")
+            post.set_params(enabled=False)
+            _capture_png(base, p_bef)
+            post.set_params(enabled=True)
+            _capture_png(base, p_aft)
+            post.set_params(enabled=False)
+            outputs[f"{tag}_before"] = p_bef
+            outputs[f"{tag}_after"] = p_aft
+            saved.add(tag)
+
+        for i in range(260):
+            t_sim += sim_dt
+            if i >= 18 and reg_idx < len(registros) and t_sim >= next_push_t:
+                timeline.push_record(registros[reg_idx], now=t_sim)
+                reg_idx += 1
+                next_push_t = t_sim + (tick_ms / 1000.0) * 0.9
+
+            frame = timeline.sample(now=t_sim)
+            poses = motion.update(frame, sim_dt)
+            saw_elim = False
+            for ev in frame.events:
+                if ev.kind == EVENT_ELIMINATED and ev.pid is not None:
+                    saw_elim = True
+                    bikes.kill(ev.pid, ev.reason)
+                    trails.on_eliminated(ev.pid)
+                    if ev.cell is not None:
+                        wx, wy = scene.grid_to_world(ev.cell[0], ev.cell[1])
+                        fx.explode(ev.pid, (wx, wy), player_color(ev.pid), ev.reason)
+                        scene.flash((wx, wy), player_color(ev.pid), strength=1.0)
+                elif ev.kind == EVENT_END and ev.result is not None:
+                    winner = ev.result.get("winner") if isinstance(ev.result, dict) else None
+                    if winner is not None and winner in frame.bikes:
+                        c = frame.bikes[winner].cell
+                        wx, wy = scene.grid_to_world(c[0], c[1])
+                        fx.celebrate(winner, (wx, wy), player_color(winner))
+                    else:
+                        fx.celebrate(None, (0.0, 0.0), WALL_COLOR)
+
+            scene.set_bike_lights(bikes.active_bike_lights(frame))
+            scene.update(sim_dt, frame)
+            bikes.apply(poses, frame=frame, dt=sim_dt, camera_mode=camera.mode)
+            trails.update(poses, frame)
+            fx.update(sim_dt)
+            camera.update(sim_dt, frame, poses)
+            hud.set_camera_mode(camera.mode)
+            hud.update(frame, sim_dt)
+            base.taskMgr.step()
+
+            if i == 3 and "01" not in saved:
+                camera.set_mode("CHASE")
+                camera.update(0.1, frame, poses)
+                base.camera.setPos(0.0, -16.0, 6.8)
+                base.camera.lookAt(0.0, 0.0, 0.4)
+                hud.set_camera_mode("OVERVIEW")
+                hud.update(frame, 0.0)
+                base.taskMgr.step()
+                _cap_pair("01", "01_arena_vazia")
+            elif i >= 72 and frame.tick >= 16 and "02" not in saved and not saw_elim:
+                camera.set_mode("CHASE")
+                for _ in range(6):
+                    camera.update(0.05, frame, poses)
+                hud.set_camera_mode("CHASE")
+                hud.update(frame, 0.0)
+                base.taskMgr.step()
+                _cap_pair("02", "02_meio_partida")
+            if saw_elim and "03" not in saved:
+                post_elim = 1
+            elif post_elim > 0 and "03" not in saved:
+                post_elim += 1
+                if post_elim >= 3:
+                    camera.set_mode("CHASE")
+                    camera.update(0.05, frame, poses)
+                    base.taskMgr.step()
+                    _cap_pair("03", "03_explosao")
+            if frame.phase == "ENDED" and "04" not in saved:
+                camera.set_mode("CHASE")
+                camera.update(0.05, frame, poses)
+                base.camera.setPos(0.0, -15.0, 6.2)
+                base.camera.lookAt(0.0, 0.0, 0.6)
+                base.taskMgr.step()
+                _cap_pair("04", "04_tela_final")
+                break
+
+        return {"backend": used_backend, "quality": quality, "outputs": outputs}
+    finally:
+        for obj in (post, hud, fx, trails, bikes, camera, scene):
+            if obj is not None:
+                obj.destroy()
+        base.destroy()
+
+
 def main(argv: list[str] | None = None) -> int:
     """Ponto de entrada CLI da cabine de QA visual offscreen."""
     parser = argparse.ArgumentParser(description="Renderiza prancha 2x2 de QA visual do DualNode 3D")
@@ -419,14 +567,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", default="tmp")
     parser.add_argument("--prefix", default="qa_v2")
     parser.add_argument("--backend", choices=("auto", "headlessgl", "tinydisplay"), default="auto")
+    parser.add_argument("--ascii-post", choices=("on", "off"), default="on")
+    parser.add_argument("--ascii-qa", action="store_true", help="gera pares ANTES/DEPOIS dos 4 momentos ASCII")
     args = parser.parse_args(argv)
 
-    metrics = run_qa(
-        quality=args.quality,
-        out_dir=args.out_dir,
-        prefix=args.prefix,
-        backend=args.backend,
-    )
+    if args.ascii_qa:
+        metrics = run_ascii_qa(quality=args.quality, out_dir=args.out_dir, backend=args.backend)
+    else:
+        metrics = run_qa(
+            quality=args.quality,
+            out_dir=args.out_dir,
+            prefix=args.prefix,
+            backend=args.backend,
+        )
     print(json.dumps(metrics, indent=2))
     return 0
 

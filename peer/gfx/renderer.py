@@ -13,6 +13,7 @@ import logging
 import os
 import time
 
+from peer.gfx.ascii_post import AsciiPostFX, QUALITY_PRESETS, parse_ascii_post_flag
 from peer.gfx.bikes import BikeManager
 from peer.gfx.bridge import (
     MSG_CLOSE,
@@ -191,6 +192,15 @@ def run_renderer(conn, options: dict | None = None) -> None:
         screenshot_tick_raw, None, "DUALNODE_SCREENSHOT_TICK", logger, min_val=0
     )
     screenshot_phase = opts.get("screenshot_phase") or os.environ.get("DUALNODE_SCREENSHOT_PHASE")
+    ascii_post_opt = opts.get("ascii_post")
+    ascii_post_enabled = parse_ascii_post_flag(
+        ascii_post_opt if ascii_post_opt is not None else os.environ.get("DUALNODE_ASCII_POST"),
+        default=True,
+    )
+    hud_ascii = bool(opts.get("hud_ascii")) or _env_flag("DUALNODE_HUD_ASCII")
+    ascii_preset = str(opts.get("ascii_preset") or quality).lower()
+    if ascii_preset not in QUALITY_PRESETS:
+        ascii_preset = "medium"
 
     base = None
     closed_sent = False
@@ -200,6 +210,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
     fx = None
     camera = None
     hud = None
+    ascii_post = None
 
     def enviar_seguro(msg: dict) -> bool:
         try:
@@ -232,6 +243,12 @@ def run_renderer(conn, options: dict | None = None) -> None:
         camera = CameraRig(base, scene)
         fx = FxManager(base, scene, quality=quality, on_shake=camera.shake)
         hud = Hud(base, quality=quality)
+        ascii_post = AsciiPostFX(
+            preset=ascii_preset,
+            enabled=ascii_post_enabled,
+            hud_ascii=hud_ascii,
+        )
+        ascii_post.setup(base, base.render, base.cam)
         input_filter = InputFilter()
 
         running = True
@@ -251,6 +268,19 @@ def run_renderer(conn, options: dict | None = None) -> None:
 
         def on_button_down(btn_name: str) -> None:
             nonlocal running
+            btn_norm = str(btn_name or "").strip().lower()
+            if btn_norm in ("f2", "f3", "f4"):
+                if not input_filter.accept_event(btn_name):
+                    return
+                if ascii_post is not None:
+                    if btn_norm == "f2":
+                        logger.info("AsciiPostFX alternado: enabled=%s", ascii_post.toggle())
+                    elif btn_norm == "f3":
+                        logger.info("AsciiPostFX preset: %s", ascii_post.cycle_preset())
+                    elif btn_norm == "f4":
+                        logger.info("AsciiPostFX rampa: %s", ascii_post.cycle_ramp())
+                return
+
             my_dir = None
             if (
                 ultimo_frame is not None
@@ -290,6 +320,10 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 props = win.getProperties()
                 if props is not None and not props.getForeground():
                     input_filter.reset()
+                if ascii_post is not None and hasattr(win, "getXSize") and hasattr(win, "getYSize"):
+                    w, h = int(win.getXSize()), int(win.getYSize())
+                    if w > 0 and h > 0:
+                        ascii_post.resize(w, h)
             except (AttributeError, RuntimeError):
                 pass
 
@@ -346,11 +380,15 @@ def run_renderer(conn, options: dict | None = None) -> None:
 
                     dim_mudou = w > 0 and h > 0 and (w != scene.width or h != scene.height)
                     if dim_mudou:
+                        if ascii_post is not None:
+                            ascii_post.destroy()
                         scene.destroy()
                         scene = ArenaScene(base, w, h, quality=quality)
                         trails.scene = scene
                         fx.scene = scene
                         camera.set_scene(scene)
+                        if ascii_post is not None:
+                            ascii_post.setup(base, base.render, base.cam)
                     elif reset_tick == 0:
                         camera.set_scene(scene)
 
@@ -493,7 +531,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
         logger.exception("Erro fatal no loop do renderizador 3D")
         closed_sent = enviar_seguro(make_closed("renderer_error"))
     finally:
-        for obj in (hud, fx, trails, bikes, camera, scene):
+        for obj in (ascii_post, hud, fx, trails, bikes, camera, scene):
             if obj is not None:
                 try:
                     obj.destroy()
