@@ -56,8 +56,14 @@ class TestMapKeyOverviewEBasicos(unittest.TestCase):
                     self.assertEqual(map_key(tecla, my_dir=my_dir, camera_mode=cam), "QUIT")
 
     def test_any_keys_para_wait_key(self):
-        for tecla in ("space", "enter", "return", "k", "1", "backspace"):
+        for tecla in ("enter", "return", "k", "1", "backspace"):
             self.assertEqual(map_key(tecla), "ANY")
+
+    def test_fire_keys(self):
+        for tecla in ("space", " SPACE ", "f", "F"):
+            for cam in ("OVERVIEW", "CHASE", "CINEMATIC", "SPECTATE"):
+                for my_dir in (None, "U", "D", "L", "R"):
+                    self.assertEqual(map_key(tecla, my_dir=my_dir, camera_mode=cam), "FIRE")
 
     def test_ignora_up_repeat_mouse_modificadores_e_atalhos_ui(self):
         ignoradas = [
