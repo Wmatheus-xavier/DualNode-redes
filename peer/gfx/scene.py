@@ -18,13 +18,20 @@ import math
 import random
 from dataclasses import dataclass
 
-from common.game_logic import posicoes_iniciais
+from common.game_logic import (
+    MAX_ACTIVE_BULLETS,
+    gerar_powerups_arena,
+    posicoes_iniciais,
+    powerup_pickup_radius,
+)
 from peer.gfx.palette import (
     BG_COLOR,
     CELL_SIZE,
+    DIR_HEADING,
     FLOOR_COLOR,
     GRID_COLOR,
     MAIN_CAM_BIT,
+    POWERUP_COLORS,
     QUALITY_LEVELS,
     REFL_CAM_BIT,
     WALL_COLOR,
@@ -959,6 +966,13 @@ class ArenaScene:
         self._mapa2_portals_np = None
         if self.width == 200 and self.height == 140:
             self._build_mapa2_features()
+
+        # Super poderes (totens flutuantes) e pool de balas
+        self._powerup_root = None
+        self._powerup_nodes: dict[tuple[int, int], tuple] = {}
+        self._bullet_root = None
+        self._bullet_pool: list = []
+        self._build_powerups_and_bullets()
 
         self._identity_mat4 = Mat4.identMat()
         self._sync_frame_state(dt=0.0, frame=None)
@@ -2428,6 +2442,147 @@ class ArenaScene:
         self._mapa2_portals_np = portal_root
         self._mapa2_portal_shader = portal_shader
 
+    def _build_powerups_and_bullets(self) -> None:
+        """Constroi totens 3D dos super poderes e pool pré-alocado de balas."""
+        from panda3d.core import (
+            ColorBlendAttrib,
+            Geom,
+            GeomNode,
+            GeomTriangles,
+            GeomVertexData,
+            GeomVertexFormat,
+            GeomVertexWriter,
+            TransparencyAttrib,
+        )
+
+        def _make_octahedron(nome: str, rad: float, hz: float) -> Geom:
+            vd = GeomVertexData(nome, GeomVertexFormat.getV3c4(), Geom.UHStatic)
+            vw = GeomVertexWriter(vd, "vertex")
+            cw = GeomVertexWriter(vd, "color")
+            verts = [
+                (0.0, 0.0, hz),
+                (rad, 0.0, 0.0),
+                (0.0, rad, 0.0),
+                (-rad, 0.0, 0.0),
+                (0.0, -rad, 0.0),
+                (0.0, 0.0, -hz),
+            ]
+            for idx, v in enumerate(verts):
+                vw.addData3(*v)
+                cw.addData4(1.0, 1.0, 1.0, 0.92 if idx in (0, 5) else 0.78)
+            tris = GeomTriangles(Geom.UHStatic)
+            for a, b, c in (
+                (0, 1, 2), (0, 2, 3), (0, 3, 4), (0, 4, 1),
+                (5, 2, 1), (5, 3, 2), (5, 4, 3), (5, 1, 4),
+            ):
+                tris.addVertices(a, b, c)
+            geom = Geom(vd)
+            geom.addPrimitive(tris)
+            return geom
+
+        def _make_halo_quad(nome: str, half_ext: float) -> Geom:
+            vd = GeomVertexData(nome, GeomVertexFormat.getV3c4(), Geom.UHStatic)
+            vw = GeomVertexWriter(vd, "vertex")
+            cw = GeomVertexWriter(vd, "color")
+            for vx, vy in (
+                (-half_ext, -half_ext),
+                (half_ext, -half_ext),
+                (half_ext, half_ext),
+                (-half_ext, half_ext),
+            ):
+                vw.addData3(vx, vy, 0.015)
+                cw.addData4(1.0, 1.0, 1.0, 0.30)
+            tris = GeomTriangles(Geom.UHStatic)
+            tris.addVertices(0, 1, 2)
+            tris.addVertices(0, 2, 3)
+            geom = Geom(vd)
+            geom.addPrimitive(tris)
+            return geom
+
+        def _make_bolt_geom(nome: str) -> Geom:
+            vd = GeomVertexData(nome, GeomVertexFormat.getV3c4(), Geom.UHStatic)
+            vw = GeomVertexWriter(vd, "vertex")
+            cw = GeomVertexWriter(vd, "color")
+            verts = [
+                (0.0, 0.36, 0.0),
+                (-0.085, 0.04, 0.0),
+                (0.0, 0.04, 0.085),
+                (0.085, 0.04, 0.0),
+                (0.0, 0.04, -0.085),
+                (0.0, -0.36, 0.0),
+            ]
+            for idx, v in enumerate(verts):
+                vw.addData3(*v)
+                cw.addData4(1.0, 1.0, 1.0, 0.98 if idx == 0 else 0.72)
+            tris = GeomTriangles(Geom.UHStatic)
+            for a, b, c in (
+                (0, 1, 2), (0, 2, 3), (0, 3, 4), (0, 4, 1),
+                (5, 2, 1), (5, 3, 2), (5, 4, 3), (5, 1, 4),
+            ):
+                tris.addVertices(a, b, c)
+            geom = Geom(vd)
+            geom.addPrimitive(tris)
+            return geom
+
+        p_map = gerar_powerups_arena(self.width, self.height)
+        self._powerup_root = self.root.attachNewNode("arena_powerups")
+        self._powerup_root.setLightOff()
+        self._powerup_root.setTwoSided(True)
+        self._powerup_root.setTransparency(TransparencyAttrib.M_alpha)
+        self._powerup_root.setDepthWrite(False)
+        self._powerup_root.setBin("transparent", 13)
+        self._powerup_root.setAttrib(
+            ColorBlendAttrib.make(
+                ColorBlendAttrib.M_add,
+                ColorBlendAttrib.O_incoming_alpha,
+                ColorBlendAttrib.O_one,
+            )
+        )
+
+        p_radius = powerup_pickup_radius(self.width, self.height)
+        halo_ext = (1.40 if p_radius > 0 else 0.52) * CELL_SIZE
+        octa_geom = _make_octahedron("powerup_octa_geom", 0.30 * CELL_SIZE, 0.42)
+        halo_geom = _make_halo_quad("powerup_halo_geom", halo_ext)
+
+        for idx, ((gx, gy), kind) in enumerate(sorted(p_map.items())):
+            wx, wy = self.grid_to_world(gx, gy)
+            t_root = self._powerup_root.attachNewNode(f"totem_{gx}_{gy}")
+            t_root.setPos(wx, wy, 0.0)
+            cr, cg, cb = POWERUP_COLORS.get(kind, (1.0, 1.0, 1.0))
+            t_root.setColorScale(cr, cg, cb, 0.96)
+
+            halo_gn = GeomNode(f"totem_halo_{gx}_{gy}")
+            halo_gn.addGeom(halo_geom)
+            halo_np = t_root.attachNewNode(halo_gn)
+            halo_np.hide(self.refl_mask)
+
+            gem_gn = GeomNode(f"totem_gem_{gx}_{gy}")
+            gem_gn.addGeom(octa_geom)
+            gem_np = t_root.attachNewNode(gem_gn)
+            gem_np.setPos(0.0, 0.0, 0.44)
+            self._powerup_nodes[(gx, gy)] = (t_root, gem_np, idx * 0.9)
+
+        self._bullet_root = self.root.attachNewNode("arena_bullets")
+        self._bullet_root.setLightOff()
+        self._bullet_root.setTwoSided(True)
+        self._bullet_root.setTransparency(TransparencyAttrib.M_alpha)
+        self._bullet_root.setDepthWrite(False)
+        self._bullet_root.setBin("transparent", 14)
+        self._bullet_root.setAttrib(
+            ColorBlendAttrib.make(
+                ColorBlendAttrib.M_add,
+                ColorBlendAttrib.O_incoming_alpha,
+                ColorBlendAttrib.O_one,
+            )
+        )
+        bolt_geom = _make_bolt_geom("plasma_bolt_geom")
+        for b_idx in range(MAX_ACTIVE_BULLETS):
+            b_gn = GeomNode(f"plasma_bolt_{b_idx}")
+            b_gn.addGeom(bolt_geom)
+            b_np = self._bullet_root.attachNewNode(b_gn)
+            b_np.hide()
+            self._bullet_pool.append(b_np)
+
     def _register_sync_task(self) -> None:
         task_mgr = getattr(self.base, "taskMgr", None)
         if task_mgr is not None:
@@ -2594,6 +2749,49 @@ class ArenaScene:
                 alpha_scale = 0.22
             self._spawn_pads_np.setColorScale(1.0, 1.0, 1.0, alpha_scale)
 
+        # Atualiza totens de super poderes e pool de balas
+        if self._powerup_nodes:
+            p_map = getattr(frame, "powerups", None) if frame is not None else None
+            bob_base = 0.44 + 0.07 * math.sin(self._elapsed * 3.4)
+            rot_base = (self._elapsed * 72.0) % 360.0
+            for pos, (node, gem, phase_off) in self._powerup_nodes.items():
+                if node.isEmpty() or gem.isEmpty():
+                    continue
+                if p_map is not None:
+                    if pos not in p_map:
+                        if not node.isHidden():
+                            node.hide()
+                        continue
+                    if node.isHidden():
+                        node.show()
+                    kind = p_map[pos]
+                    cr, cg, cb = POWERUP_COLORS.get(kind, (1.0, 1.0, 1.0))
+                    node.setColorScale(cr, cg, cb, 0.96)
+                gem.setZ(bob_base + 0.05 * math.sin(self._elapsed * 3.4 + phase_off))
+                gem.setH((rot_base + phase_off * 40.0) % 360.0)
+
+        if self._bullet_pool:
+            active_bullets = getattr(frame, "bullets", ()) if frame is not None else ()
+            for idx, bnode in enumerate(self._bullet_pool):
+                if bnode.isEmpty():
+                    continue
+                if idx < len(active_bullets):
+                    owner, gx, gy, bdir, _ttl = active_bullets[idx]
+                    wx, wy = self.grid_to_world(gx, gy)
+                    bnode.setPos(wx, wy, 0.30)
+                    bnode.setH(float(DIR_HEADING.get(bdir, 270.0)))
+                    pr, pg, pb = player_color(int(owner))
+                    bnode.setColorScale(
+                        min(1.0, 0.55 + 0.45 * pr),
+                        min(1.0, 0.45 + 0.55 * pg),
+                        min(1.0, 0.25 + 0.75 * pb),
+                        1.0,
+                    )
+                    if bnode.isHidden():
+                        bnode.show()
+                elif not bnode.isHidden():
+                    bnode.hide()
+
         self._sync_camera_dependent_state()
 
     # -----------------------------------------------------------------------
@@ -2744,7 +2942,7 @@ class ArenaScene:
         self._bike_lights.clear()
 
         # Mapa 2.0 cleanup
-        for attr in ('_mapa2_obstacles_np', '_mapa2_lightning_np', '_mapa2_abyss_rim_np', '_mapa2_boost_pads_np', '_mapa2_portals_np'):
+        for attr in ('_mapa2_obstacles_np', '_mapa2_lightning_np', '_mapa2_abyss_rim_np', '_mapa2_boost_pads_np', '_mapa2_portals_np', '_powerup_root', '_bullet_root'):
             np = getattr(self, attr, None)
             if np is not None and not np.isEmpty():
                 try:
@@ -2752,6 +2950,8 @@ class ArenaScene:
                 except Exception as exc:
                     log.debug("Erro ao remover %s: %s", attr, exc)
             setattr(self, attr, None)
+        self._powerup_nodes.clear()
+        self._bullet_pool.clear()
         self._mapa2_boost_shader = None
         self._mapa2_portal_shader = None
 
