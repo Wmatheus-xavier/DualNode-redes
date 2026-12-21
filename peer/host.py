@@ -132,8 +132,9 @@ class Host:
         self.novo_host_externo = None
         # Quantos ciclos ainda reanunciar NEW_HOST para peers sem INPUT após migração
         self._anuncios_restantes = 5 if self.migrado else 0
-        # Última direção apertada pelo teclado do host
+        # Última direção apertada pelo teclado do host e pedido de disparo
         self.dir_host = dir_inicial
+        self.fire_host = False
         self.quer_sair = False
 
         if self.migrado:
@@ -248,9 +249,11 @@ class Host:
         # Zera o "visto por último" de todo mundo, senão o tempo que passou na
         # contagem poderia contar como silêncio e gerar timeout injusto
         agora = time.monotonic()
+        self.fire_host = False
         for j in self.jog.values():
             if j["conectado"]:
                 j["visto"] = agora
+            j["fire_pending"] = False
         return proximo
 
     def _descartar(self, addr, motivo):
@@ -479,8 +482,12 @@ class Host:
         # Confere se os campos são do tipo certo. O isinstance(v, bool) é porque
         # em Python True/False também contam como int e não queremos isso.
         iseq, d, ack = msg.get("iseq"), msg.get("dir"), msg.get("ack")
+        fseq = msg.get("fseq")
         if any(isinstance(v, bool) or not isinstance(v, int) for v in (iseq, ack)) or ack < 0:
             log.debug("INPUT de pid %s com iseq/ack inválido: %s", pid, msg)
+            return
+        if fseq is not None and (isinstance(fseq, bool) or not isinstance(fseq, int) or fseq < 0):
+            log.debug("INPUT de pid %s com fseq inválido: %s", pid, msg)
             return
         if d not in ("U", "D", "L", "R"):
             log.debug("INPUT de pid %s com direção inválida: %r", pid, d)
@@ -494,6 +501,9 @@ class Host:
         j["iseq"] = iseq
         j["dir"] = d
         j["visto"] = time.monotonic()
+        if fseq is not None and fseq > j["fseq"]:
+            j["fseq"] = fseq
+            j["fire_pending"] = True
         # O ack só pode crescer, e nunca passar do que o host realmente já gerou.
         # Isso protege contra um peer mandando ack absurdo.
         j["ack"] = max(j["ack"], min(ack, len(self.historico)))
@@ -590,15 +600,20 @@ class Host:
 
     def _ler_teclado(self):
         # Lê o teclado do host sem travar o loop.
-        # "QUIT" pede pra sair, qualquer outra tecla vira a direção do host.
+        # "QUIT" pede pra sair, "FIRE" dispara bala, direção atualiza dir_host.
 
         if self.ui is None:
             return
         tecla = self.ui.poll_input()
         if tecla == "QUIT":
             self.quer_sair = True
+        elif tecla == "FIRE":
+            self.fire_host = True
         elif tecla is not None:
             self.dir_host = tecla
+        consume_fire = getattr(self.ui, "consume_fire", None)
+        if callable(consume_fire) and consume_fire():
+            self.fire_host = True
 
     def _executar_ciclo(self):
         # Um ciclo completo do jogo. Devolve o "end" do registro (None se a
@@ -611,8 +626,16 @@ class Host:
         desejadas = {pid: j["dir"] for pid, j in self.jog.items() if j["dir"] is not None}
         if self.dir_host is not None:
             desejadas[self.meu_pid] = self.dir_host
+        disparos = set()
+        for pid, j in self.jog.items():
+            if j.get("fire_pending"):
+                disparos.add(pid)
+                j["fire_pending"] = False
+        if self.fire_host:
+            disparos.add(self.meu_pid)
+            self.fire_host = False
         # Aqui o jogo realmente anda um passo
-        registro = step(self.jogo, desejadas, self.a_eliminar, n)
+        registro = step(self.jogo, desejadas, self.a_eliminar, n, disparos=disparos)
         self.jogo = aplicar_registro(self.jogo, registro)
         # Os desconectados já foram tratados neste ciclo, então limpa a lista
         self.a_eliminar = set()
@@ -688,6 +711,8 @@ class Host:
                 "dir": None,
                 "ack": 0,
                 "visto": None,
+                "fseq": 0,
+                "fire_pending": False,
             }
             self.addr_para_pid[addr] = pid
         log.info("Jogadores: %s", self.jog)
