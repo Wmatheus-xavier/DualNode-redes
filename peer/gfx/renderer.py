@@ -29,7 +29,7 @@ from peer.gfx.fx import FxManager
 from peer.gfx.hud import Hud
 from peer.gfx.inputmap import InputFilter
 from peer.gfx.motion import MotionModel
-from peer.gfx.palette import BG_COLOR, WALL_COLOR, player_color
+from peer.gfx.palette import BG_COLOR, POWERUP_COLORS, WALL_COLOR, player_color
 from peer.gfx.scene import ArenaScene
 from peer.gfx.state import EVENT_END, PHASE_ENDED
 from peer.gfx.timeline import Timeline
@@ -279,6 +279,8 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 return
 
             if cmd is not None:
+                if cmd == "FIRE" and ultimo_frame is not None and ultimo_frame.phase == PHASE_ENDED:
+                    cmd = "ANY"
                 enviar_seguro(make_key(cmd))
                 if cmd == "QUIT":
                     running = False
@@ -340,6 +342,15 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         result=msg.get("result"),
                         countdown_ms=msg.get("countdown_ms"),
                         t_welcome=msg.get("t_welcome"),
+                        powerups=msg.get("powerups"),
+                        powerup_respawns=msg.get("powerup_respawns"),
+                        speed_timers=msg.get("speed_timers"),
+                        ghost_timers=msg.get("ghost_timers"),
+                        ammo=msg.get("ammo"),
+                        shoot_cooldowns=msg.get("shoot_cooldowns"),
+                        bullets=msg.get("bullets"),
+                        boost_timers=msg.get("boost_timers"),
+                        portal_cooldowns=msg.get("portal_cooldowns"),
                     )
                     if last_my_pid is not None or last_names:
                         timeline.set_meta(my_pid=last_my_pid, names=last_names)
@@ -418,6 +429,19 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 wx, wy = scene.grid_to_world(impact_xy[0], impact_xy[1])
                 fx.explode(pid, (wx, wy), player_color(pid), reason)
                 scene.flash((wx, wy), player_color(pid), strength=1.0)
+
+            # Impactos de balas e coleta de super poderes
+            for owner, hx, hy, _kind in getattr(frame, "bullet_hits", ()):
+                wx, wy = scene.grid_to_world(hx, hy)
+                col = player_color(int(owner))
+                fx.emit_bullet_hit((wx, wy), col)
+                scene.flash((wx, wy), col, strength=0.65)
+
+            for _ppid, px, py, kind in getattr(frame, "powerups_picked", ()):
+                wx, wy = scene.grid_to_world(px, py)
+                col = POWERUP_COLORS.get(kind, (1.0, 1.0, 1.0))
+                fx.emit_powerup_pickup((wx, wy), col)
+                scene.flash((wx, wy), col, strength=0.75)
 
             # Celebração de fim de partida
             for ev in frame.events:
