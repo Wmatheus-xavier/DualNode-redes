@@ -351,6 +351,13 @@ class RibbonBuilder:
         if len(self._points) > self._polylines[-1]:
             self._polylines.append(len(self._points))
 
+    @property
+    def last_point(self) -> tuple[float, float] | None:
+        """Último ponto da polilinha atual, ou None se estiver vazia."""
+        if len(self._points) > self._polylines[-1]:
+            return self._points[-1]
+        return None
+
     def push_polyline(self, pts: list[tuple[float, float]]) -> None:
         """Adiciona uma sequência completa de pontos como polilinha isolada."""
         if not pts:
@@ -771,6 +778,7 @@ class _PlayerTrail:
         self.intensity = 1.0
         self.pending_single_cell: tuple[int, int] | None = None
         self.rebuilt_unoriented = False
+        self.last_cut_tick: int = -1
 
         self._capacity_points = DEFAULT_MAX_POINTS
         self._vdata = GeomVertexData(
@@ -807,6 +815,7 @@ class _PlayerTrail:
         self.intensity = 1.0
         self.pending_single_cell = None
         self.rebuilt_unoriented = False
+        self.last_cut_tick = -1
         self.builder.reset(color=color)
         self._tris.clearVertices()
         self.builder.clear_dirty()
@@ -1059,9 +1068,11 @@ class TrailManager:
 
         # Mapa 2.0: conjunto de pids que usaram portal neste frame
         portal_pids = set()
-        if frame is not None and hasattr(frame, 'portals_used'):
-            for p_data in frame.portals_used:
+        if frame is not None:
+            for p_data in getattr(frame, "portals_used", ()):
                 portal_pids.add(int(p_data[0]))
+            for w_data in getattr(frame, "wraps_used", ()):
+                portal_pids.add(int(w_data[0]))
 
         max_trail_world = (
             max(1.0, (MAX_TRAIL_LENGTH_MAPA2 - 0.5 - TAIL_OFFSET)) * CELL_SIZE
@@ -1094,13 +1105,19 @@ class TrailManager:
                     track.builder.snap_tip_to_tail(twx, twy)
                     track.sync_gpu()
 
-            # Mapa 2.0: se usou portal neste frame, inicia nova polilinha (corte limpo do rastro)
-            if pid in portal_pids:
+            # Mapa 2.0: se usou portal/wrap neste tick, inicia nova polilinha uma única vez (corte limpo)
+            if pid in portal_pids and (frame is None or track.last_cut_tick != frame.tick):
                 track.builder.start_polyline()
+                if frame is not None:
+                    track.last_cut_tick = frame.tick
 
             if pose.alive:
                 tail_gx, tail_gy = emission_point_grid(pose, TAIL_OFFSET)
                 twx, twy = self._grid_to_world(tail_gx, tail_gy)
+
+                prev_pt = track.builder.last_point
+                if prev_pt is not None and math.hypot(twx - prev_pt[0], twy - prev_pt[1]) > 5.0 * CELL_SIZE:
+                    track.builder.start_polyline()
 
                 # Se é o primeiro frame após célula inicial única, ancora da borda traseira
                 # da célula inicial até a traseira da moto para cobrir a célula de spawn.
