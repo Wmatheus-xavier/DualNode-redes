@@ -111,6 +111,14 @@ def _normalize_event(event_name: str | None) -> tuple[str, str]:
     return nome, kind
 
 
+def fire_key_base(event_name: str | None) -> str | None:
+    """Retorna a tecla base de disparo (`'space'` ou `'f'`) para down/up/repeat, ou None."""
+    base, kind = _normalize_event(event_name)
+    if kind in ("down", "up", "repeat") and base in _FIRE_KEYS:
+        return base
+    return None
+
+
 def map_ui_action(event_name: str | None) -> str | None:
     """Mapeia atalhos locais do renderizador (`C`, `TAB`, `F3`, `M`).
 
@@ -269,6 +277,7 @@ class InputFilter:
 __all__ = [
     "InputFilter",
     "UI_ACTION_KEYS",
+    "fire_key_base",
     "map_key",
     "map_ui_action",
 ]

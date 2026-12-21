@@ -26,6 +26,7 @@ import logging
 import math
 
 from common.game_logic import (
+    BULLET_PICKUP_AMMO,
     DELTA,
     INITIAL_AMMO,
     MAX_TRAIL_LENGTH_MAPA2,
@@ -69,7 +70,7 @@ REASON_TEXT = {
 }
 
 POWERUP_LABELS = {
-    "BULLET": "+3 BALAS",
+    "BULLET": f"+{BULLET_PICKUP_AMMO} BALAS",
     "SPEED": "SUPER VELOCIDADE",
     "GHOST": "SEM COLISAO",
 }
@@ -683,7 +684,7 @@ class TerminalUI:
             linha += 1
         linha += 1
         self._put(linha, px, "W/A/S/D ou setas: virar"[:PANEL_WIDTH])
-        self._put(linha + 1, px, "Espaco/F: atirar | Q: sair"[:PANEL_WIDTH])
+        self._put(linha + 1, px, "Espaco/F: metralhadora | Q: sair"[:PANEL_WIDTH])
         linha += 3
         for ev in view.events:
             self._put(linha, px, ev[:PANEL_WIDTH])

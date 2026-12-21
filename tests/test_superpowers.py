@@ -162,19 +162,27 @@ class TestBulletsAndRespawn(unittest.TestCase):
         st["cells"] = {(5, 10): 0, (14, 10): 1}
         st["trails"] = {0: [(5, 10)], 1: [(14, 10)]}
 
-        # Dispara no ciclo 1 e tenta disparar de novo no ciclo 2 (em cooldown)
+        # Modo metralhadora (cooldown 0): dispara em ciclos consecutivos até acabar munição
+        self.assertEqual(gl.BULLET_COOLDOWN_TICKS, 0)
         rec1 = gl.step(st, {0: "R", 1: "R"}, set(), 1, disparos=[0])
         st = gl.aplicar_registro(st, rec1)
         self.assertEqual(st["ammo"][0], gl.INITIAL_AMMO - 1)
         self.assertEqual(len(rec1["bullets_fired"]), 1)
-        self.assertEqual(st["shoot_cooldowns"][0], gl.BULLET_COOLDOWN_TICKS)
+        self.assertEqual(st["shoot_cooldowns"][0], 0)
 
         rec2 = gl.step(st, {0: "R", 1: "R"}, set(), 2, disparos=[0])
         st = gl.aplicar_registro(st, rec2)
-        self.assertNotIn("bullets_fired", rec2)
-        self.assertEqual(st["ammo"][0], gl.INITIAL_AMMO - 1)
+        self.assertEqual(len(rec2["bullets_fired"]), 1)
+        self.assertEqual(st["ammo"][0], gl.INITIAL_AMMO - 2)
+        self.assertEqual(len(rec2["bullets"]), 2)
 
-        # Avança ciclo 3 -> bala atinge moto 1 em (17, 10)
+        # Sem munição não dispara mais
+        st_sem = copy.deepcopy(st)
+        st_sem["ammo"][0] = 0
+        rec_empty = gl.step(st_sem, {0: "R", 1: "R"}, set(), 3, disparos=[0])
+        self.assertNotIn("bullets_fired", rec_empty)
+
+        # Avança ciclo 3 -> primeira bala atinge moto 1 em (17, 10)
         rec3 = gl.step(st, {0: "R", 1: "R"}, set(), 3)
         st = gl.aplicar_registro(st, rec3)
         self.assertIn([1, "BULLET"], rec3["el"])
@@ -214,7 +222,7 @@ class TestBulletsAndRespawn(unittest.TestCase):
         st = gl.novo_estado(40, 20, [0, 1])
         pos_totem = (8, 10)
         st["powerups"] = {pos_totem: "BULLET"}
-        st["ammo"][0] = 5
+        st["ammo"][0] = gl.MAX_AMMO - 2
         st["heads"][0] = (7, 10)
         st["dirs"][0] = "R"
         st["heads"][1] = (30, 15)
@@ -225,7 +233,7 @@ class TestBulletsAndRespawn(unittest.TestCase):
         rec = gl.step(st, {0: "R", 1: "L"}, set(), 1)
         st = gl.aplicar_registro(st, rec)
         self.assertEqual(rec["powerups_picked"], [[0, 8, 10, "BULLET"]])
-        self.assertEqual(st["ammo"][0], gl.MAX_AMMO)  # cap em 6
+        self.assertEqual(st["ammo"][0], gl.MAX_AMMO)  # cap em MAX_AMMO (40)
         self.assertNotIn(pos_totem, st["powerups"])
         self.assertEqual(st["powerup_respawns"][pos_totem], (gl.POWERUP_RESPAWN_TICKS, "SPEED"))
 
@@ -262,15 +270,21 @@ class TestAntiCheatAndElectionSuperpowers(unittest.TestCase):
         res1 = ac.verify_record(rec1)
         self.assertTrue(res1.ok, res1.reason)
 
-        # Tentativa de forjar bala extra pelo host no mesmo cooldown -> BALA_INVALIDA
+        # Rajada consecutiva (metralhadora) aceita pelo anti-cheat
+        rec2 = gl.step(st, {0: "R", 1: "L"}, set(), 2, disparos=[0])
+        st = gl.aplicar_registro(st, rec2)
+        res2 = ac.verify_record(rec2)
+        self.assertTrue(res2.ok, res2.reason)
+
+        # Tentativa de forjar bala extra pelo host (sem corresponder à simulação) -> BALA_INVALIDA
         rec_fake_fire = {
-            "n": rec1["n"] + 1,
+            "n": rec2["n"] + 1,
             "mv": [[0, st["heads"][0][0] + 1, st["heads"][0][1]],
                    [1, st["heads"][1][0] - 1, st["heads"][1][1]]],
             "el": [],
             "end": None,
             "bullets_fired": [0],
-            "bullets": list(rec1["bullets"]),
+            "bullets": list(rec2["bullets"]),
         }
         res_bad_fire = ac.verify_record(rec_fake_fire)
         self.assertFalse(res_bad_fire.ok)
@@ -278,7 +292,7 @@ class TestAntiCheatAndElectionSuperpowers(unittest.TestCase):
 
         # Tentativa de forjar coleta de powerup -> POWERUP_INVALIDO
         rec_fake_pu = {
-            "n": rec1["n"] + 1,
+            "n": rec2["n"] + 1,
             "mv": [[0, st["heads"][0][0] + 1, st["heads"][0][1]],
                    [1, st["heads"][1][0] - 1, st["heads"][1][1]]],
             "el": [],

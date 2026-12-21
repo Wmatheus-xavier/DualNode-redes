@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import logging
 import math
 
+from common.game_logic import BULLET_PICKUP_AMMO
 from peer.gfx.ascii_textures import stamp_glyph_bgra
 from peer.gfx.palette import POWERUP_COLORS, REASON_LABELS, player_color
 from peer.gfx.state import (
@@ -49,7 +50,7 @@ _SHORT_REASON_TAG = {
 }
 
 _POWERUP_FEED_LABELS = {
-    "BULLET": "+3 BALAS",
+    "BULLET": f"+{BULLET_PICKUP_AMMO} BALAS",
     "SPEED": "VELOCIDADE 3X",
     "GHOST": "SEM COLISÃO",
 }
@@ -133,8 +134,8 @@ def controls_hint_text(phase: str, camera_mode: str, my_alive: bool = True) -> s
     if not my_alive or cam == "SPECTATE":
         return "TAB: trocar moto  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
     if cam == "CHASE":
-        return "A/D ou Esq/Dir: girar  |  Espaço/F: tiro  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
-    return "WASD / Setas: mover  |  Espaço/F: tiro  |  C: Chase  |  F3: debug  |  Q/Esc: sair"
+        return "A/D ou Esq/Dir: girar  |  Espaço/F: metralhadora  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
+    return "WASD / Setas: mover  |  Espaço/F: metralhadora  |  C: Chase  |  F3: debug  |  Q/Esc: sair"
 
 
 def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
