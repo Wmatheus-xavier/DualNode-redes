@@ -242,8 +242,11 @@ def welcome(match_id, state, countdown_ms, integrity=None, pid=None):
     return msg
 
 
-def input_msg(match_id, pid, iseq, direcao, ack):
-    return _base("INPUT", m=match_id, pid=pid, iseq=iseq, dir=direcao, ack=ack)
+def input_msg(match_id, pid, iseq, direcao, ack, fseq=None):
+    msg = _base("INPUT", m=match_id, pid=pid, iseq=iseq, dir=direcao, ack=ack)
+    if fseq is not None and not isinstance(fseq, bool) and int(fseq) > 0:
+        msg["fseq"] = int(fseq)
+    return msg
 
 
 def tick(match_id, recs, pid=None):
