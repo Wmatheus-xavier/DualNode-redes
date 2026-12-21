@@ -488,6 +488,40 @@ class FxSimulation:
                 )
             return (0.80, color, 0.55)
 
+        if motivo == "BULLET":
+            self._spawn_ring(wx, wy, 3.2, color, 0.38)
+            count = max(20, int(round(48 * self.burst_scale)))
+            for i in range(count):
+                ang = self._rng.uniform(0.0, math.tau)
+                spd = self._rng.uniform(3.4, 11.2)
+                vz = self._rng.uniform(1.8, 8.4)
+                shape = SHAPE_SPARK if i % 3 != 0 else SHAPE_CUBE
+                mix_w = 0.72 if i % 3 == 0 else 0.38
+                pr = min(1.0, r * (1.0 - mix_w) + 1.00 * mix_w)
+                pg = min(1.0, g * (1.0 - mix_w) + 0.52 * mix_w)
+                pb = min(1.0, b * (1.0 - mix_w) + 0.18 * mix_w)
+                sz = self._rng.uniform(0.022, 0.044) if shape == SHAPE_SPARK else self._rng.uniform(0.012, 0.024)
+                self._spawn_particle(
+                    shape=shape,
+                    x=wx + self._rng.uniform(-0.14, 0.14),
+                    y=wy + self._rng.uniform(-0.14, 0.14),
+                    z=self._rng.uniform(0.12, 0.38),
+                    vx=math.cos(ang) * spd,
+                    vy=math.sin(ang) * spd,
+                    vz=vz,
+                    gravity=12.0,
+                    drag=0.45,
+                    bounce=0.35,
+                    size=sz,
+                    end_size=0.004,
+                    r=pr,
+                    g=pg,
+                    b=pb,
+                    max_age=self._rng.uniform(0.40, 0.88),
+                    base_alpha=0.90,
+                )
+            return (1.35, (1.0, 0.55, 0.25), 0.90)
+
         # TRAIL (padrão): chuva energética de micro-estilhaços 3D + agulhas de plasma
         count = max(18, int(round(44 * self.burst_scale)))
         for i in range(count):
@@ -661,6 +695,76 @@ class FxSimulation:
                 b=1.00 if is_arc else 0.16,
                 max_age=self._rng.uniform(0.28, 0.46),
                 flicker_hz=28.0,
+                base_alpha=0.92,
+            )
+        return count
+
+    def emit_bullet_hit(
+        self,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float] = (1.0, 0.35, 0.15),
+    ) -> int:
+        """Emite centelhas e pequeno anel de impacto quando uma bala atinge algo."""
+        wx, wy = float(world_xy[0]), float(world_xy[1])
+        r, g, b = float(color[0]), float(color[1]), float(color[2])
+        self._spawn_ring(wx, wy, 1.5, color, 0.22)
+        count = max(8, int(round(16 * self.burst_scale)))
+        for i in range(count):
+            ang = self._rng.uniform(0.0, math.tau)
+            spd = self._rng.uniform(2.2, 6.5)
+            shape = SHAPE_SPARK if i % 2 == 0 else SHAPE_TRI
+            self._spawn_particle(
+                shape=shape,
+                x=wx + self._rng.uniform(-0.08, 0.08),
+                y=wy + self._rng.uniform(-0.08, 0.08),
+                z=self._rng.uniform(0.18, 0.36),
+                vx=math.cos(ang) * spd,
+                vy=math.sin(ang) * spd,
+                vz=self._rng.uniform(1.2, 4.5),
+                gravity=10.0,
+                drag=0.70,
+                bounce=0.30,
+                size=self._rng.uniform(0.018, 0.032),
+                end_size=0.004,
+                r=min(1.0, r * 0.65 + 0.35),
+                g=min(1.0, g * 0.65 + 0.35),
+                b=min(1.0, b * 0.65 + 0.35),
+                max_age=self._rng.uniform(0.18, 0.38),
+                base_alpha=0.90,
+            )
+        return count
+
+    def emit_powerup_pickup(
+        self,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float],
+    ) -> int:
+        """Emite anel ascendente e partículas ao coletar um totem de super poder."""
+        wx, wy = float(world_xy[0]), float(world_xy[1])
+        r, g, b = float(color[0]), float(color[1]), float(color[2])
+        self._spawn_ring(wx, wy, 2.2, color, 0.30)
+        count = max(10, int(round(20 * self.burst_scale)))
+        for i in range(count):
+            ang = (math.tau * i) / float(count)
+            rad = self._rng.uniform(0.12, 0.38)
+            self._spawn_particle(
+                shape=SHAPE_GLITCH if i % 3 == 0 else SHAPE_SPARK,
+                x=wx + math.cos(ang) * rad,
+                y=wy + math.sin(ang) * rad,
+                z=self._rng.uniform(0.12, 0.42),
+                vx=math.cos(ang) * self._rng.uniform(0.6, 2.2),
+                vy=math.sin(ang) * self._rng.uniform(0.6, 2.2),
+                vz=self._rng.uniform(2.5, 5.8),
+                gravity=-1.2,
+                drag=0.55,
+                bounce=0.0,
+                size=self._rng.uniform(0.022, 0.042),
+                end_size=0.005,
+                r=min(1.0, r * 0.75 + 0.25),
+                g=min(1.0, g * 0.75 + 0.25),
+                b=min(1.0, b * 0.75 + 0.25),
+                max_age=self._rng.uniform(0.32, 0.60),
+                flicker_hz=18.0,
                 base_alpha=0.92,
             )
         return count
@@ -1305,6 +1409,32 @@ class FxManager:
         if self._destroyed:
             return
         self.sim.emit_thruster_pulse(pid, world_xy, heading_deg, speed, color)
+
+    def emit_bullet_hit(
+        self,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float] = (1.0, 0.35, 0.15),
+    ) -> None:
+        """Emite faíscas e anel curto quando uma bala colide na arena."""
+        if self._destroyed:
+            return
+        self._sync_bounds()
+        self.sim.emit_bullet_hit(world_xy, color)
+        self._sync_particles_gpu()
+        self._sync_rings_and_beam_gpu()
+
+    def emit_powerup_pickup(
+        self,
+        world_xy: tuple[float, float],
+        color: tuple[float, float, float],
+    ) -> None:
+        """Emite pulso e partículas ao coletar um totem de super poder."""
+        if self._destroyed:
+            return
+        self._sync_bounds()
+        self.sim.emit_powerup_pickup(world_xy, color)
+        self._sync_particles_gpu()
+        self._sync_rings_and_beam_gpu()
 
     def celebrate(
         self,
