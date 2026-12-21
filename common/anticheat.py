@@ -25,6 +25,8 @@ from common import game_logic
 from common.game_logic import (
     DELTA,
     OPOSTO,
+    POWERUP_TYPES,
+    SUPER_SPEED_STEPS,
     avaliar_celula_estatica,
     celulas_cauda_liberadas,
     inferir_direcao_movimento,
@@ -33,7 +35,7 @@ from common.game_logic import (
 )
 
 DELTA_TO_DIR = {delta: d for d, delta in DELTA.items()}
-VALID_REASONS = ("WALL", "TRAIL", "HEAD", "DISC")
+VALID_REASONS = ("WALL", "TRAIL", "HEAD", "DISC", "BULLET")
 MAX_AUDIT_PLAYERS = 4
 
 
@@ -59,6 +61,16 @@ class AuditResult:
         }
 
 
+def _norm_bullets(bullets):
+    out = []
+    for b in bullets:
+        if isinstance(b, dict):
+            out.append((int(b["owner"]), int(b["x"]), int(b["y"]), str(b["dir"]), int(b["ttl"])))
+        else:
+            out.append((int(b[0]), int(b[1]), int(b[2]), str(b[3]), int(b[4])))
+    return out
+
+
 def _registros_equivalentes(sim, rec, mv_map, el_map):
     if {p: (x, y) for p, x, y in sim["mv"]} != mv_map:
         return False
@@ -71,6 +83,22 @@ def _registros_equivalentes(sim, rec, mv_map, el_map):
     if sim_portals != rec_portals:
         return False
     if sorted(sim.get("boosts_activated", ())) != sorted(rec.get("boosts_activated", ())):
+        return False
+    sim_pu = sorted((int(x[0]), int(x[1]), int(x[2]), str(x[3])) for x in sim.get("powerups_picked", ()))
+    rec_pu = sorted((int(x[0]), int(x[1]), int(x[2]), str(x[3])) for x in rec.get("powerups_picked", ()))
+    if sim_pu != rec_pu:
+        return False
+    if sorted(int(x) for x in sim.get("bullets_fired", ())) != sorted(int(x) for x in rec.get("bullets_fired", ())):
+        return False
+    if _norm_bullets(sim.get("bullets", ())) != _norm_bullets(rec.get("bullets", ())):
+        return False
+    sim_hits = sorted((int(x[0]), int(x[1]), int(x[2]), str(x[3])) for x in sim.get("bullet_hits", ()))
+    rec_hits = sorted((int(x[0]), int(x[1]), int(x[2]), str(x[3])) for x in rec.get("bullet_hits", ()))
+    if sim_hits != rec_hits:
+        return False
+    sim_wraps = sorted(tuple(int(v) for v in x) for x in sim.get("wraps_used", ()))
+    rec_wraps = sorted(tuple(int(v) for v in x) for x in rec.get("wraps_used", ()))
+    if sim_wraps != rec_wraps:
         return False
     return True
 
@@ -99,6 +127,13 @@ class RuntimeAntiCheat:
         self.max_trail_length = None
         self.boost_timers = {}
         self.portal_cooldowns = {}
+        self.speed_timers = {}
+        self.ghost_timers = {}
+        self.ammo = {}
+        self.shoot_cooldowns = {}
+        self.powerups = {}
+        self.powerup_respawns = {}
+        self.bullets = []
         self.obstacles = set()
         self.boost_pads = set()
         self.portals = {}
@@ -113,6 +148,13 @@ class RuntimeAntiCheat:
         self.max_trail_length = self._estado["max_trail_length"]
         self.boost_timers = self._estado["boost_timers"]
         self.portal_cooldowns = self._estado["portal_cooldowns"]
+        self.speed_timers = self._estado["speed_timers"]
+        self.ghost_timers = self._estado["ghost_timers"]
+        self.ammo = self._estado["ammo"]
+        self.shoot_cooldowns = self._estado["shoot_cooldowns"]
+        self.powerups = self._estado["powerups"]
+        self.powerup_respawns = self._estado["powerup_respawns"]
+        self.bullets = self._estado["bullets"]
         self.obstacles = self._estado["obstacles"]
         self.boost_pads = self._estado["boost_pads"]
         self.portals = self._estado["portals"]
@@ -270,14 +312,14 @@ class RuntimeAntiCheat:
                 player_id=omitidos[0],
             )
 
-        portal_teleports, erro_extras = self._extrair_portais_e_boosts(rec, n, mv_map)
+        portal_teleports, erro_extras = self._extrair_portais_e_boosts(rec, n, mv_map, vivos_antes)
         if erro_extras is not None:
             return None, erro_extras
 
         return (n, mv_map, el_map, vivos_antes, portal_teleports), None
 
-    def _extrair_portais_e_boosts(self, rec, n, mv_map):
-        """Valida estrutura de `portals_used` e `boosts_activated`."""
+    def _extrair_portais_e_boosts(self, rec, n, mv_map, vivos_antes):
+        """Valida estrutura de `portals_used`, `boosts_activated`, `powerups_picked`, balas e wraps."""
         portal_teleports = {}
         if "portals_used" in rec:
             raw_portals = rec["portals_used"]
@@ -307,7 +349,77 @@ class RuntimeAntiCheat:
                     return None, AuditResult(False, "BOOST_INVALIDO", f"Boost inconsistente para jogador {pid} no ciclo {n}", tick=n, player_id=pid)
                 vistos_boost.add(pid)
 
+        if "powerups_picked" in rec:
+            raw_pu = rec["powerups_picked"]
+            if not isinstance(raw_pu, list):
+                return None, AuditResult(False, "POWERUP_INVALIDO", f"Campo powerups_picked inválido no ciclo {n}", tick=n)
+            vistos_pu = set()
+            for item in raw_pu:
+                if not (isinstance(item, (list, tuple)) and len(item) == 4 and all(_is_int(v) for v in item[:3]) and item[3] in POWERUP_TYPES):
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"Entrada de powerup mal formada no ciclo {n}", tick=n)
+                pid, px, py, kind = item
+                if pid not in self.alive:
+                    return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"Powerup para jogador inexistente {pid}", tick=n, player_id=pid)
+                if pid not in mv_map or (px, py) in vistos_pu or self.powerups.get((px, py)) != kind:
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"Powerup inválido para jogador {pid} em ({px},{py}) no ciclo {n}", tick=n, player_id=pid)
+                vistos_pu.add((px, py))
+
+        if "bullets_fired" in rec:
+            raw_fired = rec["bullets_fired"]
+            if not isinstance(raw_fired, list):
+                return None, AuditResult(False, "BALA_INVALIDA", f"Campo bullets_fired inválido no ciclo {n}", tick=n)
+            vistos_f = set()
+            for pid in raw_fired:
+                if not _is_int(pid):
+                    return None, AuditResult(False, "BALA_INVALIDA", f"ID de disparo inválido no ciclo {n}", tick=n)
+                if pid not in self.alive:
+                    return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"Disparo de jogador inexistente {pid}", tick=n, player_id=pid)
+                if pid in vistos_f or pid not in vivos_antes or self.ammo.get(pid, 0) <= 0 or self.shoot_cooldowns.get(pid, 0) > 0:
+                    return None, AuditResult(False, "BALA_INVALIDA", f"Disparo ilegal de jogador {pid} no ciclo {n}", tick=n, player_id=pid)
+                vistos_f.add(pid)
+
+        if "bullets" in rec:
+            raw_bullets = rec["bullets"]
+            if not isinstance(raw_bullets, list):
+                return None, AuditResult(False, "BALA_INVALIDA", f"Campo bullets inválido no ciclo {n}", tick=n)
+            for item in raw_bullets:
+                if not (
+                    isinstance(item, (list, tuple))
+                    and len(item) == 5
+                    and _is_int(item[0])
+                    and _is_int(item[1])
+                    and _is_int(item[2])
+                    and item[3] in DELTA
+                    and _is_int(item[4])
+                    and item[0] in self.alive
+                    and 0 <= item[1] < self.width
+                    and 0 <= item[2] < self.height
+                    and item[4] > 0
+                ):
+                    return None, AuditResult(False, "BALA_INVALIDA", f"Bala mal formada no ciclo {n}", tick=n)
+
+        if "bullet_hits" in rec:
+            raw_hits = rec["bullet_hits"]
+            if not isinstance(raw_hits, list):
+                return None, AuditResult(False, "BALA_INVALIDA", f"Campo bullet_hits inválido no ciclo {n}", tick=n)
+            for item in raw_hits:
+                if not (isinstance(item, (list, tuple)) and len(item) == 4 and all(_is_int(v) for v in item[:3]) and item[3] in ("WALL", "BIKE")):
+                    return None, AuditResult(False, "BALA_INVALIDA", f"Impacto de bala mal formado no ciclo {n}", tick=n)
+
+        if "wraps_used" in rec:
+            raw_wraps = rec["wraps_used"]
+            if not isinstance(raw_wraps, list):
+                return None, AuditResult(False, "TELEPORTE", f"Campo wraps_used inválido no ciclo {n}", tick=n)
+            for item in raw_wraps:
+                if not (isinstance(item, (list, tuple)) and len(item) == 5 and all(_is_int(v) for v in item)):
+                    return None, AuditResult(False, "TELEPORTE", f"Wrap mal formado no ciclo {n}", tick=n)
+                if item[0] not in mv_map:
+                    return None, AuditResult(False, "TELEPORTE", f"Wrap de jogador ausente em mv no ciclo {n}", tick=n, player_id=item[0])
+
         return portal_teleports, None
+
+    def _is_ghost(self, pid):
+        return (self.ghost_timers.get(pid, 0) > 0) or (self.heads[pid] in self.obstacles)
 
     def _checar_celula_movimento(self, pid, pos, caudas_livres, n, msg_prefixo):
         motivo = avaliar_celula_estatica(
@@ -334,11 +446,13 @@ class RuntimeAntiCheat:
     def _diagnosticar_movimentos(self, n, mv_map, portal_teleports, caudas_livres):
         """Valida movimentos individuais e infere a direção efetiva de cada moto em `mv`."""
         mv_dirs = {}
-        alvos_mv = {}
+        alvos_mv_corporeos = {}
         for pid, (nx, ny) in mv_map.items():
             ox, oy = self.heads[pid]
             boost_ativo = self.boost_timers.get(pid, 0) > 0
-            passo_esperado = 2 if boost_ativo else 1
+            speed_ativo = self.speed_timers.get(pid, 0) > 0
+            ghost_ativo = self._is_ghost(pid)
+            passo_esperado = SUPER_SPEED_STEPS if speed_ativo else (2 if boost_ativo else 1)
 
             if pid in portal_teleports:
                 from_pos, to_pos = portal_teleports[pid]
@@ -354,7 +468,15 @@ class RuntimeAntiCheat:
                         f"Portal inexistente {from_pos} -> {to_pos} no ciclo {n}",
                         tick=n, player_id=pid,
                     )
-                nova_dir, passo = inferir_direcao_movimento((ox, oy), from_pos, allow_boost=boost_ativo)
+                nova_dir, passo = inferir_direcao_movimento(
+                    (ox, oy),
+                    from_pos,
+                    allow_boost=boost_ativo,
+                    allow_super_speed=speed_ativo,
+                    width=self.width,
+                    height=self.height,
+                    allow_wrap=ghost_ativo,
+                )
                 if nova_dir is None or passo != passo_esperado:
                     return None, None, AuditResult(
                         False, "PORTAL_INVALIDO",
@@ -367,17 +489,27 @@ class RuntimeAntiCheat:
                         f"Jogador {pid} fez inversão ilegal para entrar no portal no ciclo {n}",
                         tick=n, player_id=pid,
                     )
-                if passo == 2:
+                if not ghost_ativo:
                     ux, uy = DELTA[nova_dir]
-                    erro = self._checar_celula_movimento(pid, (ox + ux, oy + uy), caudas_livres, n, "boostou através de")
-                    if erro is not None:
-                        return None, None, erro
-                for celula in (from_pos, (nx, ny)):
-                    erro = self._checar_celula_movimento(pid, celula, caudas_livres, n, "atravessou")
-                    if erro is not None:
-                        return None, None, erro
+                    for k in range(1, passo):
+                        msg_p = "super-acelerou através de" if passo == 3 else "boostou através de"
+                        erro = self._checar_celula_movimento(pid, (ox + k * ux, oy + k * uy), caudas_livres, n, msg_p)
+                        if erro is not None:
+                            return None, None, erro
+                    for celula in (from_pos, (nx, ny)):
+                        erro = self._checar_celula_movimento(pid, celula, caudas_livres, n, "atravessou")
+                        if erro is not None:
+                            return None, None, erro
             else:
-                nova_dir, passo = inferir_direcao_movimento((ox, oy), (nx, ny), allow_boost=boost_ativo)
+                nova_dir, passo = inferir_direcao_movimento(
+                    (ox, oy),
+                    (nx, ny),
+                    allow_boost=boost_ativo,
+                    allow_super_speed=speed_ativo,
+                    width=self.width,
+                    height=self.height,
+                    allow_wrap=ghost_ativo,
+                )
                 if nova_dir is None or passo != passo_esperado:
                     return None, None, AuditResult(
                         False, "TELEPORTE",
@@ -390,52 +522,57 @@ class RuntimeAntiCheat:
                         f"Jogador {pid} fez inversão ilegal de 180° ({self.dirs[pid]} -> {nova_dir}) no ciclo {n}",
                         tick=n, player_id=pid,
                     )
-                if passo == 2:
+                if not ghost_ativo:
                     ux, uy = DELTA[nova_dir]
-                    erro = self._checar_celula_movimento(pid, (ox + ux, oy + uy), caudas_livres, n, "boostou através de")
+                    for k in range(1, passo):
+                        msg_p = "super-acelerou através de" if passo == 3 else "boostou através de"
+                        erro = self._checar_celula_movimento(pid, (ox + k * ux, oy + k * uy), caudas_livres, n, msg_p)
+                        if erro is not None:
+                            return None, None, erro
+                    erro = self._checar_celula_movimento(pid, (nx, ny), caudas_livres, n, "atravessou")
                     if erro is not None:
                         return None, None, erro
-                erro = self._checar_celula_movimento(pid, (nx, ny), caudas_livres, n, "atravessou")
-                if erro is not None:
-                    return None, None, erro
 
-            if (nx, ny) in alvos_mv:
-                outro = alvos_mv[(nx, ny)]
-                return None, None, AuditResult(
-                    False, "SOBREVIVEU_COLISAO_FRONTAL",
-                    f"Jogadores {outro} e {pid} ocuparam ({nx},{ny}) no ciclo {n} sem colisão HEAD",
-                    tick=n, player_id=pid,
-                )
-            alvos_mv[(nx, ny)] = pid
+            if not ghost_ativo:
+                if (nx, ny) in alvos_mv_corporeos:
+                    outro = alvos_mv_corporeos[(nx, ny)]
+                    return None, None, AuditResult(
+                        False, "SOBREVIVEU_COLISAO_FRONTAL",
+                        f"Jogadores {outro} e {pid} ocuparam ({nx},{ny}) no ciclo {n} sem colisão HEAD",
+                        tick=n, player_id=pid,
+                    )
+                alvos_mv_corporeos[(nx, ny)] = pid
             mv_dirs[pid] = nova_dir
 
-        return mv_dirs, alvos_mv, None
+        return mv_dirs, alvos_mv_corporeos, None
 
     def _simular_direcao_individual(self, pid, direcao, caudas_livres):
         """Avalia o desfecho físico de `pid` escolhendo `direcao`: `'WALL'`, `'TRAIL'` ou alvo livre."""
         ox, oy = self.heads[pid]
         ux, uy = DELTA[direcao]
         boost_ativo = self.boost_timers.get(pid, 0) > 0
-        if boost_ativo:
-            ix, iy = ox + ux, oy + uy
-            motivo_inter = avaliar_celula_estatica(
-                ix, iy, self.width, self.height, self.obstacles, self.cells, caudas_livres
-            )
-            if motivo_inter is not None:
-                return motivo_inter, None
-            fx, fy = ix + ux, iy + uy
-        else:
-            fx, fy = ox + ux, oy + uy
+        speed_ativo = self.speed_timers.get(pid, 0) > 0
+        ghost_ativo = self._is_ghost(pid)
+        n_passos = SUPER_SPEED_STEPS if speed_ativo else (2 if boost_ativo else 1)
 
-        motivo_final = avaliar_celula_estatica(
-            fx, fy, self.width, self.height, self.obstacles, self.cells, caudas_livres
-        )
-        if motivo_final is not None:
-            return motivo_final, None
+        cx, cy = ox, oy
+        for _ in range(n_passos):
+            cx += ux
+            cy += uy
+            if ghost_ativo:
+                cx %= self.width
+                cy %= self.height
+            else:
+                motivo = avaliar_celula_estatica(
+                    cx, cy, self.width, self.height, self.obstacles, self.cells, caudas_livres
+                )
+                if motivo is not None:
+                    return motivo, None
 
+        fx, fy = cx, cy
         if (fx, fy) in self.portals and self.portal_cooldowns.get(pid, 0) == 0:
             tx, ty = self.portals[(fx, fy)]
-            if avaliar_celula_estatica(
+            if ghost_ativo or avaliar_celula_estatica(
                 tx, ty, self.width, self.height, self.obstacles, self.cells, caudas_livres
             ) is None:
                 return "OK", (tx, ty)
@@ -448,6 +585,8 @@ class RuntimeAntiCheat:
 
         opcoes = {}
         for pid in head_pids:
+            if self._is_ghost(pid):
+                return False
             oposto = OPOSTO[self.dirs[pid]]
             livres = []
             for d in DELTA:
@@ -477,17 +616,21 @@ class RuntimeAntiCheat:
 
         return _buscar(0)
 
-    def _diagnosticar_eliminacoes(self, n, el_map, alvos_mv, caudas_livres):
+    def _diagnosticar_eliminacoes(self, n, el_map, alvos_mv, caudas_livres, rec=None):
         """Verifica plausibilidade física das eliminações reportadas para código de erro específico."""
         head_pids = []
+        tem_balas = bool(self.bullets) or bool((rec or {}).get("bullets_fired"))
         for pid, motivo in el_map.items():
             if motivo in ("WALL", "TRAIL"):
-                oposto = OPOSTO[self.dirs[pid]]
-                desfechos = [
-                    self._simular_direcao_individual(pid, d, caudas_livres)[0]
-                    for d in DELTA
-                    if d != oposto
-                ]
+                if self._is_ghost(pid):
+                    desfechos = []
+                else:
+                    oposto = OPOSTO[self.dirs[pid]]
+                    desfechos = [
+                        self._simular_direcao_individual(pid, d, caudas_livres)[0]
+                        for d in DELTA
+                        if d != oposto
+                    ]
                 if motivo == "WALL" and "WALL" not in desfechos:
                     return AuditResult(
                         False, "ELIMINACAO_FALSA_WALL",
@@ -502,6 +645,13 @@ class RuntimeAntiCheat:
                     )
             elif motivo == "HEAD":
                 head_pids.append(pid)
+            elif motivo == "BULLET":
+                if self._is_ghost(pid) or not tem_balas:
+                    return AuditResult(
+                        False, "ELIMINACAO_FALSA_BULLET",
+                        f"Eliminação BULLET impossível para jogador {pid} no ciclo {n}",
+                        tick=n, player_id=pid,
+                    )
 
         if head_pids and not self._can_form_head_collisions(head_pids, set(alvos_mv), caudas_livres):
             return AuditResult(
@@ -521,6 +671,7 @@ class RuntimeAntiCheat:
                 tick=n,
             )
 
+        disparos = tuple(rec.get("bullets_fired", ()))
         opcoes_el = [
             [d for d in DELTA if d != OPOSTO[self.dirs[pid]]]
             for pid in el_nao_disc
@@ -530,7 +681,7 @@ class RuntimeAntiCheat:
             direcoes = dict(mv_dirs)
             for pid, d in zip(el_nao_disc, escolha):
                 direcoes[pid] = d
-            sim = game_logic.step(self._estado, direcoes, desconectados, n)
+            sim = game_logic.step(self._estado, direcoes, desconectados, n, disparos=disparos)
             ultimo_sim = sim
             if _registros_equivalentes(sim, rec, mv_map, el_map):
                 return None
@@ -548,6 +699,20 @@ class RuntimeAntiCheat:
                 return AuditResult(
                     False, "BOOST_INVALIDO",
                     f"Campo boosts_activated diverge da simulação oficial no ciclo {n}",
+                    tick=n,
+                )
+            sim_pu = sorted((int(x[0]), int(x[1]), int(x[2]), str(x[3])) for x in ultimo_sim.get("powerups_picked", ()))
+            rec_pu = sorted((int(x[0]), int(x[1]), int(x[2]), str(x[3])) for x in rec.get("powerups_picked", ()))
+            if sim_pu != rec_pu:
+                return AuditResult(
+                    False, "POWERUP_INVALIDO",
+                    f"Campo powerups_picked diverge da simulação oficial no ciclo {n}",
+                    tick=n,
+                )
+            if _norm_bullets(ultimo_sim.get("bullets", ())) != _norm_bullets(rec.get("bullets", ())):
+                return AuditResult(
+                    False, "BALA_INVALIDA",
+                    f"Estado das balas diverge da simulação oficial no ciclo {n}",
                     tick=n,
                 )
 
@@ -579,7 +744,7 @@ class RuntimeAntiCheat:
         if erro_mv is not None:
             return erro_mv
 
-        erro_el = self._diagnosticar_eliminacoes(n, el_map, alvos_mv, caudas_livres)
+        erro_el = self._diagnosticar_eliminacoes(n, el_map, alvos_mv, caudas_livres, rec=rec)
         if erro_el is not None:
             return erro_el
 
