@@ -7,7 +7,7 @@ import sys
 import unittest
 
 import peer.gfx.inputmap as inputmap_mod
-from peer.gfx.inputmap import InputFilter, map_key, map_ui_action
+from peer.gfx.inputmap import InputFilter, fire_key_base, map_key, map_ui_action
 
 
 class TestInputMapPureza(unittest.TestCase):
@@ -64,6 +64,14 @@ class TestMapKeyOverviewEBasicos(unittest.TestCase):
             for cam in ("OVERVIEW", "CHASE", "CINEMATIC", "SPECTATE"):
                 for my_dir in (None, "U", "D", "L", "R"):
                     self.assertEqual(map_key(tecla, my_dir=my_dir, camera_mode=cam), "FIRE")
+
+    def test_fire_key_base_para_metralhadora(self):
+        self.assertEqual(fire_key_base("space"), "space")
+        self.assertEqual(fire_key_base("shift-space"), "space")
+        self.assertEqual(fire_key_base("space-up"), "space")
+        self.assertEqual(fire_key_base("f-repeat"), "f")
+        self.assertIsNone(fire_key_base("w"))
+        self.assertIsNone(fire_key_base("mouse1"))
 
     def test_ignora_up_repeat_mouse_modificadores_e_atalhos_ui(self):
         ignoradas = [

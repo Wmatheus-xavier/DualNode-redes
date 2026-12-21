@@ -36,13 +36,13 @@ NEXT_POWERUP_KIND = {"BULLET": "SPEED", "SPEED": "GHOST", "GHOST": "BULLET"}
 SUPER_SPEED_TICKS = 35
 SUPER_SPEED_STEPS = 3
 GHOST_TICKS = 45
-INITIAL_AMMO = 3
-MAX_AMMO = 6
-BULLET_PICKUP_AMMO = 3
-BULLET_COOLDOWN_TICKS = 3
+INITIAL_AMMO = 20
+MAX_AMMO = 40
+BULLET_PICKUP_AMMO = 20
+BULLET_COOLDOWN_TICKS = 0
 BULLET_SPEED = 4
-BULLET_TTL = 14
-MAX_ACTIVE_BULLETS = 12
+BULLET_TTL = 12
+MAX_ACTIVE_BULLETS = 32
 POWERUP_RESPAWN_TICKS = 60
 
 
@@ -289,7 +289,7 @@ def gerar_powerups_arena(width, height):
     """Gera o mapa determinístico inicial `{(x, y): kind}` de super poderes na arena.
 
     Tipos:
-      - "BULLET": recarrega munição de balas (+3, até MAX_AMMO)
+      - "BULLET": recarrega munição de balas (+20, até MAX_AMMO)
       - "SPEED" : ativa super velocidade 3x por SUPER_SPEED_TICKS ciclos
       - "GHOST" : ativa modo sem colisão por GHOST_TICKS ciclos
     """
