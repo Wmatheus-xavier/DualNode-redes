@@ -23,8 +23,28 @@ Para ver a tela funcionando sem rede:  python -m peer.ui
 
 import curses
 import logging
+import math
 
-from common.game_logic import inferir_direcao_movimento
+from common.game_logic import (
+    DELTA,
+    INITIAL_AMMO,
+    MAX_TRAIL_LENGTH_MAPA2,
+    OPOSTO,
+    aplicar_movimento_rastro,
+    aplicar_registro,
+    avaliar_celula_estatica,
+    celulas_cauda_liberadas,
+    gerar_boost_pads_mapa2,
+    gerar_obstaculos_mapa2,
+    gerar_portais_mapa2,
+    gerar_powerups_arena,
+    novo_estado,
+    posicoes_iniciais,
+    powerup_pickup_radius,
+    step,
+    welcome_state,
+    _atualizar_powerups_e_timers,
+)
 import time
 
 _log = logging.getLogger("dualnode.ui")
@@ -37,6 +57,7 @@ KEYMAP = {
     curses.KEY_LEFT: "L", ord("a"): "L", ord("A"): "L",
     curses.KEY_RIGHT: "R", ord("d"): "R", ord("D"): "R",
 }
+FIRE_KEYS = (ord(" "), ord("f"), ord("F"))
 QUIT_KEYS = (ord("q"), ord("Q"))
 
 REASON_TEXT = {
@@ -44,7 +65,15 @@ REASON_TEXT = {
     "TRAIL": "bateu em um rastro",
     "HEAD": "colisao frontal",
     "DISC": "desconectou",
+    "BULLET": "atingido por bala",
 }
+
+POWERUP_LABELS = {
+    "BULLET": "+3 BALAS",
+    "SPEED": "SUPER VELOCIDADE",
+    "GHOST": "SEM COLISAO",
+}
+POWERUP_CHAR = {"BULLET": "B", "SPEED": "S", "GHOST": "G"}
 
 PANEL_WIDTH = 34  # largura da coluna lateral com placar
 
@@ -89,6 +118,16 @@ class GameView:
         self.portal_cooldowns = {} # pid -> ticks cooldown portal
         self.trails = {}           # pid -> [(x, y), ...] ordem FIFO
         self.max_trail_length = None
+        # Super poderes (Balas, Super Velocidade, Sem Colisao)
+        self.powerups = {}         # (x, y) -> "BULLET" | "SPEED" | "GHOST"
+        self.powerup_respawns = {} # (x, y) -> (ticks_restantes, next_kind)
+        self.speed_timers = {}     # pid -> ticks restantes de super velocidade 3x
+        self.ghost_timers = {}     # pid -> ticks restantes de modo sem colisao
+        self.ammo = {}             # pid -> municao atual
+        self.shoot_cooldowns = {}  # pid -> cooldown entre disparos
+        self.bullets = []          # [[owner, x, y, dir, ttl], ...]
+        self.bullet_hits = []      # [[owner, x, y, "WALL" | "BIKE"], ...]
+        self.wraps_used = []       # [[pid, ox, oy, fx, fy], ...]
 
     def _notify(self, kind, payload):
         for obs in list(self.observers):
@@ -121,6 +160,16 @@ class GameView:
             "portals": [[x, y, tx, ty] for (x, y), (tx, ty) in sorted(self.portals.items())],
             "boost_timers": dict(self.boost_timers),
             "portal_cooldowns": dict(self.portal_cooldowns),
+            "powerups": [[x, y, k] for (x, y), k in sorted(self.powerups.items())],
+            "powerup_respawns": [
+                [x, y, rem, nk]
+                for (x, y), (rem, nk) in sorted(self.powerup_respawns.items())
+            ],
+            "speed_timers": dict(self.speed_timers),
+            "ghost_timers": dict(self.ghost_timers),
+            "ammo": dict(self.ammo),
+            "shoot_cooldowns": dict(self.shoot_cooldowns),
+            "bullets": [[int(b[0]), int(b[1]), int(b[2]), str(b[3]), int(b[4])] for b in self.bullets],
         }
 
     def load_welcome(self, state):
@@ -152,12 +201,6 @@ class GameView:
             self.initial_dirs[pid] = d
             self.dirs[pid] = d
         # Mapa 2.0 features - gerados localmente de forma determinística para 200x140
-        from common.game_logic import (
-            MAX_TRAIL_LENGTH_MAPA2,
-            gerar_obstaculos_mapa2,
-            gerar_boost_pads_mapa2,
-            gerar_portais_mapa2,
-        )
         if self.width == 200 and self.height == 140:
             self.obstacles = gerar_obstaculos_mapa2(self.width, self.height)
             self.boost_pads = gerar_boost_pads_mapa2(self.width, self.height)
@@ -178,12 +221,32 @@ class GameView:
             if "portals" in state:
                 for pr in state["portals"]:
                     self.portals[(pr[0], pr[1])] = (pr[2], pr[3])
-        self.boost_timers = {}
+        self.boost_timers = {pid: 0 for pid in self.heads}
         if "boost_timers" in state:
-            self.boost_timers = {int(k): v for k, v in state["boost_timers"].items()}
-        self.portal_cooldowns = {}
+            self.boost_timers.update({int(k): v for k, v in state["boost_timers"].items()})
+        self.portal_cooldowns = {pid: 0 for pid in self.heads}
         if "portal_cooldowns" in state:
-            self.portal_cooldowns = {int(k): v for k, v in state["portal_cooldowns"].items()}
+            self.portal_cooldowns.update({int(k): v for k, v in state["portal_cooldowns"].items()})
+        if "powerups" in state:
+            self.powerups = {(int(pu[0]), int(pu[1])): str(pu[2]) for pu in state["powerups"]}
+        else:
+            self.powerups = gerar_powerups_arena(self.width, self.height)
+        self.powerup_respawns = {}
+        self.speed_timers = {pid: 0 for pid in self.heads}
+        if "speed_timers" in state:
+            self.speed_timers.update({int(k): int(v) for k, v in state["speed_timers"].items()})
+        self.ghost_timers = {pid: 0 for pid in self.heads}
+        if "ghost_timers" in state:
+            self.ghost_timers.update({int(k): int(v) for k, v in state["ghost_timers"].items()})
+        self.ammo = {pid: INITIAL_AMMO for pid in self.heads}
+        if "ammo" in state:
+            self.ammo.update({int(k): int(v) for k, v in state["ammo"].items()})
+        self.shoot_cooldowns = {pid: 0 for pid in self.heads}
+        if "shoot_cooldowns" in state:
+            self.shoot_cooldowns.update({int(k): int(v) for k, v in state["shoot_cooldowns"].items()})
+        self.bullets = []
+        self.bullet_hits = []
+        self.wraps_used = []
         self._notify("RESET", self.snapshot())
 
     def load_state(self, estado, tick=0):
@@ -196,7 +259,6 @@ class GameView:
         self.heads = dict(estado["heads"])
         self.cells = dict(estado["cells"])
         self.alive = dict(estado["alive"])
-        from common.game_logic import MAX_TRAIL_LENGTH_MAPA2
         self.trails = {int(k): list(v) for k, v in estado.get("trails", {}).items()}
         self.max_trail_length = estado.get(
             "max_trail_length",
@@ -223,39 +285,100 @@ class GameView:
         self.portals = {}
         if "portals" in estado:
             for pr in estado["portals"]:
-                self.portals[(pr[0], pr[1])] = (pr[2], pr[3])
-        self.boost_timers = {}
+                if isinstance(estado["portals"], dict):
+                    self.portals[tuple(pr)] = tuple(estado["portals"][pr])
+                else:
+                    self.portals[(pr[0], pr[1])] = (pr[2], pr[3])
+        self.boost_timers = {pid: 0 for pid in self.heads}
         if "boost_timers" in estado:
-            self.boost_timers = {int(k): v for k, v in estado["boost_timers"].items()}
-        self.portal_cooldowns = {}
+            self.boost_timers.update({int(k): v for k, v in estado["boost_timers"].items()})
+        self.portal_cooldowns = {pid: 0 for pid in self.heads}
         if "portal_cooldowns" in estado:
-            self.portal_cooldowns = {int(k): v for k, v in estado["portal_cooldowns"].items()}
+            self.portal_cooldowns.update({int(k): v for k, v in estado["portal_cooldowns"].items()})
+        raw_pu = estado.get("powerups")
+        if isinstance(raw_pu, dict):
+            self.powerups = {(int(k[0]), int(k[1])): str(v) for k, v in raw_pu.items()}
+        elif raw_pu is not None:
+            self.powerups = {(int(pu[0]), int(pu[1])): str(pu[2]) for pu in raw_pu}
+        else:
+            self.powerups = gerar_powerups_arena(self.width, self.height)
+        raw_resp = estado.get("powerup_respawns", {})
+        if isinstance(raw_resp, dict):
+            self.powerup_respawns = {
+                (int(k[0]), int(k[1])): (int(v[0]), str(v[1]))
+                for k, v in raw_resp.items()
+            }
+        else:
+            self.powerup_respawns = {
+                (int(r[0]), int(r[1])): (int(r[2]), str(r[3]))
+                for r in raw_resp
+            }
+        self.speed_timers = {pid: 0 for pid in self.heads}
+        if "speed_timers" in estado:
+            self.speed_timers.update({int(k): int(v) for k, v in estado["speed_timers"].items()})
+        self.ghost_timers = {pid: 0 for pid in self.heads}
+        if "ghost_timers" in estado:
+            self.ghost_timers.update({int(k): int(v) for k, v in estado["ghost_timers"].items()})
+        self.ammo = {pid: INITIAL_AMMO for pid in self.heads}
+        if "ammo" in estado:
+            self.ammo.update({int(k): int(v) for k, v in estado["ammo"].items()})
+        self.shoot_cooldowns = {pid: 0 for pid in self.heads}
+        if "shoot_cooldowns" in estado:
+            self.shoot_cooldowns.update({int(k): int(v) for k, v in estado["shoot_cooldowns"].items()})
+        self.bullets = []
+        for b in estado.get("bullets", ()):
+            if isinstance(b, dict):
+                self.bullets.append([int(b["owner"]), int(b["x"]), int(b["y"]), str(b["dir"]), int(b["ttl"])])
+            else:
+                self.bullets.append([int(b[0]), int(b[1]), int(b[2]), str(b[3]), int(b[4])])
+        self.bullet_hits = []
+        self.wraps_used = []
         self._notify("RESET", self.snapshot())
 
     def apply_record(self, rec):
-        """rec = um registro de ciclo: {"n", "mv", "el", "end", "portals_used", "boosts_activated"}.
+        """rec = um registro de ciclo: {"n", "mv", "el", "end", ...}.
 
         Deve ser chamado uma vez por ciclo, em ordem (a camada de rede garante).
         """
         self.tick = rec["n"]
+        portais_usados = {item[0] for item in rec.get("portals_used", ())}
         for pid, x, y in rec["mv"]:
             antigo = self.heads.get(pid)
+            ghost_ativo = (self.ghost_timers.get(pid, 0) > 0) or (
+                antigo is not None and antigo in self.obstacles
+            )
             if antigo is not None:
-                d, _ = inferir_direcao_movimento(antigo, (x, y), allow_boost=True)
+                d = aplicar_movimento_rastro(
+                    pid,
+                    antigo,
+                    (x, y),
+                    self.width,
+                    self.height,
+                    self.obstacles,
+                    self.cells,
+                    self.trails,
+                    self.max_trail_length,
+                    usado_portal=(pid in portais_usados),
+                    ghost_ativo=ghost_ativo,
+                )
                 if d is not None:
                     self.dirs[pid] = d
+            else:
+                self.cells[(x, y)] = pid
+                trail = self.trails.setdefault(pid, [])
+                trail.append((x, y))
+                if self.max_trail_length is not None:
+                    while len(trail) > self.max_trail_length:
+                        oldest = trail.pop(0)
+                        if self.cells.get(oldest) == pid:
+                            del self.cells[oldest]
             self.heads[pid] = (x, y)
-            # IMPORTANTE: Portais NÃO deixam rastro na entrada (corte limpo)
-            # A célula de saída JÁ está em mv e será adicionada
-            # Se houver portals_used, a entrada não está em mv -> não vira rastro
-            self.cells[(x, y)] = pid
-            trail = self.trails.setdefault(pid, [])
-            trail.append((x, y))
-            if self.max_trail_length is not None:
-                while len(trail) > self.max_trail_length:
-                    oldest = trail.pop(0)
-                    if self.cells.get(oldest) == pid:
-                        del self.cells[oldest]
+
+        for item in rec.get("powerups_picked", ()):
+            pid_pu, _px, _py, kind = item[0], item[1], item[2], item[3]
+            label = POWERUP_LABELS.get(kind, kind)
+            self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} pegou {label}")
+
         for pid, reason in rec["el"]:
             self.alive[pid] = False
             self.reasons[pid] = reason
@@ -264,19 +387,24 @@ class GameView:
         self.events = self.events[-4:]
         if rec["end"]:
             self.result = rec["end"]
-        # Atualiza boost timers
-        for pid in self.boost_timers:
-            if self.boost_timers[pid] > 0:
-                self.boost_timers[pid] = max(0, self.boost_timers[pid] - 1)
-        for pid in self.portal_cooldowns:
-            if self.portal_cooldowns[pid] > 0:
-                self.portal_cooldowns[pid] = max(0, self.portal_cooldowns[pid] - 1)
-        if "boosts_activated" in rec:
-            for pid in rec["boosts_activated"]:
-                self.boost_timers[pid] = 30
-        if "portals_used" in rec:
-            for pid, _, _, _, _ in rec["portals_used"]:
-                self.portal_cooldowns[pid] = 20
+
+        _atualizar_powerups_e_timers(
+            self.powerups,
+            self.powerup_respawns,
+            self.boost_timers,
+            self.portal_cooldowns,
+            self.speed_timers,
+            self.ghost_timers,
+            self.ammo,
+            self.shoot_cooldowns,
+            rec,
+        )
+        self.bullets = [
+            [int(b[0]), int(b[1]), int(b[2]), str(b[3]), int(b[4])]
+            for b in rec.get("bullets", ())
+        ]
+        self.bullet_hits = list(rec.get("bullet_hits", ()))
+        self.wraps_used = list(rec.get("wraps_used", ()))
         self._notify("RECORD", rec)
 
     def name(self, pid):
@@ -299,7 +427,13 @@ class GameView:
 class TerminalUI:
     """Tela do jogo usando curses. Use com 'with TerminalUI() as ui:'."""
 
+    def __init__(self):
+        self._fire_pending = False
+        self._has_extra_colors = False
+
     def __enter__(self):
+        self._fire_pending = False
+        self._has_extra_colors = False
         self.scr = curses.initscr()
         try:
             curses.noecho()
@@ -319,6 +453,12 @@ class TerminalUI:
                              curses.COLOR_GREEN, curses.COLOR_MAGENTA]
                     for i, cor in enumerate(cores):
                         curses.init_pair(i + 1, cor, -1)
+                    try:
+                        curses.init_pair(5, curses.COLOR_RED, -1)
+                        curses.init_pair(6, curses.COLOR_WHITE, -1)
+                        self._has_extra_colors = True
+                    except curses.error:
+                        self._has_extra_colors = False
                 except curses.error:
                     self.colors = False
         except Exception:
@@ -352,10 +492,18 @@ class TerminalUI:
 
     # -- entrada --
 
+    def consume_fire(self):
+        """Retorna True uma vez se a tecla de disparo foi pressionada."""
+        if self._fire_pending:
+            self._fire_pending = False
+            return True
+        return False
+
     def poll_input(self):
         """Le o teclado SEM bloquear.
 
         Retorna 'U', 'D', 'L', 'R', 'QUIT' ou None (nenhuma tecla relevante).
+        Disparos (Espaco/F) sao acumulados para leitura via consume_fire().
         Se varias teclas foram apertadas desde a ultima chamada, vale a ultima.
         """
         direcao = None
@@ -365,7 +513,9 @@ class TerminalUI:
                 break
             if k in QUIT_KEYS:
                 return "QUIT"
-            if k in KEYMAP:
+            if k in FIRE_KEYS:
+                self._fire_pending = True
+            elif k in KEYMAP:
                 direcao = KEYMAP[k]
         return direcao
 
@@ -387,6 +537,13 @@ class TerminalUI:
         if not self.colors:
             return 0
         return curses.color_pair((pid % 4) + 1)
+
+    def _extra_attr(self, pair_idx, fallback_pair=0):
+        if not self.colors:
+            return 0
+        if self._has_extra_colors:
+            return curses.color_pair(pair_idx)
+        return curses.color_pair(fallback_pair) if fallback_pair else 0
 
     def _put(self, y, x, text, attr=0):
         try:
@@ -454,17 +611,44 @@ class TerminalUI:
             if vx0 <= px < vx1 and vy0 <= py < vy1:
                 self._put(py - vy0 + 1, px - vx0 + 1, "O", curses.A_BOLD | curses.color_pair(4))
 
+        # Desenha totens de super poderes (B=Balas, S=Super Velocidade, G=Sem Colisao)
+        p_radius = powerup_pickup_radius(view.width, view.height)
+        for (px, py), kind in view.powerups.items():
+            ch = POWERUP_CHAR.get(kind, "?")
+            if kind == "BULLET":
+                base_attr = self._extra_attr(5, 2)
+            elif kind == "SPEED":
+                base_attr = curses.color_pair(2) if self.colors else 0
+            else:
+                base_attr = curses.color_pair(4) if self.colors else 0
+            for dx in range(-p_radius, p_radius + 1):
+                for dy in range(-p_radius, p_radius + 1):
+                    tx, ty = px + dx, py + dy
+                    if vx0 <= tx < vx1 and vy0 <= ty < vy1:
+                        attr = base_attr | (curses.A_BOLD if dx == 0 and dy == 0 else curses.A_DIM)
+                        self._put(ty - vy0 + 1, tx - vx0 + 1, ch if (dx == 0 and dy == 0) else "+", attr)
+
         # Rastros: dígito do jogador
         for (x, y), pid in view.cells.items():
             if vx0 <= x < vx1 and vy0 <= y < vy1:
                 self._put(y - vy0 + 1, x - vx0 + 1, str(pid), self._attr(pid))
+
+        # Balas ativas ('o')
+        b_attr = curses.A_BOLD | self._extra_attr(5, 2)
+        for b in view.bullets:
+            if len(b) >= 3:
+                bx, by = int(b[1]), int(b[2])
+                if vx0 <= bx < vx1 and vy0 <= by < vy1:
+                    self._put(by - vy0 + 1, bx - vx0 + 1, "o", b_attr)
 
         # Motos: '@' viva, 'X' eliminada
         for pid, (x, y) in view.heads.items():
             if vx0 <= x < vx1 and vy0 <= y < vy1:
                 if view.alive.get(pid):
                     attr = self._attr(pid) | curses.A_BOLD
-                    if view.boost_timers.get(pid, 0) > 0:
+                    if view.ghost_timers.get(pid, 0) > 0:
+                        attr |= curses.A_REVERSE
+                    if view.speed_timers.get(pid, 0) > 0 or view.boost_timers.get(pid, 0) > 0:
                         attr |= curses.A_BLINK
                     self._put(y - vy0 + 1, x - vx0 + 1, "@", attr)
                 else:
@@ -478,23 +662,35 @@ class TerminalUI:
             self._put(2, px, f"Mapa: {view.width}x{view.height} VP:{vw}x{vh}")
         linha = 3
         for pid in sorted(view.alive):
-            voce = " (voce)" if pid == view.my_pid else ""
-            estado = "vivo" if view.alive[pid] else "eliminado"
-            boost_info = f" BOOST:{view.boost_timers.get(pid,0)}" if view.boost_timers.get(pid, 0) > 0 else ""
-            portal_cd = f" PCD:{view.portal_cooldowns.get(pid,0)}" if view.portal_cooldowns.get(pid, 0) > 0 else ""
-            texto_jog = f"{pid} {view.name(pid)}{voce}: {estado}{boost_info}{portal_cd}"
+            voce = "*" if pid == view.my_pid else ""
+            estado = "vivo" if view.alive[pid] else "elim"
+            tags = [f"B:{view.ammo.get(pid, 0)}"]
+            st = view.speed_timers.get(pid, 0)
+            gt = view.ghost_timers.get(pid, 0)
+            bt = view.boost_timers.get(pid, 0)
+            pcd = view.portal_cooldowns.get(pid, 0)
+            if st > 0:
+                tags.append(f"VEL:{st}")
+            if gt > 0:
+                tags.append(f"FANT:{gt}")
+            if bt > 0:
+                tags.append(f"BST:{bt}")
+            if pcd > 0:
+                tags.append(f"PCD:{pcd}")
+            extras = " " + " ".join(tags) if tags else ""
+            texto_jog = f"{pid}{voce} {view.name(pid)}: {estado}{extras}"
             self._put(linha, px, texto_jog[:PANEL_WIDTH], self._attr(pid))
             linha += 1
         linha += 1
         self._put(linha, px, "W/A/S/D ou setas: virar"[:PANEL_WIDTH])
-        self._put(linha + 1, px, "Q: sair"[:PANEL_WIDTH])
+        self._put(linha + 1, px, "Espaco/F: atirar | Q: sair"[:PANEL_WIDTH])
         linha += 3
         for ev in view.events:
             self._put(linha, px, ev[:PANEL_WIDTH])
             linha += 1
 
         # Legenda do mapa (se houver espaço)
-        if view.obstacles or view.boost_pads or view.portals:
+        if view.obstacles or view.boost_pads or view.portals or view.powerups or view.bullets:
             linha += 1
             self._put(linha, px, "Legenda:"[:PANEL_WIDTH])
             linha += 1
@@ -506,6 +702,11 @@ class TerminalUI:
                 linha += 1
             if view.portals:
                 self._put(linha, px, "O Portal"[:PANEL_WIDTH], curses.color_pair(4) | curses.A_BOLD)
+                linha += 1
+            if view.powerups or view.powerup_respawns:
+                self._put(linha, px, "B/S/G Super Poderes"[:PANEL_WIDTH], self._extra_attr(5, 2) | curses.A_BOLD)
+                linha += 1
+                self._put(linha, px, "o Bala (Espaco/F)"[:PANEL_WIDTH], b_attr)
                 linha += 1
 
         # Última linha: resultado ou mensagem
@@ -571,99 +772,123 @@ def print_room(players):
 # ------------------------------------------------------------------- demo
 
 def demo(ui=None):
-    """Demonstracao LOCAL, sem rede, so para testar a tela.
-
-    Usa Mapa 2.2 (200x140 - Arquipélago) com spawns corretos e features do jogo.
-    A 'simulacao' abaixo e apenas um enfeite para gerar registros de ciclo;
-    NAO e a logica oficial do jogo (essa fica em common/game_logic.py).
-    """
+    """Demonstracao LOCAL, sem rede, usando o motor oficial do Mapa 2.2."""
     import random
-    from collections import Counter
-    from common.game_logic import (
-        celulas_cauda_liberadas,
-        posicoes_iniciais,
-        gerar_obstaculos_mapa2,
-        gerar_boost_pads_mapa2,
-        gerar_portais_mapa2,
-    )
 
     W, H = 200, 140  # Mapa 2.2 - Arquipélago
-    spawns = posicoes_iniciais(W, H)
-    inicio = {p: (x, y, d) for p, (x, y, d) in spawns.items()}
-
-    delta = {"U": (0, -1), "D": (0, 1), "L": (-1, 0), "R": (1, 0)}
-    oposto = {"U": "D", "D": "U", "L": "R", "R": "L"}
-
+    estado = novo_estado(W, H, [0, 1, 2, 3])
     view = GameView(0, {0: "Voce", 1: "Bot1", 2: "Bot2", 3: "Bot3"})
+    view.load_welcome(welcome_state(estado, 100))
+    direcao = dict(estado["dirs"])
 
-    view.load_welcome({"width": W, "height": H, "tick_ms": 100, "players": [
-        {"pid": p, "x": x, "y": y, "dir": d} for p, (x, y, d) in inicio.items()]})
-    direcao = {p: d for p, (_, _, d) in inicio.items()}
+    def _passos_bot(pid):
+        if view.speed_timers.get(pid, 0) > 0:
+            return 3
+        if view.boost_timers.get(pid, 0) > 0:
+            return 2
+        return 1
 
-    # Carrega features do Mapa 2.2 para colisão na demo
-    view.obstacles = gerar_obstaculos_mapa2(W, H)
-    view.boost_pads = gerar_boost_pads_mapa2(W, H)
-    view.portals = gerar_portais_mapa2(W, H)
-
-    def livre(pid, d):
+    def _livre(pid, d):
         x, y = view.heads[pid]
-        nx, ny = x + delta[d][0], y + delta[d][1]
-        if not (0 <= nx < W and 0 <= ny < H):
-            return False
+        dx, dy = DELTA[d]
+        ghost_on = view.ghost_timers.get(pid, 0) > 0
         caudas_livres = celulas_cauda_liberadas(
             view.alive, view.trails, view.max_trail_length, view.cells
         )
-        if (nx, ny) in view.cells and (nx, ny) not in caudas_livres:
-            return False
-        if (nx, ny) in view.obstacles:
-            return False
+        cx, cy = x, y
+        for _ in range(_passos_bot(pid)):
+            nx, ny = cx + dx, cy + dy
+            if ghost_on:
+                nx %= W
+                ny %= H
+            else:
+                if not (0 <= nx < W and 0 <= ny < H):
+                    return False
+                if (nx, ny) in view.obstacles:
+                    return False
+                if (nx, ny) in view.cells and (nx, ny) not in caudas_livres:
+                    return False
+            cx, cy = nx, ny
         return True
 
+    def _bot_deve_atirar(pid):
+        if view.ammo.get(pid, 0) <= 0 or view.shoot_cooldowns.get(pid, 0) > 0:
+            return False
+        bx, by = view.heads[pid]
+        dx, dy = DELTA[direcao[pid]]
+        for passo in range(1, 20):
+            tx, ty = bx + dx * passo, by + dy * passo
+            if not (0 <= tx < W and 0 <= ty < H) or (tx, ty) in view.obstacles:
+                return False
+            for outro, (ox, oy) in view.heads.items():
+                if outro != pid and view.alive.get(outro) and view.ghost_timers.get(outro, 0) == 0:
+                    if (ox, oy) == (tx, ty):
+                        return True
+        return False
+
+    def _processar_entrada_demo(ui_ctx, permitir_disparo=True):
+        tecla = ui_ctx.poll_input()
+        if tecla == "QUIT":
+            return True, False
+        disparou = False
+        if tecla == "FIRE":
+            if permitir_disparo and view.alive.get(0):
+                disparou = True
+        elif tecla in DELTA and tecla != OPOSTO[direcao[0]]:
+            direcao[0] = tecla
+        if hasattr(ui_ctx, "consume_fire") and ui_ctx.consume_fire():
+            if permitir_disparo and view.alive.get(0):
+                disparou = True
+        return False, disparou
+
     with (ui if ui is not None else TerminalUI()) as ui_ctx:
+        tick_s = 0.1
+        total_cd = 30
+        for passo in range(total_cd + 1):
+            restante = math.ceil((total_cd - passo) * tick_s)
+            view.status = f"Começa em {restante} s" if restante > 0 else "VAI!"
+            ui_ctx.draw(view)
+            fim_passo = time.monotonic() + tick_s
+            while time.monotonic() < fim_passo:
+                sair, _ = _processar_entrada_demo(ui_ctx, permitir_disparo=False)
+                if sair:
+                    return
+                time.sleep(min(0.02, max(0.0, fim_passo - time.monotonic())))
+        view.status = ""
+
         n = 0
         ui_ctx.draw(view)
         while view.result is None:
-            tecla = ui_ctx.poll_input()
-            if tecla == "QUIT":
+            sair, disparou = _processar_entrada_demo(ui_ctx, permitir_disparo=True)
+            if sair:
                 return
-            if tecla and tecla != oposto[direcao[0]]:
-                direcao[0] = tecla
+            disparos = [0] if disparou else []
+
             for bot in (1, 2, 3):
-                if view.alive[bot] and (not livre(bot, direcao[bot]) or random.random() < 0.08):
-                    opcoes = [d for d in "UDLR" if d != oposto[direcao[bot]] and livre(bot, d)]
+                if not view.alive.get(bot):
+                    continue
+                opcoes = [d for d in "UDLR" if d != OPOSTO[direcao[bot]] and _livre(bot, d)]
+                if not _livre(bot, direcao[bot]) or (opcoes and random.random() < 0.06):
                     if opcoes:
-                        direcao[bot] = random.choice(opcoes)
+                        # Atrai suavemente para powerup visivel em frente/lados
+                        bx, by = view.heads[bot]
+                        melhor_dir = None
+                        melhor_dist = 25
+                        for d in opcoes:
+                            dx, dy = DELTA[d]
+                            for (px, py) in view.powerups:
+                                manh = abs(px - bx) + abs(py - by)
+                                if manh < melhor_dist and ((px - bx) * dx + (py - by) * dy) > 0:
+                                    melhor_dist = manh
+                                    melhor_dir = d
+                        direcao[bot] = melhor_dir or random.choice(opcoes)
+                if _bot_deve_atirar(bot):
+                    disparos.append(bot)
+
             n += 1
-            alvos = {}
-            for p in view.alive:
-                if view.alive[p]:
-                    x, y = view.heads[p]
-                    alvos[p] = (x + delta[direcao[p]][0], y + delta[direcao[p]][1])
-            cont = Counter(alvos.values())
-            caudas_livres = celulas_cauda_liberadas(
-                view.alive, view.trails, view.max_trail_length, view.cells
-            )
-            mv, el = [], []
-            for p, (x, y) in alvos.items():
-                if not (0 <= x < W and 0 <= y < H):
-                    el.append([p, "WALL"])
-                elif (x, y) in view.cells and (x, y) not in caudas_livres:
-                    el.append([p, "TRAIL"])
-                elif (x, y) in view.obstacles:
-                    el.append([p, "WALL"])
-                elif cont[(x, y)] > 1:
-                    el.append([p, "HEAD"])
-                else:
-                    mv.append([p, x, y])
-            vivas = sum(view.alive.values()) - len(el)
-            fim = None
-            if vivas == 0:
-                fim = {"result": "DRAW"}
-            elif vivas == 1:
-                eliminados_ids = {e[0] for e in el}
-                vencedor = [p for p in alvos if p not in eliminados_ids][0]
-                fim = {"result": "WIN", "winner": vencedor}
-            view.apply_record({"n": n, "mv": mv, "el": el, "end": fim})
+            rec = step(estado, direcao, set(), n, disparos=disparos)
+            estado = aplicar_registro(estado, rec)
+            view.apply_record(rec)
             ui_ctx.draw(view)
             time.sleep(0.1)
         ui_ctx.wait_key()
