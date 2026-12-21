@@ -46,6 +46,16 @@ def make_record(rec: dict) -> dict:
         copia["portals_used"] = [list(p) for p in rec["portals_used"]]
     if "boosts_activated" in rec:
         copia["boosts_activated"] = [int(pid) for pid in rec["boosts_activated"]]
+    if "powerups_picked" in rec:
+        copia["powerups_picked"] = [list(p) for p in rec["powerups_picked"]]
+    if "bullets_fired" in rec:
+        copia["bullets_fired"] = [int(pid) for pid in rec["bullets_fired"]]
+    if "bullets" in rec:
+        copia["bullets"] = [list(b) for b in rec["bullets"]]
+    if "bullet_hits" in rec:
+        copia["bullet_hits"] = [list(h) for h in rec["bullet_hits"]]
+    if "wraps_used" in rec:
+        copia["wraps_used"] = [list(w) for w in rec["wraps_used"]]
     return {
         "t": MSG_RECORD,
         "rec": copia,

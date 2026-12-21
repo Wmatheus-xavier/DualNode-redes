@@ -869,6 +869,7 @@ class _BikeVisual:
     alive: bool = True
     dead_reason: str | None = None
     glitch_t: float = 0.0
+    ghost_visual_active: bool = False
     is_real_asset: bool = False
     real_chassis_nodes: tuple[NodePath, ...] = ()
     real_neon_nodes: tuple[NodePath, ...] = ()
@@ -1388,8 +1389,23 @@ class BikeManager:
                 if vis.headlight_cone is not None:
                     vis.headlight_cone.setColorScale(hl_r, hl_g, hl_b, 0.24 * pulso)
 
+                ghost_on = bool(frame is not None and getattr(frame, "ghost_timers", {}).get(pid, 0) > 0)
+                speed_on = bool(frame is not None and getattr(frame, "speed_timers", {}).get(pid, 0) > 0)
+
+                if ghost_on:
+                    pulse_a = 0.44 + 0.14 * math.sin(self._anim_t * 14.0 + pid)
+                    self._set_ghost_visual(vis, True, pulse_a)
+                elif vis.ghost_visual_active:
+                    self._set_ghost_visual(vis, False)
+
                 if vis.thruster is not None:
-                    if pose.speed > 0.25:
+                    if speed_on:
+                        vis.thruster.show()
+                        t_pulse = 0.88 + 0.24 * math.sin(self._anim_t * 36.0 + pid * 2.1)
+                        sy = 1.85 * t_pulse
+                        vis.thruster.setScale(1.15, sy, 1.15)
+                        vis.thruster.setColorScale(1.0, 0.94, 0.65, 0.88)
+                    elif pose.speed > 0.25:
                         vis.thruster.show()
                         t_pulse = 0.84 + 0.24 * math.sin(self._anim_t * 28.0 + pid * 2.1)
                         sy = min(1.45, 0.72 + 0.042 * pose.speed) * t_pulse
@@ -1404,6 +1420,29 @@ class BikeManager:
             elif vis.dead_reason == "DISC":
                 self._animar_glitch_disc(vis, eff_dt)
 
+    def _set_ghost_visual(self, vis: _BikeVisual, active: bool, pulse_a: float = 1.0) -> None:
+        """Aplica ou limpa transparência e glitch do modo Sem Colisão."""
+        if active:
+            vis.ghost_visual_active = True
+            vis.body_pivot.setTransparency(TransparencyAttrib.M_alpha)
+            vis.body_pivot.setAlphaScale(pulse_a)
+            glitch_val = 0.28
+        else:
+            vis.ghost_visual_active = False
+            vis.body_pivot.setAlphaScale(1.0)
+            vis.body_pivot.clearTransparency()
+            glitch_val = 0.0
+
+        if self._bike_shader is not None:
+            if vis.is_real_asset:
+                for cn in vis.real_chassis_nodes:
+                    cn.setShaderInput("u_glitch", glitch_val)
+            else:
+                vis.chassis.setShaderInput("u_glitch", glitch_val)
+                for tire in (vis.front_tire, vis.rear_tire):
+                    if tire is not None and not tire.isEmpty():
+                        tire.setShaderInput("u_glitch", glitch_val)
+
     def kill(self, pid: int, reason: str | None = None) -> None:
         """Aplica estado visual de eliminação (destroço tombado chamuscado ou holograma DISC)."""
         vis = self._bikes.get(pid)
@@ -1411,6 +1450,9 @@ class BikeManager:
             return
         if not vis.alive and vis.dead_reason == reason:
             return
+
+        if vis.ghost_visual_active:
+            self._set_ghost_visual(vis, False)
 
         vis.alive = False
         vis.dead_reason = reason

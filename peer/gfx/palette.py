@@ -61,6 +61,14 @@ REASON_LABELS = {
     "TRAIL": "bateu em um rastro",
     "HEAD": "colisao frontal",
     "DISC": "desconectou",
+    "BULLET": "atingido por bala",
+}
+
+# Cores dos totens de super poderes (Balas, Super Velocidade, Sem Colisão)
+POWERUP_COLORS = {
+    "BULLET": (1.0, 0.24, 0.14),
+    "SPEED": (1.0, 0.88, 0.12),
+    "GHOST": (0.74, 0.46, 1.0),
 }
 
 

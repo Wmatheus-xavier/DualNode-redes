@@ -28,11 +28,11 @@ from peer.gfx.bridge import (
 from peer.gfx.camera import CameraRig
 from peer.gfx.fx import FxManager
 from peer.gfx.hud import Hud
-from peer.gfx.inputmap import InputFilter
+from peer.gfx.inputmap import InputFilter, fire_key_base
 from peer.gfx.motion import MotionModel
-from peer.gfx.palette import BG_COLOR, WALL_COLOR, player_color
+from peer.gfx.palette import BG_COLOR, POWERUP_COLORS, WALL_COLOR, player_color
 from peer.gfx.scene import ArenaScene
-from peer.gfx.state import EVENT_END, PHASE_ENDED
+from peer.gfx.state import EVENT_END, PHASE_ENDED, PHASE_PLAYING
 from peer.gfx.timeline import Timeline
 from peer.gfx.trails import TrailManager
 
@@ -256,6 +256,8 @@ def run_renderer(conn, options: dict | None = None) -> None:
         last_my_pid = None
         last_names: dict[int, str] = {}
         parent_pid = os.getppid()
+        fire_keys_held: set[str] = set()
+        last_fire_sent_t = 0.0
 
         def on_close_request(*_args) -> None:
             nonlocal running
@@ -267,7 +269,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
             base.accept("dualnode-win-close", on_close_request)
 
         def on_button_down(btn_name: str) -> None:
-            nonlocal running
+            nonlocal running, last_fire_sent_t
             btn_norm = str(btn_name or "").strip().lower()
             if btn_norm in ("f2", "f3", "f4"):
                 if not input_filter.accept_event(btn_name):
@@ -281,6 +283,9 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         logger.info("AsciiPostFX rampa: %s", ascii_post.cycle_ramp())
                 return
 
+            f_base = fire_key_base(btn_name)
+            if f_base is not None:
+                fire_keys_held.add(f_base)
             my_dir = None
             if (
                 ultimo_frame is not None
@@ -309,9 +314,20 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 return
 
             if cmd is not None:
+                if cmd == "FIRE":
+                    if ultimo_frame is not None and ultimo_frame.phase == PHASE_ENDED:
+                        cmd = "ANY"
+                    else:
+                        last_fire_sent_t = time.monotonic()
                 enviar_seguro(make_key(cmd))
                 if cmd == "QUIT":
                     running = False
+
+        def on_button_up(btn_name: str) -> None:
+            f_base = fire_key_base(btn_name)
+            if f_base is not None:
+                fire_keys_held.discard(f_base)
+            input_filter.on_button_up(btn_name)
 
         def on_window_event(win) -> None:
             if win is None or win != base.win:
@@ -320,6 +336,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 props = win.getProperties()
                 if props is not None and not props.getForeground():
                     input_filter.reset()
+                    fire_keys_held.clear()
                 if ascii_post is not None and hasattr(win, "getXSize") and hasattr(win, "getYSize"):
                     w, h = int(win.getXSize()), int(win.getYSize())
                     if w > 0 and h > 0:
@@ -332,7 +349,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
             bt_node.setButtonDownEvent("dualnode-btn-down")
             bt_node.setButtonUpEvent("dualnode-btn-up")
             base.accept("dualnode-btn-down", on_button_down)
-            base.accept("dualnode-btn-up", input_filter.on_button_up)
+            base.accept("dualnode-btn-up", on_button_up)
         base.accept("window-event", on_window_event)
 
         enviar_seguro(make_ready({"offscreen": offscreen, "quality": quality}))
@@ -374,6 +391,15 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         result=msg.get("result"),
                         countdown_ms=msg.get("countdown_ms"),
                         t_welcome=msg.get("t_welcome"),
+                        powerups=msg.get("powerups"),
+                        powerup_respawns=msg.get("powerup_respawns"),
+                        speed_timers=msg.get("speed_timers"),
+                        ghost_timers=msg.get("ghost_timers"),
+                        ammo=msg.get("ammo"),
+                        shoot_cooldowns=msg.get("shoot_cooldowns"),
+                        bullets=msg.get("bullets"),
+                        boost_timers=msg.get("boost_timers"),
+                        portal_cooldowns=msg.get("portal_cooldowns"),
                     )
                     if last_my_pid is not None or last_names:
                         timeline.set_meta(my_pid=last_my_pid, names=last_names)
@@ -405,6 +431,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         trails.rebuild_from_cells(msg["cells"], heads=heads)
 
                     input_filter.reset()
+                    fire_keys_held.clear()
                     bikes.destroy()
                     bikes = BikeManager(base, scene, quality=quality)
                     bikes.set_meta(my_pid=last_my_pid, names=last_names)
@@ -447,6 +474,16 @@ def run_renderer(conn, options: dict | None = None) -> None:
 
             frame = timeline.sample(now)
             ultimo_frame = frame
+            if (
+                fire_keys_held
+                and frame.phase == PHASE_PLAYING
+                and frame.my_pid in frame.bikes
+                and frame.bikes[frame.my_pid].alive
+            ):
+                fire_interval = max(0.04, (frame.tick_ms / 1000.0) * 0.85)
+                if (now - last_fire_sent_t) >= fire_interval:
+                    enviar_seguro(make_key("FIRE"))
+                    last_fire_sent_t = now
             poses = motion.update(frame, dt)
 
             # Impactos sincronizados com a aproximação física do MotionModel
@@ -456,6 +493,19 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 wx, wy = scene.grid_to_world(impact_xy[0], impact_xy[1])
                 fx.explode(pid, (wx, wy), player_color(pid), reason)
                 scene.flash((wx, wy), player_color(pid), strength=1.0)
+
+            # Impactos de balas e coleta de super poderes
+            for owner, hx, hy, _kind in getattr(frame, "bullet_hits", ()):
+                wx, wy = scene.grid_to_world(hx, hy)
+                col = player_color(int(owner))
+                fx.emit_bullet_hit((wx, wy), col)
+                scene.flash((wx, wy), col, strength=0.65)
+
+            for _ppid, px, py, kind in getattr(frame, "powerups_picked", ()):
+                wx, wy = scene.grid_to_world(px, py)
+                col = POWERUP_COLORS.get(kind, (1.0, 1.0, 1.0))
+                fx.emit_powerup_pickup((wx, wy), col)
+                scene.flash((wx, wy), col, strength=0.75)
 
             # Celebração de fim de partida
             for ev in frame.events:

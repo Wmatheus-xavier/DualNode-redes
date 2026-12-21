@@ -323,6 +323,10 @@ class MotionModel:
             or bike.prev_cell != track.cycle_start
             or bike.cell != track.cycle_end
         )
+        salto_descontinuo = (
+            abs(bike.cell[0] - bike.prev_cell[0]) > 4
+            or abs(bike.cell[1] - bike.prev_cell[1]) > 4
+        )
         if ciclo_mudou:
             entry_dir = self._deduzir_entry_dir(track, bike, pid_moves)
             track.last_tick = tick
@@ -337,6 +341,22 @@ class MotionModel:
                 alpha = track.max_alpha
             else:
                 track.max_alpha = alpha
+
+        if salto_descontinuo:
+            track.x = float(bike.cell[0])
+            track.y = float(bike.cell[1])
+            track.heading_deg = _dir_heading(bike.dir)
+            track.roll_deg = self._amortecer_roll(track.roll_deg, 0.0, dt_s)
+            track.speed = v_nom
+            track.alive = True
+            return Pose(
+                x=track.x,
+                y=track.y,
+                heading_deg=track.heading_deg,
+                roll_deg=track.roll_deg,
+                speed=v_nom,
+                alive=True,
+            )
 
         # 5) Avalia posição e heading nominais na trajetória suave (reta ou curva de 90°)
         tx, ty, target_hdg, target_roll = self._avaliar_trajetoria(
@@ -535,7 +555,7 @@ class MotionModel:
         cx, cy = int(bike.cell[0]), int(bike.cell[1])
         dx, dy = _dir_delta(death_dir)
 
-        if reason == "DISC":
+        if reason in ("DISC", "BULLET"):
             impact_xy = (float(cx), float(cy))
         else:
             # WALL, TRAIL ou HEAD: avança meia célula na direção do alvo

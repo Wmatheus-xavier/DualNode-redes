@@ -41,6 +41,9 @@ _TURN_RIGHT: dict[str, str] = {
 # Teclas de saída da partida
 _QUIT_KEYS = frozenset({"q", "escape"})
 
+# Teclas de disparo de bala
+_FIRE_KEYS = frozenset({"space", "f"})
+
 # Ações locais tratadas dentro do processo do renderizador (não vão para a rede)
 UI_ACTION_KEYS: dict[str, str] = {
     "c": "TOGGLE_CAMERA",
@@ -108,6 +111,14 @@ def _normalize_event(event_name: str | None) -> tuple[str, str]:
     return nome, kind
 
 
+def fire_key_base(event_name: str | None) -> str | None:
+    """Retorna a tecla base de disparo (`'space'` ou `'f'`) para down/up/repeat, ou None."""
+    base, kind = _normalize_event(event_name)
+    if kind in ("down", "up", "repeat") and base in _FIRE_KEYS:
+        return base
+    return None
+
+
 def map_ui_action(event_name: str | None) -> str | None:
     """Mapeia atalhos locais do renderizador (`C`, `TAB`, `F3`, `M`).
 
@@ -132,6 +143,7 @@ def map_key(
       mouse, modificadores puros (Shift/Ctrl/Alt) e atalhos locais da UI (`C`,
       `TAB`, `F3`, `M` — tratados por `map_ui_action`, evitando `ANY` indevido).
     - `Q` e `Esc` devolvem `'QUIT'`.
+    - `Espaço` e `F` devolvem `'FIRE'`.
     - No modo `CHASE`, com `my_dir` conhecido, esquerda/direita (`A`/`D` ou setas)
       viram giros relativos de 90 graus em relação à moto; cima (`W`/seta cima)
       mantém `my_dir` e baixo (`S`/seta baixo) é ignorado (`None`) por ser
@@ -147,6 +159,8 @@ def map_key(
         return None
     if base in _QUIT_KEYS:
         return "QUIT"
+    if base in _FIRE_KEYS:
+        return "FIRE"
 
     raw_dir = _KEY_DIRS.get(base)
     if raw_dir is not None:
@@ -263,6 +277,7 @@ class InputFilter:
 __all__ = [
     "InputFilter",
     "UI_ACTION_KEYS",
+    "fire_key_base",
     "map_key",
     "map_ui_action",
 ]

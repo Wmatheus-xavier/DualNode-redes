@@ -10,8 +10,9 @@ from dataclasses import dataclass
 import logging
 import math
 
+from common.game_logic import BULLET_PICKUP_AMMO
 from peer.gfx.ascii_textures import stamp_glyph_bgra
-from peer.gfx.palette import REASON_LABELS, player_color
+from peer.gfx.palette import POWERUP_COLORS, REASON_LABELS, player_color
 from peer.gfx.state import (
     EVENT_ELIMINATED,
     EVENT_RESET,
@@ -45,7 +46,15 @@ _SHORT_REASON_TAG = {
     "TRAIL": "RASTRO",
     "HEAD": "COLISÃO",
     "DISC": "DESC",
+    "BULLET": "BALA",
 }
+
+_POWERUP_FEED_LABELS = {
+    "BULLET": f"+{BULLET_PICKUP_AMMO} BALAS",
+    "SPEED": "VELOCIDADE 3X",
+    "GHOST": "SEM COLISÃO",
+}
+_POWERUP_MINIMAP_CHAR = {"BULLET": "B", "SPEED": "S", "GHOST": "G"}
 
 
 def format_reason_text(reason: str | None) -> str:
@@ -125,8 +134,8 @@ def controls_hint_text(phase: str, camera_mode: str, my_alive: bool = True) -> s
     if not my_alive or cam == "SPECTATE":
         return "TAB: trocar moto  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
     if cam == "CHASE":
-        return "A/D ou Esq/Dir: girar  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
-    return "WASD / Setas: mover  |  C: Chase  |  F3: debug  |  Q/Esc: sair"
+        return "A/D ou Esq/Dir: girar  |  Espaço/F: metralhadora  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
+    return "WASD / Setas: mover  |  Espaço/F: metralhadora  |  C: Chase  |  F3: debug  |  Q/Esc: sair"
 
 
 def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
@@ -290,8 +299,10 @@ def render_minimap_rgba(
     cells: dict[tuple[int, int], int] | None,
     bikes: dict | None,
     my_pid: int | None = None,
+    powerups: dict[tuple[int, int], str] | None = None,
+    bullets: list | tuple | None = None,
 ) -> bytearray:
-    """Pinta rastros ('0'..'3') e motos ('@') em glifos ASCII 8x8 sobre o minimapa."""
+    """Pinta rastros ('0'..'3'), totens ('B'/'S'/'G'), balas ('o') e motos ('@') no minimapa."""
     w = max(1, int(width))
     h = max(1, int(height))
     tex_w, tex_h = minimap_texture_dims(w, h)
@@ -320,6 +331,32 @@ def render_minimap_rgba(
                         255,
                     ),
                 )
+
+    if powerups:
+        for (px, py), kind in powerups.items():
+            cx, cy = _map_grid_to_ascii_cell(px, py, w, h, cols, rows)
+            ch = _POWERUP_MINIMAP_CHAR.get(kind, "?")
+            pr, pg, pb = POWERUP_COLORS.get(kind, (1.0, 1.0, 1.0))
+            stamp_glyph_bgra(
+                buf,
+                tex_w,
+                tex_h,
+                cx,
+                cy,
+                ch,
+                (
+                    max(0, min(255, int(pr * 255))),
+                    max(0, min(255, int(pg * 255))),
+                    max(0, min(255, int(pb * 255))),
+                    255,
+                ),
+            )
+
+    if bullets:
+        for b in bullets:
+            if len(b) >= 3:
+                cx, cy = _map_grid_to_ascii_cell(b[1], b[2], w, h, cols, rows)
+                stamp_glyph_bgra(buf, tex_w, tex_h, cx, cy, "o", (255, 195, 95, 255))
 
     if bikes:
         for pid, bike in bikes.items():
@@ -786,6 +823,15 @@ class Hud:
                 cor_texto = (0.35 + 0.65 * r, 0.35 + 0.65 * g, 0.35 + 0.65 * b)
                 self._feed.push(f"{nome} {motivo}", cor_texto)
 
+        for pk in getattr(frame, "powerups_picked", ()):
+            if len(pk) >= 4:
+                p_pid, _px, _py, kind = pk[0], pk[1], pk[2], pk[3]
+                nome = frame.names.get(int(p_pid), f"J{p_pid}")
+                label = _POWERUP_FEED_LABELS.get(kind, str(kind))
+                pr, pg, pb = POWERUP_COLORS.get(kind, (0.9, 0.95, 1.0))
+                cor_p = (0.30 + 0.70 * pr, 0.30 + 0.70 * pg, 0.30 + 0.70 * pb)
+                self._feed.push(f"{nome}: {label}", cor_p)
+
         if self._prev_phase == PHASE_COUNTDOWN and frame.phase == PHASE_PLAYING:
             self._go_timer = GO_FLASH_S
         elif frame.phase != PHASE_PLAYING:
@@ -814,7 +860,21 @@ class Hud:
 
             if vivo:
                 card["name_tn"].setTextColor(0.95, 0.98, 1.0, 1.0)
-                card["state_tn"].setText("VOCÊ • VIVO" if is_me else "VIVO")
+                ammo_val = getattr(frame, "ammo", {}).get(pid)
+                st = getattr(frame, "speed_timers", {}).get(pid, 0)
+                gt = getattr(frame, "ghost_timers", {}).get(pid, 0)
+                if ammo_val is not None or st > 0 or gt > 0:
+                    tags = []
+                    if ammo_val is not None:
+                        tags.append(f"B:{ammo_val}")
+                    if st > 0:
+                        tags.append(f"3X:{st}")
+                    if gt > 0:
+                        tags.append(f"F:{gt}")
+                    prefix = "VOCÊ" if is_me else "VIVO"
+                    card["state_tn"].setText(f"{prefix} • {' '.join(tags)}")
+                else:
+                    card["state_tn"].setText("VOCÊ • VIVO" if is_me else "VIVO")
                 card["state_tn"].setTextColor(0.32 + 0.68 * r, 0.32 + 0.68 * g, 0.32 + 0.68 * b, 1.0)
                 card["bar"].setColor(r, g, b, 0.96)
                 card["bg"].setColor(
@@ -1036,9 +1096,12 @@ class Hud:
             tex_w, tex_h = minimap_texture_dims(w, h)
             tex.setup2dTexture(tex_w, tex_h, Texture.TUnsignedByte, Texture.FRgba)
 
-        if frame.tick == self._minimap_last_tick:
+        bullets = getattr(frame, "bullets", None) or ()
+        powerups = getattr(frame, "powerups", None) or {}
+        sig = (frame.tick, len(bullets), len(powerups))
+        if sig == self._minimap_last_tick:
             return
-        self._minimap_last_tick = frame.tick
+        self._minimap_last_tick = sig
         rgba = render_minimap_rgba(
             w,
             h,
@@ -1046,6 +1109,8 @@ class Hud:
             getattr(frame, "cells", None),
             getattr(frame, "bikes", None),
             getattr(frame, "my_pid", None),
+            powerups=powerups,
+            bullets=bullets,
         )
         tex.setRamImage(bytes(rgba))
 

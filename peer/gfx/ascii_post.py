@@ -18,7 +18,7 @@ PRESET_ORDER: tuple[str, ...] = ("low", "medium", "high")
 QUALITY_PRESETS: dict[str, dict[str, object]] = {
     "low": {
         "cell_w": 8,
-        "cell_h": 12,
+        "cell_h": 8,
         "samples": 4,
         "edges": False,
         "dither": 0.0,
@@ -27,21 +27,21 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
     },
     "medium": {
         "cell_w": 6,
-        "cell_h": 10,
+        "cell_h": 8,
         "samples": 4,
         "edges": True,
-        "dither": 0.02,
-        "scanlines": 0.05,
-        "grain": 0.015,
+        "dither": 0.0,
+        "scanlines": 0.0,
+        "grain": 0.0,
     },
     "high": {
-        "cell_w": 6,
-        "cell_h": 8,
+        "cell_w": 5,
+        "cell_h": 7,
         "samples": 9,
         "edges": True,
-        "dither": 0.025,
-        "scanlines": 0.07,
-        "grain": 0.02,
+        "dither": 0.0,
+        "scanlines": 0.0,
+        "grain": 0.0,
     },
 }
 
@@ -64,10 +64,10 @@ _EDGE_INDICES: tuple[int, int, int, int] = (
 _FONT_MASK_CACHE = None
 
 _DEFAULT_PARAMS: dict[str, object] = {
-    "edge_threshold": 0.58,
-    "saturation": 1.48,
-    "brightness": 1.55,
-    "bg_dim": 0.08,
+    "edge_threshold": 0.80,
+    "saturation": 1.62,
+    "brightness": 2.00,
+    "bg_dim": 0.10,
     "hud_ascii": False,
     "enabled": True,
 }
@@ -283,6 +283,31 @@ vec3 _sample_scene(vec2 uv) {
     return max(texture2D(u_scene_tex, clamp(uv, vec2(0.0005), u_uv_max)).rgb, vec3(0.0));
 }
 
+float _ascii_glyph_sharp(float glyph_idx, vec2 cell_uv, vec2 cell_size) {
+    float p_x = floor(cell_uv.x * cell_size.x);
+    float p_y = floor((1.0 - cell_uv.y) * cell_size.y);
+    float gap_x = (cell_size.x >= 5.0) ? 1.0 : 0.0;
+    float gap_y = (cell_size.y >= 6.0) ? 1.0 : 0.0;
+    // 1px de respiro limpo a direita e embaixo de cada celula
+    if (p_x >= cell_size.x - gap_x || p_y >= cell_size.y - gap_y) {
+        return 0.0;
+    }
+
+    float idx = floor(clamp(glyph_idx, 0.0, 63.0) + 0.001);
+    float col = mod(idx, 16.0);
+    float row = floor(idx / 16.0);
+
+    // Mapeamento simetrico do centro do 1o pixel ativo ao ultimo:
+    // Em ASCII_FONT_8X8 quase todos os glifos usam exatamente colunas 1..6 e linhas 0..6.
+    float span_x = max(1.0, (cell_size.x - gap_x) - 1.0);
+    float span_y = max(1.0, (cell_size.y - gap_y) - 1.0);
+    float tx = col * 8.0 + clamp(floor(1.0 + (p_x / span_x) * 5.0 + 0.5), 0.0, 7.0);
+    float ty = row * 8.0 + clamp(floor((p_y / span_y) * 6.0 + 0.5), 0.0, 7.0);
+    float u0 = (tx + 0.5) / 128.0;
+    float v0 = (63.5 - ty) / 64.0;
+    return step(0.5, texture2D(u_ascii_atlas, vec2(u0, v0)).r);
+}
+
 void main() {
     vec2 px = v_uv * u_resolution;
     vec2 cell_id = floor(px / u_cell_size);
@@ -306,7 +331,7 @@ void main() {
     } else {
         for (int iy = -1; iy <= 1; iy++) {
             for (int ix = -1; ix <= 1; ix++) {
-                vec3 s = _sample_scene(base_uv + vec2(float(ix), float(iy)) * (step_uv * 0.30));
+                vec3 s = _sample_scene(base_uv + vec2(float(ix), float(iy)) * (step_uv * 0.28));
                 avg_col += s;
                 peak_col = max(peak_col, s);
             }
@@ -314,22 +339,24 @@ void main() {
         avg_col *= (1.0 / 9.0);
     }
 
-    vec3 cell_col = mix(avg_col, peak_col, 0.32);
+    // Realca detalhes finos (neons, motos e rastros) sobre o fundo escuro
+    vec3 cell_col = mix(avg_col, peak_col, 0.48);
     float max_c = max(cell_col.r, max(cell_col.g, cell_col.b));
     float lum = _cell_luma(cell_col);
 
     float glyph_idx = _ramp_index(0.0);
-    if (lum >= 0.015) {
-        float toned = clamp(pow(lum, 0.78) + _bayer4(cell_id) * u_dither, 0.0, 0.999);
+    if (lum >= 0.012) {
+        float toned = clamp(pow(lum, 0.68) + _bayer4(cell_id) * u_dither, 0.0, 0.999);
         float slot = floor(toned * u_ramp_len);
-        if (max_c > 0.88 && lum > 0.78) {
+        if (max_c > 0.80 && lum > 0.68) {
             slot = max(slot, u_ramp_len - 2.0);
         }
         glyph_idx = _ramp_index(slot);
     }
 
-    if (u_edges > 0.5 && lum > 0.05 && lum < 0.86) {
-        vec2 e = step_uv * 0.85;
+    float is_edge = 0.0;
+    if (u_edges > 0.5 && lum > 0.045 && lum < 0.72) {
+        vec2 e = step_uv * 0.90;
         float tl = _cell_luma(_sample_scene(base_uv + vec2(-e.x,  e.y)));
         float tc = _cell_luma(_sample_scene(base_uv + vec2( 0.0,  e.y)));
         float tr = _cell_luma(_sample_scene(base_uv + vec2( e.x,  e.y)));
@@ -342,6 +369,7 @@ void main() {
         float gy = (tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br);
         float grad = length(vec2(gx, gy));
         if (grad > u_edge_threshold) {
+            is_edge = 1.0;
             float ang = abs(atan(gy, gx));
             if (ang < 0.3927 || ang > 2.7489) {
                 glyph_idx = 16.0;
@@ -355,10 +383,13 @@ void main() {
         }
     }
 
-    float g_mask = ascii_glyph(glyph_idx, cell_uv);
+    float g_mask = _ascii_glyph_sharp(glyph_idx, cell_uv, u_cell_size);
     float gray = dot(cell_col, vec3(0.2126, 0.7152, 0.0722));
     vec3 sat_col = clamp(mix(vec3(gray), cell_col, u_saturation), 0.0, 1.0);
-    vec3 fg_col = clamp(sat_col * u_brightness, 0.0, 1.0);
+    // Compensa a menor cobertura de pixel de glifos finos e destaca arestas
+    float edge_boost = mix(1.0, 1.28, is_edge);
+    float tone_lift = mix(1.10, 1.0, clamp(lum, 0.0, 1.0));
+    vec3 fg_col = clamp(sat_col * u_brightness * edge_boost * tone_lift, 0.0, 1.0);
     vec3 bg_col = sat_col * u_bg_dim;
     vec3 final_col = mix(bg_col, fg_col, g_mask);
 

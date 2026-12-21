@@ -56,7 +56,7 @@ def _snapshot_from_view(view) -> dict:
         d = dirs.get(pid) or initial_dirs.get(pid) or "R"
         players.append({"pid": pid, "x": x, "y": y, "dir": d})
 
-    return {
+    snap = {
         "width": int(getattr(view, "width", 0)),
         "height": int(getattr(view, "height", 0)),
         "tick_ms": int(getattr(view, "tick_ms", DEFAULT_TICK_MS) or DEFAULT_TICK_MS),
@@ -69,6 +69,21 @@ def _snapshot_from_view(view) -> dict:
         "t_welcome": getattr(view, "t_welcome", None),
         "result": getattr(view, "result", None),
     }
+    for attr in (
+        "powerups",
+        "powerup_respawns",
+        "speed_timers",
+        "ghost_timers",
+        "ammo",
+        "shoot_cooldowns",
+        "bullets",
+        "boost_timers",
+        "portal_cooldowns",
+    ):
+        val = getattr(view, attr, None)
+        if val is not None:
+            snap[attr] = list(val) if isinstance(val, list) else dict(val)
+    return snap
 
 
 def _spawn_renderer_process(child_conn, options: dict):
@@ -116,6 +131,7 @@ class GraphicalUI:
         self._quit_pending = False
         self._quit_emitted = False
         self._pending_dir: str | None = None
+        self._fire_pending: bool = False
         self._any_key_seen = False
 
         self._observed_view = None
@@ -351,6 +367,9 @@ class GraphicalUI:
                     if not self._quit_emitted:
                         self._quit_pending = True
                     self._any_key_seen = True
+                elif key == "FIRE":
+                    self._fire_pending = True
+                    self._any_key_seen = True
                 elif key in _DIR_KEYS:
                     self._pending_dir = key
                     self._any_key_seen = True
@@ -437,6 +456,20 @@ class GraphicalUI:
         self._pending_dir = None
         return direcao
 
+    def consume_fire(self) -> bool:
+        """Retorna True uma vez se a tecla de disparo foi pressionada na janela 3D."""
+        if self._fallback_ui is not None:
+            fn = getattr(self._fallback_ui, "consume_fire", None)
+            return bool(fn()) if callable(fn) else False
+        if self._dead:
+            return False
+        if self._bridge is not None:
+            self._drain_incoming()
+        if self._fire_pending:
+            self._fire_pending = False
+            return True
+        return False
+
     def wait_key(self) -> None:
         """Aguarda o jogador pressionar qualquer tecla na janela 3D ou fechá-la."""
         if self._fallback_ui is not None:
@@ -451,6 +484,7 @@ class GraphicalUI:
         # Descarta teclas acumuladas antes da tela final (como curses.flushinp())
         self._any_key_seen = False
         self._pending_dir = None
+        self._fire_pending = False
         self._quit_pending = False
 
         while not self._dead:
