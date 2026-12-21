@@ -78,3 +78,12 @@ class FrameState:
     # Mapa 2.0 features
     portals_used: list[tuple[int, float, float, float, float]] = field(default_factory=list)  # (pid, from_x, from_y, to_x, to_y)
     boosts_activated: list[int] = field(default_factory=list)  # lista de pids
+    # Super poderes (Balas, Super Velocidade, Sem Colisao)
+    powerups: dict[tuple[int, int], str] = field(default_factory=dict)
+    bullets: list[tuple[int, float, float, str, int]] = field(default_factory=list)
+    bullet_hits: list[tuple[int, int, int, str]] = field(default_factory=list)
+    powerups_picked: list[tuple[int, int, int, str]] = field(default_factory=list)
+    wraps_used: list[tuple[int, int, int, int, int]] = field(default_factory=list)
+    speed_timers: dict[int, int] = field(default_factory=dict)
+    ghost_timers: dict[int, int] = field(default_factory=dict)
+    ammo: dict[int, int] = field(default_factory=dict)
