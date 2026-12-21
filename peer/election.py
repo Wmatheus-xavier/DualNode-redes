@@ -6,7 +6,7 @@ codigo de socket, facilitando testes unitarios e garantindo que todos os peers
 converjam para exatamente o mesmo novo host.
 """
 
-from common.game_logic import aplicar_registro
+from common.game_logic import aplicar_registro, reconstruir_estado_welcome
 
 TIPOS_ELEICAO = ("ELECTION", "ELECTION_OK", "NEW_HOST")
 
@@ -73,43 +73,7 @@ def validar_msg_eleicao(msg, match_id, remetente_pid):
 
 def estado_do_welcome(state):
     """Reconstroi o estado de jogo (common/game_logic.py) a partir do WELCOME."""
-    heads, dirs, alive, cells, trails = {}, {}, {}, {}, {}
-    for jogador in state["players"]:
-        pid = jogador["pid"]
-        pos = (jogador["x"], jogador["y"])
-        heads[pid] = pos
-        dirs[pid] = jogador["dir"]
-        alive[pid] = True
-        cells[pos] = pid
-        trails[pid] = [pos]
-    w, h = state["width"], state["height"]
-    estado = {
-        "width": w,
-        "height": h,
-        "heads": heads,
-        "dirs": dirs,
-        "alive": alive,
-        "cells": cells,
-        "trails": trails,
-        "max_trail_length": None,
-        "obstacles": set(),
-        "boost_pads": set(),
-        "portals": {},
-        "boost_timers": {pid: 0 for pid in heads},
-        "portal_cooldowns": {pid: 0 for pid in heads},
-    }
-    if w == 200 and h == 140:
-        from common.game_logic import (
-            MAX_TRAIL_LENGTH_MAPA2,
-            gerar_boost_pads_mapa2,
-            gerar_obstaculos_mapa2,
-            gerar_portais_mapa2,
-        )
-        estado["max_trail_length"] = MAX_TRAIL_LENGTH_MAPA2
-        estado["obstacles"] = gerar_obstaculos_mapa2(w, h)
-        estado["boost_pads"] = gerar_boost_pads_mapa2(w, h)
-        estado["portals"] = gerar_portais_mapa2(w, h)
-    return estado
+    return reconstruir_estado_welcome(state)
 
 
 def clonar_estado(estado):
@@ -128,6 +92,13 @@ def clonar_estado(estado):
         "portals": dict(estado.get("portals", {})),
         "boost_timers": dict(estado.get("boost_timers", {})),
         "portal_cooldowns": dict(estado.get("portal_cooldowns", {})),
+        "powerups": dict(estado.get("powerups", {})),
+        "powerup_respawns": dict(estado.get("powerup_respawns", {})),
+        "speed_timers": dict(estado.get("speed_timers", {})),
+        "ghost_timers": dict(estado.get("ghost_timers", {})),
+        "ammo": dict(estado.get("ammo", {})),
+        "shoot_cooldowns": dict(estado.get("shoot_cooldowns", {})),
+        "bullets": [dict(b) if isinstance(b, dict) else list(b) for b in estado.get("bullets", ())],
     }
 
 
