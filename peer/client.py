@@ -39,7 +39,8 @@ log = logging.getLogger("client")
 
 JANELA = 8                                   # max. de registros por TICK (README, secao 10)
 DIRECOES = ("U", "D", "L", "R")
-MOTIVOS = ("WALL", "TRAIL", "HEAD", "DISC")  # motivos de eliminacao validos
+MOTIVOS = ("WALL", "TRAIL", "HEAD", "DISC", "BULLET")  # motivos de eliminacao validos
+POWERUP_TIPOS = ("BULLET", "SPEED", "GHOST")
 TIPOS_DO_HOST = ("WELCOME", "TICK", "ABORT")  # unicos tipos que um peer aceita
 PASSO_ESPERA = 0.05                          # s entre leituras de teclado/rede nas esperas
 TOLERANCIA_ATRASO = 5                        # ciclos de atraso a partir dos quais o relogio e reajustado
@@ -228,6 +229,43 @@ def validar_registro(rec):
                 return False
         else:
             return False
+    if "powerups_picked" in rec:
+        pu = rec["powerups_picked"]
+        if not isinstance(pu, list):
+            return False
+        for item in pu:
+            if not (isinstance(item, (list, tuple)) and len(item) == 4
+                    and all(_inteiro(v) for v in item[:3]) and item[3] in POWERUP_TIPOS):
+                return False
+    if "bullets_fired" in rec:
+        bf = rec["bullets_fired"]
+        if not isinstance(bf, list) or not all(_inteiro(v) for v in bf):
+            return False
+    if "bullets" in rec:
+        bl = rec["bullets"]
+        if not isinstance(bl, list):
+            return False
+        for item in bl:
+            if not (isinstance(item, (list, tuple)) and len(item) == 5
+                    and _inteiro(item[0]) and _inteiro(item[1]) and _inteiro(item[2])
+                    and item[3] in DIRECOES and _inteiro(item[4])):
+                return False
+    if "bullet_hits" in rec:
+        bh = rec["bullet_hits"]
+        if not isinstance(bh, list):
+            return False
+        for item in bh:
+            if not (isinstance(item, (list, tuple)) and len(item) == 4
+                    and all(_inteiro(v) for v in item[:3]) and item[3] in ("WALL", "BIKE")):
+                return False
+    if "wraps_used" in rec:
+        wu = rec["wraps_used"]
+        if not isinstance(wu, list):
+            return False
+        for item in wu:
+            if not (isinstance(item, (list, tuple)) and len(item) == 5
+                    and all(_inteiro(v) for v in item)):
+                return False
     return True
 
 
@@ -320,6 +358,7 @@ class Client:
         self._tela_propria = None      # TerminalUI aberta por este Client (se o main nao passou ui)
         # Parte 5
         self.iseq = 0                  # numero do ultimo INPUT enviado (o 1o sera 1; o host rejeita iseq <= 0)
+        self.fseq = 0                  # contador monotono de disparos de bala pedidos
         self.ack = 0                   # ultimo ciclo (n) aplicado; a Parte 6 atualiza. 0 = nenhum
         self._prox_input = None        # instante previsto do proximo INPUT (time.monotonic)
         # Parte 6
@@ -785,22 +824,31 @@ class Client:
 
     # ---------- Parte 5: INPUT a cada ciclo ----------
 
-    def ler_teclado(self):
-        """Le o teclado sem bloquear (ui.poll_input) e guarda a direcao pedida.
+    def ler_teclado(self, permitir_disparo=True):
+        """Le o teclado sem bloquear (ui.poll_input) e guarda a direcao/disparo pedido.
 
         Devolve "QUIT" se o jogador apertou Q, senao None. Uma direcao so
         troca dir_desejada; quem a envia e enviar_input(). Direcao oposta a que a moto
         segue tambem e guardada: o host a ignora (README, secao 8).
         """
+        pode_atirar = permitir_disparo and (
+            self.view is None or self.view.alive.get(self.meu_pid, True)
+        )
         tecla = self.ui.poll_input()
         if tecla == "QUIT":
             return "QUIT"
-        if tecla in DIRECOES:
+        if tecla == "FIRE":
+            if pode_atirar:
+                self.fseq += 1
+        elif tecla in DIRECOES:
             self.dir_desejada = tecla
+        consume_fire = getattr(self.ui, "consume_fire", None)
+        if callable(consume_fire) and consume_fire() and pode_atirar:
+            self.fseq += 1
         return None
 
     def enviar_input(self):
-        """Envia UM INPUT com a direcao desejada e o ack atual.
+        """Envia UM INPUT com a direcao desejada, disparo e o ack atual.
 
         O INPUT e estado ("a direcao desejada e X"), por isso e enviado todo
         ciclo mesmo sem tecla nova: a perda de um e compensada pelo seguinte.
@@ -812,8 +860,14 @@ class Client:
             log.debug("INPUT nao enviado: ainda sem direcao desejada")
             return False
         self.iseq += 1
-        return self.enviar(proto.input_msg(self.match_id, self.meu_pid, self.iseq,
-                                           self.dir_desejada, self.ack))
+        return self.enviar(proto.input_msg(
+            self.match_id,
+            self.meu_pid,
+            self.iseq,
+            self.dir_desejada,
+            self.ack,
+            fseq=self.fseq if self.fseq > 0 else None,
+        ))
 
     def enviar_input_se_for_hora(self, agora=None):
         """Chame a cada volta do laco: envia um INPUT a cada tick_ms.
@@ -878,6 +932,7 @@ class Client:
         self._ultimo_tick = time.monotonic()
         self._prox_input = None
         self._fila_eleicao.clear()
+        self.fseq = 0
         log.info("peer %s migrou para novo host pid=%s (epoch=%d, addr=%s)",
                  self.meu_pid, novo_host_pid, novo_epoch, self.host_addr)
 
@@ -1060,7 +1115,7 @@ class Client:
             while True:
                 if nova_rodada_epoch is not None:
                     break
-                if self.ui is not None and self.ler_teclado() == "QUIT":
+                if self.ui is not None and self.ler_teclado(permitir_disparo=False) == "QUIT":
                     return {"ok": False, "motivo": "QUIT"}
                 agora = time.monotonic()
                 limite_atual = min(fim_descoberta, todos_vistos_em) if todos_vistos_em is not None else fim_descoberta
@@ -1126,7 +1181,7 @@ class Client:
             prox_lembrete = time.monotonic() + retry_s
             reiniciar_epoch = None
             while time.monotonic() < fim_espera:
-                if self.ui is not None and self.ler_teclado() == "QUIT":
+                if self.ui is not None and self.ler_teclado(permitir_disparo=False) == "QUIT":
                     return {"ok": False, "motivo": "QUIT"}
                 agora = time.monotonic()
                 if agora >= prox_lembrete:
@@ -1303,7 +1358,7 @@ class Client:
         ultimo_tick = self.t_welcome if self.t_welcome is not None else time.monotonic()
         while True:
             self.ui.draw(view)
-            if self.ler_teclado() == "QUIT":
+            if self.ler_teclado(permitir_disparo=False) == "QUIT":
                 return {"ok": False, "motivo": "QUIT"}
             self.enviar_input_se_for_hora()      # sinal de vida desde o WELCOME (Parte 5)
             espera = PASSO_ESPERA
