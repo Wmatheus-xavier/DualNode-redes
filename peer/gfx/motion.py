@@ -1098,16 +1098,39 @@ class MotionModel:
             track.impact_emitted = True
             self._pending_impacts.append((track.pid, (ix, iy), reason))
             return _make_pose(
+                x=ix,
+                y=iy,
+                heading_deg=target_hdg,
+                roll_deg=0.0,
+                speed=0.0,
+                alive=False,
+                turn_rate_deg_s=0.0,
+                turn_progress=0.0,
+                discontinuous=False,
+            )
 
-        # Em aproximação (ainda viva visualmente até encostar no obstáculo)
-        cx, cy = float(track.death_cell[0]), float(track.death_cell[1])
-        dx, dy = _dir_delta(track.death_dir)
-        nx = cx + 0.5 * prog * dx
-        ny = cy + 0.5 * prog * dy
-        new_roll = self._amortecer_roll(track.roll_deg, 0.0, dt_s)
+        sx, sy = track.death_start_xy
+        nx = sx + (ix - sx) * prog
+        ny = sy + (iy - sy) * prog
+        dh = _shortest_angle_diff(target_hdg, track.death_start_hdg)
+        nhdg = _wrap_angle_deg(track.death_start_hdg + dh * prog)
+        new_roll = self._amortecer_roll_morte(track, dt_s)
+        impact_dur_s = max(1e-6, _IMPACT_ALPHA * tick_s)
+        turn_rate_deg_s = (-dh / impact_dur_s) if abs(dh) > 1e-6 else 0.0
+        turn_prog = min(1.0, max(abs(dh) / 90.0, abs(new_roll) / max(MAX_ROLL_DEG, 1e-6)))
         track.x, track.y = nx, ny
-        track.heading_deg = hdg
+        track.heading_deg = nhdg
         track.roll_deg = new_roll
         track.speed = v_nom
         track.alive = True
-        return Pose(nx, ny, hdg, new_roll, v_nom, True)
+        return _make_pose(
+            x=nx,
+            y=ny,
+            heading_deg=nhdg,
+            roll_deg=new_roll,
+            speed=v_nom,
+            alive=True,
+            turn_rate_deg_s=turn_rate_deg_s,
+            turn_progress=turn_prog,
+            discontinuous=False,
+        )
