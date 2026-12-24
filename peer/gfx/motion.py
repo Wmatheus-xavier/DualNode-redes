@@ -926,30 +926,37 @@ class MotionModel:
             err_th = 0.0
 
         if frame.phase == PHASE_ENDED:
-        if alpha >= 1.0 - 1e-9:
-            return (ex, ey, _dir_heading(exit_dir), 0.0)
-        if alpha <= 1e-9:
-            return (sx, sy, _dir_heading(entry_dir), 0.0)
+            track.speed = 0.0
+            if dt_s <= 1e-6:
+                track.roll_deg = 0.0
+                track.roll_rate_deg_s = 0.0
 
-        ux, uy = _dir_delta(entry_dir)
-        vx, vy = _dir_delta(exit_dir)
-        h_in = _dir_heading(entry_dir)
-        h_out = _dir_heading(exit_dir)
-        dh = _shortest_angle_diff(h_out, h_in)  # +90 (esquerda) ou -90 (direita)
-        R = _TURN_RADIUS
+        track.heading_deg = _theta_to_heading_deg(track.theta_rad)
+        track.alive = True
+        turn_progress = self._calcular_turn_progress(track, pos_err, err_th)
+        return _make_pose(
+            x=track.x,
+            y=track.y,
+            heading_deg=track.heading_deg,
+            roll_deg=track.roll_deg,
+            speed=track.speed,
+            alive=True,
+            turn_rate_deg_s=math.degrees(track.omega_rad_s),
+            turn_progress=turn_progress,
+            discontinuous=False,
+        )
 
-        if alpha <= _TURN_ARC_FRAC:
-            # Trecho em arco circular: o rastro (-TAIL_OFFSET) descreve 1/4 de círculo
-            # de raio R = 0.35 ao redor do canto `start`, começando antes e terminando depois.
-            u_arc = alpha / _TURN_ARC_FRAC
-            phi = 0.5 * math.pi * u_arc
-            c = math.cos(phi)
-            s = math.sin(phi)
-            comp_u = R * (s + c - 1.0)
-            comp_v = R * (1.0 + s - c)
-            gx = sx + comp_u * ux + comp_v * vx
-            gy = sy + comp_u * uy + comp_v * vy
-            hdg = _wrap_angle_deg(h_in + u_arc * dh)
+    def _calcular_turn_progress(
+        self, track: _BikeTrack, pos_err: float, err_th: float
+    ) -> float:
+        if pos_err < 1e-6 and err_th < 1e-5 and abs(track.roll_deg) < 1e-4:
+            return 0.0
+        if track.active_turn_sign == 0.0 and err_th < 1e-5 and abs(track.roll_deg) < 1e-4:
+            return 0.0
+        th_frac = min(1.0, err_th / (0.5 * math.pi))
+        roll_frac = min(1.0, abs(track.roll_deg) / max(MAX_ROLL_DEG, 1e-6))
+        dev_frac = min(1.0, pos_err / max(MAX_LOGICAL_DEVIATION, 1e-6))
+        return max(0.0, min(1.0, max(th_frac, roll_frac, dev_frac)))
             # Curva à direita (dh < 0) inclina à direita (roll > 0); à esquerda (dh > 0) roll < 0
             # Suaviza entrada/saída da inclinação perto das extremidades do arco
             sinal_roll = -1.0 if dh > 0.0 else 1.0
