@@ -293,6 +293,34 @@ def _worker_lean_pivot_e_piloto_offscreen(q) -> None:
 
                 # Piloto acompanha tronco e cabeça conforme roll e turn_rate_deg_s
                 if abs(roll) > 10.0:
+                    tr = v.pilot.torso_pivot.getR()
+                    hr = v.pilot.head_pivot.getR()
+                    hh = v.pilot.head_pivot.getH()
+                    assert tr * roll > 0.0 and abs(tr) > 1.0
+                    assert hr * roll < 0.0 and abs(hr) > 5.0
+                    assert hh * roll < 0.0 and abs(hh) > 5.0
+
+            # Verifica influência explícita de turn_rate_deg_s no olhar da cabeça
+            bm.apply(
+                {0: Pose(10.0, 10.0, 270.0, 20.0, 10.0, True, turn_rate_deg_s=0.0)},
+                dt=0.016,
+            )
+            h_zero_rate = v.pilot.head_pivot.getH()
+            bm.apply(
+                {0: Pose(10.0, 10.0, 270.0, 20.0, 10.0, True, turn_rate_deg_s=300.0)},
+                dt=0.016,
+            )
+            h_high_rate = v.pilot.head_pivot.getH()
+            assert h_high_rate < h_zero_rate - 2.0
+
+            # 2) kill() reseta pivôs do piloto e apply() não sobrescreve posição pós-kill
+            bm.kill(0, "WALL")
+            assert tuple(abs(c) for c in v.pilot.torso_pivot.getHpr()) < (1e-4, 1e-4, 1e-4)
+            assert tuple(abs(c) for c in v.pilot.head_pivot.getHpr()) < (1e-4, 1e-4, 1e-4)
+            wreck_pos = tuple(float(c) for c in v.body_pivot.getPos())
+            wreck_hpr = tuple(float(c) for c in v.body_pivot.getHpr())
+
+            for _ in range(5):
 
         q.put(("ok",))
     except Exception as exc:
