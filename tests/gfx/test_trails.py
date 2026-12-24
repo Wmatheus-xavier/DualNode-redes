@@ -252,6 +252,34 @@ def _worker_trail_cinematica_offscreen(q) -> None:
         trails.reset(40, 20)
         mm = MotionModel(100)
         mm.reset(_mf(0, 0.0, {0: BikeState(0, (5, 5), (5, 5), "R", True)}, phase=PHASE_WAITING))
+        for k in range(1, 7):
+            f = _mf(1, k / 6.0, {0: BikeState(0, (5, 5), (6, 5), "R", True)})
+            trails.update(mm.update(f, dt), f)
+        pts_antes = trails._tracks[0].builder.point_count
+        assert pts_antes >= 2
+
+        for k in range(1, 7):
+            f_port = _mf(
+                2,
+                k / 6.0,
+                {0: BikeState(0, (6, 5), (34, 15), "L", True)},
+                portals=[(0, 6.0, 5.0, 34.0, 15.0)],
+            )
+            poses_p = mm.update(f_port, dt)
+            trails.update(poses_p, f_port)
+            tip_exp = scene.grid_to_world(*emission_point_grid(poses_p[0]))
+            tip_act = trails._tracks[0].builder.last_point
+            assert math.hypot(tip_act[0] - tip_exp[0], tip_act[1] - tip_exp[1]) < 1e-4
+
+        for k in range(1, 7):
+            f_post = _mf(3, k / 6.0, {0: BikeState(0, (34, 15), (33, 15), "L", True)})
+            poses_post = mm.update(f_post, dt)
+            trails.update(poses_post, f_post)
+
+        b = trails._tracks[0].builder
+        assert len(b._polylines) == 2
+        split_pt = b._polylines[1]
+        for k in range(0, len(b.indices), 3):
     except Exception as exc:
         q.put(("err", repr(exc)))
     finally:
