@@ -1187,33 +1187,48 @@ class TrailManager:
                 if frame is not None:
                     track.last_cut_tick = frame.tick
                 already_cut_tick = True
+            elif (
+                is_discontinuous
+                and track.builder.last_point is not None
+                and not already_cut_tick
+            ):
+                track.builder.start_polyline()
+                track.pending_single_cell = None
                 if frame is not None:
                     track.last_cut_tick = frame.tick
 
             if pose.alive:
                 tail_gx, tail_gy = emission_point_grid(pose, TAIL_OFFSET)
                 twx, twy = self._grid_to_world(tail_gx, tail_gy)
+                rad = math.radians(pose.heading_deg)
+                fwd_gx = -math.sin(rad)
+                fwd_gy = -math.cos(rad)
+                world_fwd = (fwd_gx, math.cos(rad))
 
                 prev_pt = track.builder.last_point
                 if prev_pt is not None and math.hypot(twx - prev_pt[0], twy - prev_pt[1]) > 5.0 * CELL_SIZE:
                     track.builder.start_polyline()
 
-                # Se é o primeiro frame após célula inicial única, ancora da borda traseira
-                # da célula inicial até a traseira da moto para cobrir a célula de spawn.
+                # Se é o primeiro frame após célula inicial única, ancora atrás da traseira
+                # da moto para cobrir a célula de spawn sem dobra para trás.
                 if track.builder.point_count == 0:
-                    rad = math.radians(pose.heading_deg)
-                    fwd_gx = -math.sin(rad)
-                    fwd_gy = -math.cos(rad)
                     anchor_cell = track.pending_single_cell or (
                         bike.prev_cell if bike is not None else (pose.x, pose.y)
                     )
                     track.pending_single_cell = None
-                    anc_gx = float(anchor_cell[0]) - fwd_gx * 0.48
-                    anc_gy = float(anchor_cell[1]) - fwd_gy * 0.48
-                    awx, awy = self._grid_to_world(anc_gx, anc_gy)
-                    track.builder.push_point(awx, awy)
+                    if pid in portal_pids or (
+                        is_discontinuous
+                        and math.hypot(float(anchor_cell[0]) - pose.x, float(anchor_cell[1]) - pose.y) > 1.5
+                    ):
+                        anchor_cell = (pose.x, pose.y)
+                    anc_dist = max(0.48, TAIL_OFFSET + 0.04)
+                    anc_gx = float(anchor_cell[0]) - fwd_gx * anc_dist
+                    anc_gy = float(anchor_cell[1]) - fwd_gy * anc_dist
+                    if (tail_gx - anc_gx) * fwd_gx + (tail_gy - anc_gy) * fwd_gy > 0.02:
+                        awx, awy = self._grid_to_world(anc_gx, anc_gy)
+                        track.builder.push_arc_point(awx, awy, dir_xy=world_fwd)
 
-                pushed = track.builder.push_point(twx, twy)
+                pushed = track.builder.push_arc_point(twx, twy, dir_xy=world_fwd)
                 trimmed = False
                 tail_map = getattr(frame, "trail_tails", None) if frame is not None else None
                 if tail_map and pid in tail_map:
