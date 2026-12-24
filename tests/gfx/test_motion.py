@@ -898,6 +898,36 @@ class TestMotionPuro(unittest.TestCase):
             _make_frame(
                 tick=3,
                 alpha=1.0 / 6.0,
+                bikes={0: BikeState(0, (11, 11), (10, 11), "L", True)},
+                events=evs,
+            ),
+            dt,
+        )[0]
+        self.assertGreater(p_b.roll_deg, 0.0)
+
+    def test_curvas_boost_2x_e_super_speed_3x(self):
+        """Valida curvas de 90° em boost (2 células/tick) e super speed (3 células/tick)."""
+        dt = 1.0 / 60.0
+        for mult, min_peak_roll, max_dh_frame in ((2, 35.0, 25.0), (3, 33.0, 35.0)):
+            with self.subTest(speed_mult=mult):
+                mm = MotionModel(100)
+                mm.reset(
+                    _make_frame(
+                        tick=0,
+                        alpha=0.0,
+                        phase=PHASE_WAITING,
+                        bikes={0: BikeState(0, (10, 10), (10, 10), "R", True)},
+                    )
+                )
+                for k in range(1, 7):
+                    mm.update(
+                        _make_frame(
+                            tick=1,
+                            alpha=k / 6.0,
+                            bikes={0: BikeState(0, (10, 10), (10 + mult, 10), "R", True)},
+                        ),
+                        dt,
+                    )
 
 if __name__ == "__main__":
     unittest.main()
