@@ -232,6 +232,36 @@ class TestMotionPuro(unittest.TestCase):
                             alpha = step_i / 6.0
                             lx = cp[0] + (cc[0] - cp[0]) * alpha
                             ly = cp[1] + (cc[1] - cp[1]) * alpha
+                            p = mm.update(
+                                _make_frame(
+                                    tick=tick,
+                                    alpha=alpha,
+                                    bikes={0: BikeState(0, cp, cc, d_out, True)},
+                                ),
+                                dt,
+                            )[0]
+                            dev = math.hypot(p.x - lx, p.y - ly)
+                            t_ms = (tick_off * 6 + step_i) * (1000.0 / 60.0)
+                            traj.append((t_ms, p, dev))
+
+                            # Continuidade frame-a-frame de posição, heading e roll
+                            step_dist = math.hypot(p.x - prev_p.x, p.y - prev_p.y)
+                            self.assertGreater(step_dist, 0.05)
+                            self.assertLessEqual(step_dist, 0.30)
+                            passo_ang = abs(_angle_diff(p.heading_deg, prev_p.heading_deg))
+                            self.assertLessEqual(
+                                passo_ang, 15.0, f"Salto de heading em {d_in}->{d_out}: {passo_ang}"
+                            )
+                            self.assertLessEqual(abs(p.roll_deg - prev_p.roll_deg), 12.0)
+                            self.assertLessEqual(dev, 0.6, f"Desvio > 0.6 em {d_in}->{d_out}: {dev}")
+                            prev_p = p
+
+                    # Centro da moto não passa em ângulo reto seco no canto
+                    meio = traj[2][1]  # 50 ms
+                    self.assertGreater(math.hypot(meio.x - 10.0, meio.y - 10.0), 0.1)
+
+                    # No fim do tick da curva (100 ms, frame idx 5), a curva ainda está em andamento
+                    p_100 = traj[5][1]
                         ),
                         0.1 / 6.0,
                     )[0]
