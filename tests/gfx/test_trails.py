@@ -449,6 +449,34 @@ class TestRibbonBuilderPuro(unittest.TestCase):
                 status="",
                 result=None,
                 confirming=False,
+                portals_used=portals or [],
+            )
+
+        cenarios = [
+            (
+                "curva",
+                [(1, (10, 10), (11, 10), "R"), (2, (11, 10), (11, 11), "D")]
+                + [(3 + i, (11, 11 + i), (11, 12 + i), "D") for i in range(4)],
+            ),
+            (
+                "zigzag",
+                [
+                    (1, (4, 5), (5, 5), "R"),
+                    (2, (5, 5), (5, 6), "D"),
+                    (3, (5, 6), (6, 6), "R"),
+                    (4, (6, 6), (6, 7), "D"),
+                    (5, (6, 7), (5, 7), "L"),
+                    (6, (5, 7), (5, 6), "U"),
+                ],
+            ),
+            (
+                "boost2x",
+                [(1, (10, 8), (12, 8), "R"), (2, (12, 8), (12, 10), "D")]
+                + [(3 + i, (12, 10 + 2 * i), (12, 12 + 2 * i), "D") for i in range(3)],
+            ),
+        ]
+        for cname, steps in cenarios:
+            with self.subTest(cenario=cname):
 
 class TestReconstructCellChains(unittest.TestCase):
     def test_caminho_em_l_com_head_conhecido(self):
