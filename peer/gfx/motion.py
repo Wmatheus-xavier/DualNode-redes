@@ -882,33 +882,18 @@ class MotionModel:
             turn_rate_deg_s=math.degrees(track.omega_rad_s),
             turn_progress=turn_progress,
             discontinuous=False,
-        self,
-        start: tuple[int, int],
-        end: tuple[int, int],
-        entry_dir: str,
-        exit_dir: str,
-        alpha: float,
-        tick_s: float,
-        v_nom: float,
-    ) -> tuple[float, float, float, float]:
-        """Calcula `(x, y, heading_deg, target_roll_deg)` sobre reta ou curva de 90°."""
-        sx, sy = float(start[0]), float(start[1])
-        ex, ey = float(end[0]), float(end[1])
-
-        if start == end:
-            return (ex, ey, _dir_heading(exit_dir), 0.0)
-
-        # Verifica se houve curva de 90° válida
-        eh_curva = (
-            entry_dir != exit_dir
-            and OPPOSITE_DIR.get(entry_dir) != exit_dir
-            and (ex - sx, ey - sy) == _dir_delta(exit_dir)
         )
 
-        if not eh_curva:
-            gx = sx + (ex - sx) * alpha
-            gy = sy + (ey - sy) * alpha
-            return (gx, gy, _dir_heading(exit_dir), 0.0)
+    def _finalizar_pose_viva(
+        self,
+        track: _BikeTrack,
+        frame: FrameState,
+        cur_lx: float,
+        cur_ly: float,
+        dir_theta: float,
+        last_v_logic: float,
+        dt_s: float,
+    ) -> Pose:
 
         # No final exato do ciclo, ancora exatamente no centro da célula de destino
         if alpha >= 1.0 - 1e-9:
