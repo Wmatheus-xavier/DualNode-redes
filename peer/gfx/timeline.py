@@ -335,6 +335,9 @@ class Timeline:
         if "powerups_picked" in rec:
             copia["powerups_picked"] = [list(p) for p in rec["powerups_picked"]]
         if "speed_activated" in rec:
+            copia["speed_activated"] = [int(pid) for pid in rec["speed_activated"]]
+        if "ghost_activated" in rec:
+            copia["ghost_activated"] = [int(pid) for pid in rec["ghost_activated"]]
         if "bullets_fired" in rec:
             copia["bullets_fired"] = [int(pid) for pid in rec["bullets_fired"]]
         if "bullets" in rec:
@@ -436,6 +439,15 @@ class Timeline:
             for b in rec.get("bullets", ())
             if len(b) >= 5
         ]
+        self._active_speed_activated = [
+            int(pid) for pid in rec.get("speed_activated", ())
+        ]
+        self._active_ghost_activated = [
+            int(pid) for pid in rec.get("ghost_activated", ())
+        ]
+        self._pending_speed_activated.extend(self._active_speed_activated)
+        self._pending_ghost_activated.extend(self._active_ghost_activated)
+        ghost_act_set = set(self._active_ghost_activated)
         for h in rec.get("bullet_hits", ()):
             if len(h) >= 4:
                 self._pending_bullet_hits.append((int(h[0]), int(h[1]), int(h[2]), str(h[3])))
@@ -460,7 +472,11 @@ class Timeline:
                 allow_super_speed=True,
                 width=self._width,
                 height=self._height,
-                allow_wrap=(self._ghost_timers.get(pid, 0) > 0 or (ox, oy) in self._obstacles),
+                allow_wrap=(
+                    self._ghost_timers.get(pid, 0) > 0
+                    or pid in ghost_act_set
+                    or (ox, oy) in self._obstacles
+                ),
             )
             if deduzida is not None:
                 bike.dir = deduzida
@@ -496,11 +512,16 @@ class Timeline:
             for p in self._active.get("portals_used", ())
             if len(p) >= 1
         }
+        ghost_act_set = {int(pid) for pid in self._active.get("ghost_activated", ())}
         for pid, x, y in self._active["mv"]:
             ipid = int(pid)
             new_pos = (int(x), int(y))
             old_pos = self._prev_heads_for_commit.get(ipid, new_pos)
-            ghost_ativo = (self._ghost_timers.get(ipid, 0) > 0) or (old_pos in self._obstacles)
+            ghost_ativo = (
+                (self._ghost_timers.get(ipid, 0) > 0)
+                or (ipid in ghost_act_set)
+                or (old_pos in self._obstacles)
+            )
             aplicar_movimento_rastro(
                 ipid,
                 old_pos,
@@ -524,6 +545,7 @@ class Timeline:
             self._ammo,
             self._shoot_cooldowns,
             self._active,
+            speed_charges=self._speed_charges,
         )
         end = self._active.get("end")
         if end is not None:
