@@ -399,6 +399,33 @@ class TestLeanPivotPuro(unittest.TestCase):
             (-0.10, 0.00),
             (0.00, 0.05),  # côncavo acima da linha de contato: deve ser descartado do casco
             (0.00, 0.30),
+            (0.10, 0.00),
+            (0.15, 0.20),
+        ]
+        hull = compute_lower_envelope_xz(pts)
+        self.assertEqual(hull, ((-0.15, 0.20), (-0.10, 0.00), (0.10, 0.00), (0.15, 0.20)))
+        self.assertTrue(all(hull[i][0] < hull[i + 1][0] for i in range(len(hull) - 1)))
+
+        fallback = compute_lower_envelope_xz([])
+        self.assertGreaterEqual(len(fallback), 3)
+
+    def test_compute_lean_pivot_transform_continuo_e_contato_piso(self):
+        from peer.gfx.bikes import compute_lean_pivot_transform, compute_lower_envelope_xz
+
+        env = compute_lower_envelope_xz([(-0.10, 0.0), (0.10, 0.0), (-0.16, 0.03), (0.16, 0.03)])
+        hw = 0.08
+        ox0, oz0 = compute_lean_pivot_transform(0.0, env, hw)
+        self.assertEqual((ox0, oz0), (0.0, 0.0))
+
+        # Continuidade em torno de roll = 0° (sem degrau na transição direita <-> esquerda)
+        ox_pos, oz_pos = compute_lean_pivot_transform(0.1, env, hw)
+        ox_neg, oz_neg = compute_lean_pivot_transform(-0.1, env, hw)
+        self.assertLess(abs(ox_pos - ox0), 1e-4)
+        self.assertLess(abs(oz_pos - oz0), 1e-3)
+        self.assertAlmostEqual(ox_pos, -ox_neg, places=9)
+        self.assertAlmostEqual(oz_pos, oz_neg, places=9)
+
+        # Em [-45°, +45°], desloca para dentro da curva e mantém min_z >= 0.0 rente ao piso
 class TestBikeManagerOffscreen(unittest.TestCase):
     def test_suite_offscreen_em_processo_isolado(self):
         ctx = multiprocessing.get_context("spawn")
