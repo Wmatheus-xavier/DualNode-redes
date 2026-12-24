@@ -493,15 +493,23 @@ class RuntimeAntiCheat:
             )
         return None
 
-    def _diagnosticar_movimentos(self, n, mv_map, portal_teleports, caudas_livres):
+    def _diagnosticar_movimentos(
+        self,
+        n,
+        mv_map,
+        portal_teleports,
+        caudas_livres,
+        speed_activated=(),
+        ghost_activated=(),
+    ):
         """Valida movimentos individuais e infere a direção efetiva de cada moto em `mv`."""
         mv_dirs = {}
         alvos_mv_corporeos = {}
         for pid, (nx, ny) in mv_map.items():
             ox, oy = self.heads[pid]
             boost_ativo = self.boost_timers.get(pid, 0) > 0
-            speed_ativo = self.speed_timers.get(pid, 0) > 0
-            ghost_ativo = self._is_ghost(pid)
+            speed_ativo = (self.speed_timers.get(pid, 0) > 0) or (pid in speed_activated)
+            ghost_ativo = self._is_ghost(pid, ghost_activated)
             passo_esperado = SUPER_SPEED_STEPS if speed_ativo else (2 if boost_ativo else 1)
 
             if pid in portal_teleports:
@@ -596,13 +604,20 @@ class RuntimeAntiCheat:
 
         return mv_dirs, alvos_mv_corporeos, None
 
-    def _simular_direcao_individual(self, pid, direcao, caudas_livres):
+    def _simular_direcao_individual(
+        self,
+        pid,
+        direcao,
+        caudas_livres,
+        speed_activated=(),
+        ghost_activated=(),
+    ):
         """Avalia o desfecho físico de `pid` escolhendo `direcao`: `'WALL'`, `'TRAIL'` ou alvo livre."""
         ox, oy = self.heads[pid]
         ux, uy = DELTA[direcao]
         boost_ativo = self.boost_timers.get(pid, 0) > 0
-        speed_ativo = self.speed_timers.get(pid, 0) > 0
-        ghost_ativo = self._is_ghost(pid)
+        speed_ativo = (self.speed_timers.get(pid, 0) > 0) or (pid in speed_activated)
+        ghost_ativo = self._is_ghost(pid, ghost_activated)
         n_passos = SUPER_SPEED_STEPS if speed_ativo else (2 if boost_ativo else 1)
 
         cx, cy = ox, oy
@@ -628,7 +643,12 @@ class RuntimeAntiCheat:
                 return "OK", (tx, ty)
         return "OK", (fx, fy)
 
-    def _can_form_head_collisions(self, head_pids, occupied_by_movers, caudas_livres):
+    def _can_form_head_collisions(
+        self,
+        head_pids,
+        occupied_by_movers,
+        caudas_livres,
+        speed_activated=(),
         """Verifica se `head_pids` podem colidir frontalmente em células livres (>= 2 motos/célula)."""
         if len(head_pids) < 2 or len(head_pids) > MAX_AUDIT_PLAYERS:
             return False
