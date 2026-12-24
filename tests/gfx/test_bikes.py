@@ -238,6 +238,33 @@ def _worker_bikes_offscreen(q) -> None:
 
 
 def _worker_lean_pivot_e_piloto_offscreen(q) -> None:
+    """Valida contato no piso com `GeomVertexReader` em asset real e fallback, piloto e `kill()`."""
+    base = _abrir_showbase_teste()
+    scene = None
+    try:
+        from panda3d.core import GeomVertexReader
+        from peer.gfx.bikes import BikeManager
+
+        scene = ArenaScene(base, 40, 20, quality="low")
+        rolls = (-42.0, -38.0, -20.0, 0.0, 20.0, 38.0, 42.0)
+
+        for use_real in (True, False):
+            bm = BikeManager(base, scene, quality="medium", use_real_asset=use_real)
+            bm.spawn(0, player_color(0))
+            v = bm._bikes[0]
+            assert v.is_real_asset is use_real
+
+            # 1) Nenhum vértice (moto nem piloto) atravessa z=0 para roll em [-42°, +42°]
+            for roll in rolls:
+                bm.apply(
+                    {
+                        0: Pose(
+                            x=10.0,
+                            y=10.0,
+                            heading_deg=270.0,
+                            roll_deg=roll,
+                            speed=10.0,
+                            alive=True,
 
         q.put(("ok",))
     except Exception as exc:
