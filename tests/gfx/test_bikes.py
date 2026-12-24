@@ -1,6 +1,7 @@
 """Testes do gerenciador visual `BikeManager` em Panda3D offscreen isolado (Agente 3)."""
 
 import builtins
+import math
 import multiprocessing
 import os
 import subprocess
@@ -202,6 +203,22 @@ def _worker_bikes_offscreen(q) -> None:
         bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="CHASE")
         assert rv0.name_np is not None and rv0.name_np.isHidden()
         assert rv1.name_np is not None and not rv1.name_np.isHidden()
+        # Em FIRST_PERSON oculta piloto e rótulo local apenas em MAIN_CAM_BIT (mantendo reflexo)
+        from panda3d.core import BitMask32
+        from peer.gfx.palette import MAIN_CAM_BIT
+        main_mask = BitMask32.bit(MAIN_CAM_BIT)
+        bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="FIRST_PERSON")
+        assert rv0.name_np is not None and rv0.name_np.isHidden()
+        assert rv0.pilot.root.isHidden(main_mask)
+        assert not rv0.pilot.root.isHidden(scene.refl_mask)
+        assert not rv1.pilot.root.isHidden(main_mask)
+        # Ao sair para CHASE ou kill(), piloto volta a ser visível na câmera principal
+        bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="CHASE")
+        assert not rv0.pilot.root.isHidden(main_mask)
+        bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="FIRST_PERSON")
+        assert rv0.pilot.root.isHidden(main_mask)
+        bm_real.kill(0, "WALL")
+        assert not rv0.pilot.root.isHidden(main_mask)
         bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="OVERVIEW")
         assert not rv0.name_np.isHidden()
         bm_real.destroy()
@@ -210,6 +227,17 @@ def _worker_bikes_offscreen(q) -> None:
         bm_fb.spawn(0, player_color(0))
         assert bm_fb._bikes[0].is_real_asset is False
         bm_fb.destroy()
+
+        q.put(("ok",))
+    except Exception as exc:
+        q.put(("err", repr(exc)))
+    finally:
+        if scene is not None:
+            scene.destroy()
+        base.destroy()
+
+
+def _worker_lean_pivot_e_piloto_offscreen(q) -> None:
 
         q.put(("ok",))
     except Exception as exc:
