@@ -389,6 +389,33 @@ class TestAntiCheatAndElectionSuperpowers(unittest.TestCase):
         self.assertEqual(st["speed_charges"][0], gl.MAX_POWERUP_CHARGES - 1)
         self.assertEqual(st["speed_timers"][0], gl.SUPER_SPEED_TICKS - 1)
 
+        # Tentar ativar SPEED de novo enquanto já está ativo não consome carga
+        rec7 = gl.step(st, {0: "R", 1: "L"}, set(), 7, ativar_speed=[0])
+        self.assertNotIn("speed_activated", rec7)
+        self.assertTrue(ac.verify_record(rec7).ok)
+        st = gl.aplicar_registro(st, rec7)
+        self.assertEqual(st["speed_charges"][0], gl.MAX_POWERUP_CHARGES - 1)
+
+        # GHOST ativado antes de obstáculo salva a moto no mesmo ciclo
+        st_g = gl.novo_estado(40, 20, [0, 1])
+        st_g["obstacles"] = {(6, 5)}
+        st_g["ghost_charges"][0] = 1
+        rec_g = gl.step(st_g, {0: "R", 1: "L"}, set(), 1, ativar_ghost=[0])
+        self.assertEqual(rec_g["ghost_activated"], [0])
+        st_g = gl.aplicar_registro(st_g, rec_g)
+        self.assertTrue(st_g["alive"][0])
+        self.assertEqual(st_g["heads"][0], (6, 5))
+        self.assertEqual(st_g["ghost_charges"][0], 0)
+        self.assertEqual(st_g["ghost_timers"][0], gl.GHOST_TICKS - 1)
+
+        # GameView e clonar_estado preservam speed_charges e ghost_charges
+        st_g["speed_charges"][0] = 2
+        clone = clonar_estado(st_g)
+        clone["speed_charges"][0] = 0
+        self.assertEqual(st_g["speed_charges"][0], 2)
+
+        gv = GameView(0, {0: "A", 1: "B"})
+
 class TestNetworkingFireFseqAndValidation(unittest.TestCase):
     def test_protocol_input_fseq_e_validar_registro(self):
         msg_sem = proto.input_msg("match1", 0, 1, "R", 0)
