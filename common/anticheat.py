@@ -649,20 +649,24 @@ class RuntimeAntiCheat:
         occupied_by_movers,
         caudas_livres,
         speed_activated=(),
+        ghost_activated=(),
+    ):
         """Verifica se `head_pids` podem colidir frontalmente em células livres (>= 2 motos/célula)."""
         if len(head_pids) < 2 or len(head_pids) > MAX_AUDIT_PLAYERS:
             return False
 
         opcoes = {}
         for pid in head_pids:
-            if self._is_ghost(pid):
+            if self._is_ghost(pid, ghost_activated):
                 return False
             oposto = OPOSTO[self.dirs[pid]]
             livres = []
             for d in DELTA:
                 if d == oposto:
                     continue
-                status, alvo = self._simular_direcao_individual(pid, d, caudas_livres)
+                status, alvo = self._simular_direcao_individual(
+                    pid, d, caudas_livres, speed_activated, ghost_activated
+                )
                 if status == "OK" and alvo not in occupied_by_movers:
                     livres.append(alvo)
             if not livres:
@@ -686,18 +690,29 @@ class RuntimeAntiCheat:
 
         return _buscar(0)
 
-    def _diagnosticar_eliminacoes(self, n, el_map, alvos_mv, caudas_livres, rec=None):
+    def _diagnosticar_eliminacoes(
+        self,
+        n,
+        el_map,
+        alvos_mv,
+        caudas_livres,
+        rec=None,
+        speed_activated=(),
+        ghost_activated=(),
+    ):
         """Verifica plausibilidade física das eliminações reportadas para código de erro específico."""
         head_pids = []
         tem_balas = bool(self.bullets) or bool((rec or {}).get("bullets_fired"))
         for pid, motivo in el_map.items():
             if motivo in ("WALL", "TRAIL"):
-                if self._is_ghost(pid):
+                if self._is_ghost(pid, ghost_activated):
                     desfechos = []
                 else:
                     oposto = OPOSTO[self.dirs[pid]]
                     desfechos = [
-                        self._simular_direcao_individual(pid, d, caudas_livres)[0]
+                        self._simular_direcao_individual(
+                            pid, d, caudas_livres, speed_activated, ghost_activated
+                        )[0]
                         for d in DELTA
                         if d != oposto
                     ]
@@ -716,14 +731,16 @@ class RuntimeAntiCheat:
             elif motivo == "HEAD":
                 head_pids.append(pid)
             elif motivo == "BULLET":
-                if self._is_ghost(pid) or not tem_balas:
+                if self._is_ghost(pid, ghost_activated) or not tem_balas:
                     return AuditResult(
                         False, "ELIMINACAO_FALSA_BULLET",
                         f"Eliminação BULLET impossível para jogador {pid} no ciclo {n}",
                         tick=n, player_id=pid,
                     )
 
-        if head_pids and not self._can_form_head_collisions(head_pids, set(alvos_mv), caudas_livres):
+        if head_pids and not self._can_form_head_collisions(
+            head_pids, set(alvos_mv), caudas_livres, speed_activated, ghost_activated
+        ):
             return AuditResult(
                 False, "ELIMINACAO_FALSA_HEAD",
                 f"Colisão HEAD impossível para jogador(es) {sorted(head_pids)} no ciclo {n}",
@@ -742,6 +759,8 @@ class RuntimeAntiCheat:
             )
 
         disparos = tuple(rec.get("bullets_fired", ()))
+        ativar_speed = tuple(rec.get("speed_activated", ()))
+        ativar_ghost = tuple(rec.get("ghost_activated", ()))
         opcoes_el = [
             [d for d in DELTA if d != OPOSTO[self.dirs[pid]]]
             for pid in el_nao_disc
