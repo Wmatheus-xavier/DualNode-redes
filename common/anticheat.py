@@ -770,7 +770,15 @@ class RuntimeAntiCheat:
             direcoes = dict(mv_dirs)
             for pid, d in zip(el_nao_disc, escolha):
                 direcoes[pid] = d
-            sim = game_logic.step(self._estado, direcoes, desconectados, n, disparos=disparos)
+            sim = game_logic.step(
+                self._estado,
+                direcoes,
+                desconectados,
+                n,
+                disparos=disparos,
+                ativar_speed=ativar_speed,
+                ativar_ghost=ativar_ghost,
+            )
             ultimo_sim = sim
             if _registros_equivalentes(sim, rec, mv_map, el_map):
                 return None
@@ -827,13 +835,28 @@ class RuntimeAntiCheat:
             excluir_pids=desconectados,
         )
 
+        speed_activated = set(rec.get("speed_activated", ()))
+        ghost_activated = set(rec.get("ghost_activated", ()))
         mv_dirs, alvos_mv, erro_mv = self._diagnosticar_movimentos(
-            n, mv_map, portal_teleports, caudas_livres
+            n,
+            mv_map,
+            portal_teleports,
+            caudas_livres,
+            speed_activated=speed_activated,
+            ghost_activated=ghost_activated,
         )
         if erro_mv is not None:
             return erro_mv
 
-        erro_el = self._diagnosticar_eliminacoes(n, el_map, alvos_mv, caudas_livres, rec=rec)
+        erro_el = self._diagnosticar_eliminacoes(
+            n,
+            el_map,
+            alvos_mv,
+            caudas_livres,
+            rec=rec,
+            speed_activated=speed_activated,
+            ghost_activated=ghost_activated,
+        )
         if erro_el is not None:
             return erro_el
 
