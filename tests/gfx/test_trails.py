@@ -7,9 +7,10 @@ import sys
 import time
 import unittest
 
-from peer.gfx.palette import TAIL_OFFSET
+from peer.gfx.motion import MotionModel
+from peer.gfx.palette import DIR_DELTA, DIR_HEADING, TAIL_OFFSET
 from peer.gfx.scene import ArenaScene, grid_to_world
-from peer.gfx.state import PHASE_PLAYING, BikeState, FrameState, Pose
+from peer.gfx.state import PHASE_PLAYING, PHASE_WAITING, BikeState, FrameState, Pose
 from peer.gfx.trails import (
     INDICES_PER_SEGMENT,
     TRAIL_HEIGHT,
@@ -114,6 +115,31 @@ def _worker_trail_offscreen(q) -> None:
         trails.destroy()
         scene.destroy()
         q.put(("ok", pts0, elim1, inten1, rebuilt_pts))
+    except Exception as exc:
+        q.put(("err", repr(exc)))
+    finally:
+        base.destroy()
+
+
+def _max_segment_turn_deg(pts: list[tuple[float, float]]) -> float:
+    max_ang = 0.0
+    for i in range(1, len(pts) - 1):
+        v1x = pts[i][0] - pts[i - 1][0]
+        v1y = pts[i][1] - pts[i - 1][1]
+        v2x = pts[i + 1][0] - pts[i][0]
+        v2y = pts[i + 1][1] - pts[i][1]
+        m1 = math.hypot(v1x, v1y)
+        m2 = math.hypot(v2x, v2y)
+        if m1 > 1e-6 and m2 > 1e-6:
+            dot = max(-1.0, min(1.0, (v1x * v2x + v1y * v2y) / (m1 * m2)))
+            max_ang = max(max_ang, math.degrees(math.acos(dot)))
+    return max_ang
+
+
+def _worker_trail_cinematica_offscreen(q) -> None:
+    """Valida TrailManager acoplado a MotionModel a 60 fps em spawn, curvas, zigue-zague, boost 2x e portal."""
+    import builtins
+    from direct.showbase.ShowBase import ShowBase
     except Exception as exc:
         q.put(("err", repr(exc)))
     finally:
