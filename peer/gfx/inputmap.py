@@ -167,10 +167,9 @@ def map_key(
       `V`, `TAB`, `F3`, `M` — tratados por `map_ui_action`, evitando `ANY` indevido).
     - `Q` e `Esc` devolvem `'QUIT'`.
     - `Espaço`/`F` devolvem `'FIRE'`, `E` devolve `'USE_SPEED'`, `R` devolve `'USE_GHOST'`.
-    - No modo `CHASE`, com `my_dir` conhecido, esquerda/direita (`A`/`D` ou setas)
-      viram giros relativos de 90 graus em relação à moto; cima (`W`/seta cima)
-      mantém `my_dir` e baixo (`S`/seta baixo) é ignorado (`None`) por ser
-      inversão de 180 graus.
+    - No modo `CHASE` (considerando `view_yaw_offset_deg` do mouse-look) e em
+      `FIRST_PERSON` (relativo ao guidão), `WASD`/setas giram em relação à
+      orientação atual da visão, bloqueando inversão de 180 graus (`None`).
     - Em qualquer modo, se `my_dir` for conhecido, nunca solicita inversão de
       180 graus (devolve `None`).
     - Qualquer outra tecla comum devolve `'ANY'` (usado por `wait_key()`).
@@ -184,6 +183,10 @@ def map_key(
         return "QUIT"
     if base in _FIRE_KEYS:
         return "FIRE"
+    if base in _SPEED_KEYS:
+        return "USE_SPEED"
+    if base in _GHOST_KEYS:
+        return "USE_GHOST"
 
     raw_dir = _KEY_DIRS.get(base)
     if raw_dir is not None:
@@ -192,15 +195,13 @@ def map_key(
         if cur_dir not in OPPOSITE_DIR:
             cur_dir = None
 
-        if cam == "CHASE" and cur_dir is not None:
-            if raw_dir == "L":
-                return _TURN_LEFT[cur_dir]
-            if raw_dir == "R":
-                return _TURN_RIGHT[cur_dir]
-            if raw_dir == "U":
-                return cur_dir
-            # raw_dir == "D" em CHASE equivale a dar ré (180 graus) -> inválido
-            return None
+        if cam in ("CHASE", "FIRST_PERSON") and cur_dir is not None:
+            quad = int(round(float(view_yaw_offset_deg) / 90.0)) % 4 if cam == "CHASE" else 0
+            base_idx = _CCW_RING.index(cur_dir)
+            desired = _CCW_RING[(base_idx + quad + _REL_OFFSET[raw_dir]) % 4]
+            if desired == OPPOSITE_DIR[cur_dir]:
+                return None
+            return desired
 
         if cur_dir is not None and raw_dir == OPPOSITE_DIR[cur_dir]:
             return None
@@ -286,6 +287,7 @@ class InputFilter:
         my_dir: str | None = None,
         camera_mode: str = "OVERVIEW",
         now: float | None = None,
+        view_yaw_offset_deg: float = 0.0,
     ) -> tuple[str | None, str | None]:
         """Processa um evento retornando `(comando_jogo, acao_ui)` já filtrados."""
         if not self.accept_event(event_name, now=now):
@@ -293,7 +295,12 @@ class InputFilter:
         ui_action = map_ui_action(event_name)
         if ui_action is not None:
             return (None, ui_action)
-        cmd = map_key(event_name, my_dir=my_dir, camera_mode=camera_mode)
+        cmd = map_key(
+            event_name,
+            my_dir=my_dir,
+            camera_mode=camera_mode,
+            view_yaw_offset_deg=view_yaw_offset_deg,
+        )
         return (cmd, None)
 
 
@@ -302,5 +309,6 @@ __all__ = [
     "UI_ACTION_KEYS",
     "fire_key_base",
     "map_key",
+    "map_mouse_action",
     "map_ui_action",
 ]
