@@ -287,6 +287,15 @@ class TestGraphicalUILifecycle(unittest.TestCase):
                     msgs3.append(child.recv())
                 self.assertTrue(any(m["t"] == MSG_RESET and m["tick"] == 1 for m in msgs3))
 
+                # Botões de superpoderes chegam via consume_speed() e consume_ghost()
+                child.send(make_key("USE_SPEED"))
+                child.send(make_key("USE_GHOST"))
+                time.sleep(0.03)
+                self.assertTrue(ui.consume_speed())
+                self.assertFalse(ui.consume_speed())
+                self.assertTrue(ui.consume_ghost())
+                self.assertFalse(ui.consume_ghost())
+
                 # Fechamento pelo filho faz poll_input devolver QUIT uma unica vez e draw virar no-op
                 child.send(make_key("U"))
                 child.send(make_key("R"))
