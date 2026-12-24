@@ -102,6 +102,33 @@ def compute_lower_envelope_xz(
         return _DEFAULT_ENVELOPE_XZ
 
     hull: list[tuple[float, float]] = []
+    for p in sorted(by_x.items()):
+        while len(hull) >= 2:
+            o = hull[-2]
+            a = hull[-1]
+            if (a[0] - o[0]) * (p[1] - o[1]) - (a[1] - o[1]) * (p[0] - o[0]) <= 0.0:
+                hull.pop()
+            else:
+                break
+        hull.append(p)
+    return tuple(hull)
+
+
+def compute_lean_pivot_transform(
+    roll_deg: float,
+    envelope_xz: tuple[tuple[float, float], ...],
+    contact_half_width: float,
+    clearance_eps: float = 0.002,
+) -> tuple[float, float]:
+    """Calcula `(offset_x, offset_z)` de `body_pivot` para girar sem atravessar `z=0`."""
+    pts = envelope_xz if envelope_xz else _DEFAULT_ENVELOPE_XZ
+    r_deg = float(roll_deg)
+    rad = math.radians(r_deg)
+    sr = math.sin(rad)
+    cr = math.cos(rad)
+    min_z = min(-x * sr + z * cr for (x, z) in pts)
+    eps = float(clearance_eps) * min(1.0, abs(r_deg) / 5.0)
+    offset_z = max(0.0, -min_z) + eps
 
 _WHEEL_SEGS_BY_QUALITY = {
     "low": 20,
