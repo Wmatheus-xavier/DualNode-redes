@@ -401,6 +401,9 @@ def compute_first_person_pose(
     vfx, vfy = heading_to_forward_xy(view_heading)
     pr = math.radians(clamped_pitch)
     look_target = (
+        cam_pos[0] + vfx * float(look_dist) * math.cos(pr),
+        cam_pos[1] + vfy * float(look_dist) * math.cos(pr),
+        cam_pos[2] + float(look_dist) * math.sin(pr),
     )
     return (cam_pos, look_target)
 
@@ -479,7 +482,7 @@ def compute_shake_offset(
 
 
 class CameraRig:
-    """Gerencia modos de câmera (`OVERVIEW`, `CHASE`, `CINEMATIC`, `SPECTATE`) e camera shake."""
+    """Gerencia modos (`OVERVIEW`, `CHASE`, `FIRST_PERSON`, `CINEMATIC`, `SPECTATE`), zoom, mouse-look e shake."""
 
     def __init__(self, base, scene) -> None:
         self.base = base
@@ -494,16 +497,42 @@ class CameraRig:
         self._shake_trauma = 0.0
         self._last_aspect: float | None = None
         self._last_vfov: float | None = None
+        self._default_near: float = self._read_default_near()
+        self._last_near: float | None = None
+
+        self._chase_target_back: float = CHASE_DEFAULT_BACK
+        self._chase_back: float = CHASE_DEFAULT_BACK
+        self._look_yaw_deg: float = 0.0
+        self._look_pitch_deg: float = 0.0
 
         self._cam_pos: tuple[float, float, float] | None = None
         self._look_target: tuple[float, float, float] | None = None
         self._smooth_heading: float | None = None
         self._smooth_roll: float = 0.0
         self._smooth_lat: float = 0.0
+        self._last_target_world_xy: tuple[float, float] | None = None
         self._last_frame: FrameState | None = None
 
         self._sync_lens(self._get_aspect_ratio())
         self._snap_to_overview()
+
+    def _read_default_near(self) -> float:
+        cam_lens = getattr(self.base, "camLens", None)
+        if cam_lens is not None and hasattr(cam_lens, "getNear"):
+            try:
+                val = float(cam_lens.getNear())
+                if val > 0.01:
+                    return val
+            except Exception:
+                pass
+        return 1.0
+
+    @property
+    def chase_distance(self) -> float:
+        """Distância alvo atual da câmera de perseguição (ajustada pela roda do mouse)."""
+        return self._chase_target_back
+
+    @property
 
     def set_scene(self, scene) -> None:
         """Atualiza a referência de `ArenaScene` (ex.: após um `RESET` recriar a arena)."""
