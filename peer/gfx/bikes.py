@@ -1438,12 +1438,18 @@ class BikeManager:
                 self.spawn(pid, player_color(pid))
                 vis = self._bikes[pid]
                 self._sync_label_visibility(vis)
+                self._sync_pilot_visibility(vis)
 
             wx, wy = self.scene.grid_to_world(pose.x, pose.y)
             vis.root.setPos(wx, wy, 0.0)
             vis.root.setH(pose.heading_deg)
             if vis.alive:
+                ox, oz = compute_lean_pivot_transform(
+                    pose.roll_deg, vis.envelope_xz, vis.contact_half_width
+                )
+                vis.body_pivot.setPos(ox, 0.0, oz)
                 vis.body_pivot.setR(pose.roll_deg)
+                vis.body_pivot.setP(0.0)
 
             if not pose.alive and vis.alive:
                 reason = None
@@ -1467,6 +1473,8 @@ class BikeManager:
                     pose.roll_deg,
                     self._anim_t,
                     has_shader=(self._bike_shader is not None),
+                    turn_rate_deg_s=getattr(pose, "turn_rate_deg_s", 0.0),
+                    speed=pose.speed,
                 )
                 if pose.speed > 1e-4 and eff_dt > 0.0:
                     d_rad = (pose.speed * eff_dt) / _WHEEL_REAR_R
@@ -1565,6 +1573,7 @@ class BikeManager:
 
         vis.alive = False
         vis.dead_reason = reason
+        self._sync_pilot_visibility(vis)
 
         if reason == "DISC":
             vis.glitch_t = 0.0
@@ -1639,6 +1648,7 @@ class BikeManager:
 
         # Postura inequívoca de destroço tombado sobre o piso (sem atravessar z=0)
         tilt = 58.0 if (pid % 2 == 0) else -58.0
+        vis.body_pivot.setX(0.0)
         vis.body_pivot.setR(tilt)
         vis.body_pivot.setP(-7.0)
         vis.body_pivot.setZ(0.095)
@@ -1727,16 +1737,26 @@ class BikeManager:
         if vis.name_np is None or vis.name_np.isEmpty():
             return
         is_me = self._my_pid is not None and vis.pid == self._my_pid
-        if self._last_camera_mode == "CHASE" and is_me:
+        if self._last_camera_mode in ("CHASE", "FIRST_PERSON") and is_me:
             vis.name_np.hide()
         else:
             vis.name_np.show()
+
+    def _sync_pilot_visibility(self, vis: _BikeVisual) -> None:
+        if vis.pilot is None or vis.pilot.root is None or vis.pilot.root.isEmpty():
+            return
+        is_me = self._my_pid is not None and vis.pid == self._my_pid
+        if self._last_camera_mode == "FIRST_PERSON" and is_me and vis.alive:
+            vis.pilot.root.hide(BitMask32.bit(MAIN_CAM_BIT))
+        else:
+            vis.pilot.root.show(BitMask32.bit(MAIN_CAM_BIT))
 
     def _sync_meta_visuals(self) -> None:
         for vis in self._bikes.values():
             self._atualizar_etiqueta(vis)
             self._atualizar_destaque(vis)
             self._sync_label_visibility(vis)
+            self._sync_pilot_visibility(vis)
 
     def _atualizar_destaque(self, vis: _BikeVisual) -> None:
         if vis.alive and self._my_pid is not None and vis.pid == self._my_pid:
@@ -1856,3 +1876,10 @@ class BikeManager:
         self._tex_cone = None
         self.base = None
         self.scene = None
+
+
+__all__ = [
+    "BikeManager",
+    "compute_lower_envelope_xz",
+    "compute_lean_pivot_transform",
+]
