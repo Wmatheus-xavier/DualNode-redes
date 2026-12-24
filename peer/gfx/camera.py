@@ -991,6 +991,36 @@ class CameraRig:
                         snap_immediate = True
                     else:
                         if self._smooth_heading is None:
+                            self._smooth_heading = heading_deg
+                            raw_diff = 0.0
+                        else:
+                            raw_diff = _angle_diff_deg(heading_deg, self._smooth_heading)
+
+                        eff_rate = (
+                            CHASE_HEADING_RATE
+                            + max(0.0, abs(raw_diff) - CHASE_HEADING_CATCHUP_DEG)
+                            * CHASE_HEADING_CATCHUP_GAIN
+                        )
+                        self._smooth_heading = self._smooth_angle_deg(
+                            self._smooth_heading, heading_deg, rate=eff_rate, dt=step_dt
+                        )
+                        ang_diff = _angle_diff_deg(heading_deg, self._smooth_heading)
+                        look_heading = (
+                            self._smooth_heading + ang_diff * CHASE_LOOK_INTO_TURN
+                        ) % 360.0
+
+                        target_roll = _clamp(
+                            bike_roll * CHASE_ROLL_FOLLOW,
+                            -CHASE_MAX_ROLL_DEG,
+                            CHASE_MAX_ROLL_DEG,
+                        )
+                        self._smooth_roll = _lerp(
+                            self._smooth_roll, target_roll, _exp_alpha(CHASE_ROLL_RATE, step_dt)
+                        )
+
+                        target_lat = _clamp(
+                            ang_diff * CHASE_LAT_GAIN, -CHASE_MAX_LAT, CHASE_MAX_LAT
+                        )
                 else:
                     desired_pos, desired_tgt = compute_overview_framing(bounds, aspect)
                     self._smooth_roll = _lerp(self._smooth_roll, 0.0, _exp_alpha(6.0, step_dt))
