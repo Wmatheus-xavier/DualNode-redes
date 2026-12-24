@@ -53,6 +53,11 @@ class Pose:
     roll_deg: float
     speed: float
     alive: bool
+    turn_rate_deg_s: float = 0.0   # taxa angular assinada (+ direita / CW visto de cima, coincide com roll_deg; - esquerda)
+    turn_progress: float = 0.0     # [0.0, 1.0]: 0.0 em reta estabilizada, >0 durante curva/recuperação ativa
+    tail_x: float | None = None    # coordenada X na grade do emissor traseiro do rastro
+    tail_y: float | None = None    # coordenada Y na grade do emissor traseiro do rastro
+    discontinuous: bool = False    # True no frame exato de teleporte (portal/wrap/reset)
 
 
 @dataclass
@@ -86,4 +91,8 @@ class FrameState:
     wraps_used: list[tuple[int, int, int, int, int]] = field(default_factory=list)
     speed_timers: dict[int, int] = field(default_factory=dict)
     ghost_timers: dict[int, int] = field(default_factory=dict)
+    speed_charges: dict[int, int] = field(default_factory=dict)
+    ghost_charges: dict[int, int] = field(default_factory=dict)
+    speed_activated: list[int] = field(default_factory=list)
+    ghost_activated: list[int] = field(default_factory=list)
     ammo: dict[int, int] = field(default_factory=dict)
