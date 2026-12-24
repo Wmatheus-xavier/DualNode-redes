@@ -634,15 +634,27 @@ class CameraRig:
             self._look_yaw_deg = _angle_diff_deg(self._look_yaw_deg + float(dyaw_deg), 0.0)
             self._look_pitch_deg = _clamp(
                 self._look_pitch_deg + float(dpitch_deg),
+                CHASE_MIN_PITCH_DEG,
+                CHASE_MAX_PITCH_DEG,
+            )
+        return (self._look_yaw_deg, self._look_pitch_deg)
+
+    def reset_mouse_look(self) -> None:
+        """Centraliza novamente a direção do olhar atrás/à frente da moto."""
+        self._look_yaw_deg = 0.0
+        self._look_pitch_deg = 0.0
+
     def next_spectate_target(self, frame: FrameState | None = None) -> int | None:
         """Seleciona a próxima moto viva no modo `SPECTATE` (acionado por `TAB`)."""
         ref = frame or self._last_frame
         if ref is None or not ref.bikes:
             self._spectate_pid = None
+            self._last_target_world_xy = None
             return None
         vivos = sorted(pid for pid, b in ref.bikes.items() if b.alive)
         if not vivos:
             self._spectate_pid = None
+            self._last_target_world_xy = None
             return None
         if self._spectate_pid in vivos:
             idx = (vivos.index(self._spectate_pid) + 1) % len(vivos)
@@ -650,6 +662,7 @@ class CameraRig:
         else:
             self._spectate_pid = vivos[0]
         self._smooth_heading = None
+        self._last_target_world_xy = None
         return self._spectate_pid
 
     def shake(self, strength: float = 1.0) -> None:
@@ -675,12 +688,24 @@ class CameraRig:
             pass
         return DEFAULT_ASPECT
 
-    def _sync_lens(self, aspect: float, vfov_deg: float | None = None) -> None:
+    def _sync_lens(
+        self,
+        aspect: float,
+        vfov_deg: float | None = None,
+        near_clip: float | None = None,
+    ) -> None:
         cam_lens = getattr(self.base, "camLens", None)
-        target_vfov = float(
-            vfov_deg
-            if vfov_deg is not None
-            else (CHASE_VFOV_DEG if self.mode in ("CHASE", "SPECTATE") else DEFAULT_VFOV_DEG)
+        if vfov_deg is not None:
+            target_vfov = float(vfov_deg)
+        elif self.mode == "FIRST_PERSON":
+            target_vfov = FP_VFOV_DEG
+        elif self.mode in ("CHASE", "SPECTATE"):
+            target_vfov = CHASE_VFOV_DEG
+        else:
+            target_vfov = DEFAULT_VFOV_DEG
+        target_near = float(
+            near_clip
+            if near_clip is not None
         )
         if cam_lens is None:
             self._last_aspect = aspect
