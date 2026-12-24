@@ -426,6 +426,19 @@ class TestLeanPivotPuro(unittest.TestCase):
         self.assertAlmostEqual(oz_pos, oz_neg, places=9)
 
         # Em [-45°, +45°], desloca para dentro da curva e mantém min_z >= 0.0 rente ao piso
+        for r_deg in range(-45, 46, 5):
+            ox, oz = compute_lean_pivot_transform(float(r_deg), env, hw)
+            if r_deg > 0:
+                self.assertGreater(ox, 0.0)
+            elif r_deg < 0:
+                self.assertLess(ox, 0.0)
+            rad = math.radians(float(r_deg))
+            min_z = min(oz - x * math.sin(rad) + z * math.cos(rad) for (x, z) in env)
+            self.assertGreaterEqual(min_z, 0.0)
+            self.assertLessEqual(min_z, 0.005)
+
+
+@unittest.skipUnless(gfx_mod.panda3d_disponivel(), "Panda3D indisponivel")
 class TestBikeManagerOffscreen(unittest.TestCase):
     def test_suite_offscreen_em_processo_isolado(self):
         ctx = multiprocessing.get_context("spawn")
@@ -437,6 +450,21 @@ class TestBikeManagerOffscreen(unittest.TestCase):
             proc.terminate()
             proc.join(timeout=2.0)
             self.fail("Worker offscreen de BikeManager travou")
+        self.assertEqual(proc.exitcode, 0)
+        self.assertFalse(q.empty())
+        res = q.get_nowait()
+        self.assertEqual(res[0], "ok", msg=str(res))
+
+    def test_lean_pivot_contato_piso_piloto_e_kill_offscreen(self):
+        ctx = multiprocessing.get_context("spawn")
+        q = ctx.Queue()
+        proc = ctx.Process(target=_worker_lean_pivot_e_piloto_offscreen, args=(q,), daemon=True)
+        proc.start()
+        proc.join(timeout=25.0)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(timeout=2.0)
+            self.fail("Worker offscreen de lean pivot travou")
         self.assertEqual(proc.exitcode, 0)
         self.assertFalse(q.empty())
         res = q.get_nowait()
