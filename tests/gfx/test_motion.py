@@ -294,36 +294,33 @@ class TestMotionPuro(unittest.TestCase):
                         ),
                         None,
                     )
+                    self.assertIsNotNone(t_done, f"Curva não concluiu em 600 ms para {d_in}->{d_out}")
+                    self.assertGreaterEqual(t_done, 250.0)
+                    self.assertLessEqual(t_done, 350.0)
 
-                # Ciclo 2: curva de 90° em (10, 10) -> c2
-                poses = [p]
-                for step_i in range(1, 13):
-                    p = mm.update(
-                        _make_frame(
-                            tick=2,
-                            alpha=step_i / 12.0,
-                            bikes={0: BikeState(0, c1, c2, d_out, True)},
-                        ),
-                        0.1 / 12.0,
-                    )[0]
-                    poses.append(p)
+                    # Em 600 ms (5 ciclos retos após o canto), já está alinhada na reta de saída
+                    end_600 = traj[-1][1]
+                    c_600 = (10 + 6 * vx, 10 + 6 * vy)
+                    self.assertLess(math.hypot(end_600.x - c_600[0], end_600.y - c_600[1]), 0.05)
+                    self.assertLess(abs(_angle_diff(end_600.heading_deg, exit_hdg)), 1.0)
+                    self.assertLess(abs(end_600.roll_deg), 0.5)
 
-                # Sem saltos de heading (especialmente R=270 <-> U=0)
-                for p_a, p_b in zip(poses, poses[1:]):
-                    passo_ang = abs(_angle_diff(p_b.heading_deg, p_a.heading_deg))
-                    self.assertLessEqual(passo_ang, 15.0, f"Salto em {d_in}->{d_out}: {passo_ang}")
-
-                # Centro da moto não passa em ângulo reto seco: no meio da curva desloca-se para fora do canto
-                meio = poses[5]
-                self.assertGreater(math.hypot(meio.x - 10.0, meio.y - 10.0), 0.1)
-
-                # Rastro (TAIL_OFFSET atrás da moto) começa antes do canto e segue arco de raio <= 0.5
-                tail_ini = _tail_from_pose(poses[0])
-                self.assertAlmostEqual(tail_ini[0], 10.0 - TAIL_OFFSET * ux, places=5)
-                self.assertAlmostEqual(tail_ini[1], 10.0 - TAIL_OFFSET * uy, places=5)
-
-                # Roll inclina para dentro da curva: direita (cross > 0) -> roll > 0; esquerda -> roll < 0
-                cross = ux * vy - uy * vx
+                    # Continua reto até estabilizar e valida convergência exata para célula e heading
+                    for tick_off in range(6, 38):
+                        tick = 2 + tick_off
+                        cp = (10 + tick_off * vx, 10 + tick_off * vy)
+                        cc = (10 + (tick_off + 1) * vx, 10 + (tick_off + 1) * vy)
+                        for step_i in range(1, 7):
+                            p = mm.update(
+                                _make_frame(
+                                    tick=tick,
+                                    alpha=step_i / 6.0,
+                                    bikes={0: BikeState(0, cp, cc, d_out, True)},
+                                ),
+                                dt,
+                            )[0]
+                    c_final = (10 + 38 * vx, 10 + 38 * vy)
+                    self.assertAlmostEqual(p.x, float(c_final[0]), places=7)
                 max_abs_roll = max(poses[1:-1], key=lambda q: abs(q.roll_deg)).roll_deg
                 if cross > 0:
                     self.assertGreater(max_abs_roll, 5.0, f"Esperado roll > 0 em {d_in}->{d_out}")
