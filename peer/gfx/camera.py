@@ -906,8 +906,37 @@ class CameraRig:
                     world_xy, heading_deg, _ = info
                     pose_obj = poses.get(frame.my_pid) if poses else None
                     bike_roll = float(pose_obj.roll_deg) if pose_obj is not None else 0.0
+                    speed = float(pose_obj.speed) if pose_obj is not None else 10.0
+                    dyn_vfov = FP_VFOV_DEG + _clamp((speed - 10.0) * 0.35, 0.0, 3.5)
+                    self._sync_lens(aspect, vfov_deg=dyn_vfov, near_clip=FP_NEAR_CLIP)
+                    desired_pos, desired_tgt = compute_first_person_pose(
+                        world_xy,
+                        heading_deg,
+                        bike_roll_deg=bike_roll,
+                        look_yaw_offset_deg=self._look_yaw_deg,
+                        look_pitch_deg=self._look_pitch_deg,
+                    )
+                    roll_scale = math.cos(math.radians(self._look_yaw_deg))
+                    target_roll = _clamp(
+                        bike_roll * FP_ROLL_FOLLOW, -FP_MAX_ROLL_DEG, FP_MAX_ROLL_DEG
+                    ) * roll_scale
+                    self._smooth_roll = (
+                        _lerp(self._smooth_roll, target_roll, _exp_alpha(FP_ROLL_RATE, step_dt))
+                        if step_dt > 0.0
+                        else target_roll
+                    )
+                    self._last_target_world_xy = world_xy
+                    snap_immediate = True
+                else:
+                    self._last_target_world_xy = None
+                    self._sync_lens(aspect, vfov_deg=DEFAULT_VFOV_DEG, near_clip=self._default_near)
+                    desired_pos, desired_tgt = compute_overview_framing(bounds, aspect)
+                    self._smooth_roll = _lerp(self._smooth_roll, 0.0, _exp_alpha(6.0, step_dt))
+
         elif self.mode in ("CHASE", "SPECTATE"):
             if frame.phase == PHASE_ENDED:
+                self._last_target_world_xy = None
+                self._sync_lens(aspect, vfov_deg=DEFAULT_VFOV_DEG, near_clip=self._default_near)
                 winner = frame.result.get("winner") if isinstance(frame.result, dict) else None
                 w_info = self._resolve_pose(winner, frame, poses)
                 if w_info is not None:
@@ -928,7 +957,6 @@ class CameraRig:
                 info = self._resolve_pose(target_pid, frame, poses)
                 if info is not None and (info[2] or self.mode == "CHASE"):
                     world_xy, heading_deg, _ = info
-                    self._smooth_heading = self._smooth_angle_deg(
                         self._smooth_heading, heading_deg, rate=8.5, dt=step_dt
                     )
                     ang_diff = ((heading_deg - self._smooth_heading + 180.0) % 360.0) - 180.0
