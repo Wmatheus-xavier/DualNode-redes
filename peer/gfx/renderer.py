@@ -357,7 +357,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 if cmd in ("FIRE", "USE_SPEED", "USE_GHOST"):
                     if ultimo_frame is not None and ultimo_frame.phase == PHASE_ENDED:
                         cmd = "ANY"
-                    else:
+                    elif cmd == "FIRE":
                         last_fire_sent_t = time.monotonic()
                 enviar_seguro(make_key(cmd))
                 if cmd == "QUIT":
@@ -370,13 +370,17 @@ def run_renderer(conn, options: dict | None = None) -> None:
             input_filter.on_button_up(btn_name)
 
         def on_window_event(win) -> None:
+            nonlocal win_has_focus
             if win is None or win != base.win:
                 return
             try:
                 props = win.getProperties()
-                if props is not None and not props.getForeground():
-                    input_filter.reset()
-                    fire_keys_held.clear()
+                if props is not None:
+                    win_has_focus = bool(props.getForeground())
+                    if not win_has_focus:
+                        input_filter.reset()
+                        fire_keys_held.clear()
+                        set_mouse_capture(False)
             except (AttributeError, RuntimeError):
                 pass
 
@@ -431,6 +435,8 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         powerup_respawns=msg.get("powerup_respawns"),
                         speed_timers=msg.get("speed_timers"),
                         ghost_timers=msg.get("ghost_timers"),
+                        speed_charges=msg.get("speed_charges"),
+                        ghost_charges=msg.get("ghost_charges"),
                         ammo=msg.get("ammo"),
                         shoot_cooldowns=msg.get("shoot_cooldowns"),
                         bullets=msg.get("bullets"),
@@ -477,7 +483,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
                             bikes.kill(pid, bike.reason)
                             trails.on_eliminated(pid)
                     camera.update(0.0, sample_inicial, {})
-                    hud.set_camera_mode(camera.mode)
+                    hud.set_camera_mode(camera.mode, distance=camera.chase_distance)
                     hud.update(sample_inicial, 0.0)
                 elif tipo == MSG_RECORD:
                     timeline.push_record(msg["rec"])
@@ -539,6 +545,17 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 fx.emit_powerup_pickup((wx, wy), col)
                 scene.flash((wx, wy), col, strength=0.75)
 
+            for spid in getattr(frame, "speed_activated", ()):
+                pose_s = poses.get(int(spid))
+                if pose_s is not None:
+                    wx, wy = scene.grid_to_world(pose_s.x, pose_s.y)
+                    scene.flash((wx, wy), POWERUP_COLORS["SPEED"], strength=0.85)
+            for gpid in getattr(frame, "ghost_activated", ()):
+                pose_g = poses.get(int(gpid))
+                if pose_g is not None:
+                    wx, wy = scene.grid_to_world(pose_g.x, pose_g.y)
+                    scene.flash((wx, wy), POWERUP_COLORS["GHOST"], strength=0.85)
+
             # Celebração de fim de partida
             for ev in frame.events:
                 if ev.kind == EVENT_END and ev.result is not None:
@@ -577,6 +594,8 @@ def run_renderer(conn, options: dict | None = None) -> None:
                     if bike_st is not None and bike_st.reason != "DISC":
                         fx.emit_wreck_sparks(pid, (wx, wy), player_color(pid))
 
+            want_capture = (
+                not offscreen
             bikes.apply(poses, frame=frame, dt=dt, camera_mode=camera.mode)
             scene.set_bike_lights(bikes.active_bike_lights(frame))
             scene.update(dt, frame)
