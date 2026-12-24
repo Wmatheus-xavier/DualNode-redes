@@ -931,6 +931,20 @@ class Hud:
                 pr, pg, pb = POWERUP_COLORS.get(kind, (0.9, 0.95, 1.0))
                 cor_p = (0.30 + 0.70 * pr, 0.30 + 0.70 * pg, 0.30 + 0.70 * pb)
                 if kind == "SPEED":
+                    self._feed.push(f"{nome}: guardou {label} [E]", cor_p)
+                elif kind == "GHOST":
+                    self._feed.push(f"{nome}: guardou {label} [R]", cor_p)
+                else:
+                    self._feed.push(f"{nome}: {label}", cor_p)
+
+        for spid in getattr(frame, "speed_activated", ()):
+            nome = frame.names.get(int(spid), f"J{spid}")
+            pr, pg, pb = POWERUP_COLORS["SPEED"]
+            self._feed.push(f"{nome}: ativou VELOCIDADE 3X", (0.30 + 0.70 * pr, 0.30 + 0.70 * pg, 0.30 + 0.70 * pb))
+        for gpid in getattr(frame, "ghost_activated", ()):
+            nome = frame.names.get(int(gpid), f"J{gpid}")
+            pr, pg, pb = POWERUP_COLORS["GHOST"]
+            self._feed.push(f"{nome}: ativou SEM COLISÃO", (0.30 + 0.70 * pr, 0.30 + 0.70 * pg, 0.30 + 0.70 * pb))
 
         if self._prev_phase == PHASE_COUNTDOWN and frame.phase == PHASE_PLAYING:
             self._go_timer = GO_FLASH_S
@@ -961,12 +975,18 @@ class Hud:
             if vivo:
                 card["name_tn"].setTextColor(0.95, 0.98, 1.0, 1.0)
                 ammo_val = getattr(frame, "ammo", {}).get(pid)
+                sc = getattr(frame, "speed_charges", {}).get(pid, 0)
+                gc = getattr(frame, "ghost_charges", {}).get(pid, 0)
                 st = getattr(frame, "speed_timers", {}).get(pid, 0)
                 gt = getattr(frame, "ghost_timers", {}).get(pid, 0)
-                if ammo_val is not None or st > 0 or gt > 0:
+                if ammo_val is not None or sc > 0 or gc > 0 or st > 0 or gt > 0:
                     tags = []
                     if ammo_val is not None:
                         tags.append(f"B:{ammo_val}")
+                    if sc > 0:
+                        tags.append(f"V:{sc}")
+                    if gc > 0:
+                        tags.append(f"G:{gc}")
                     if st > 0:
                         tags.append(f"3X:{st}")
                     if gt > 0:
@@ -1009,9 +1029,13 @@ class Hud:
 
         cam_display = self.camera_mode
         if frame.my_pid is not None and frame.my_pid in frame.bikes and not frame.bikes[frame.my_pid].alive:
-            if cam_display == "CHASE":
+            if cam_display in ("CHASE", "FIRST_PERSON"):
                 cam_display = "SPECTATE"
-        self._badge["cam_tn"].setText(f"CAM: {cam_display}")
+        if cam_display == "FIRST_PERSON":
+            cam_label = "1ª PESSOA"
+        else:
+            cam_label = cam_display
+        self._badge["cam_tn"].setText(f"CAM: {cam_label}")
         self._badge["cam_tn"].setTextColor(0.35, 0.88, 1.0, 0.95)
 
     def _update_feed_nodes(self) -> None:
