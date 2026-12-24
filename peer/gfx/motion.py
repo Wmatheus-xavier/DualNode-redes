@@ -546,17 +546,38 @@ class MotionModel:
                 track.x = p0x + (track.x - p0x) * sc_step
                 track.y = p0y + (track.y - p0y) * sc_step
             track.prev_lx = cur_lx
+            track.prev_ly = cur_ly
+            track.speed = 0.0 if frame.phase == PHASE_ENDED else min(
+                math.hypot(track.x - p0x, track.y - p0y) / dt_eff, 10.0 * v_nom
+            )
+            return self._finalizar_pose_viva(
+                track, frame, cur_lx, cur_ly, dir_theta, last_v_logic, dt_s
+            )
 
-        # Passo normal (ou conclusão de rajada dentro do limite)
-        moved = math.hypot(tx - prev_x, ty - prev_y)
-        if frame.phase == PHASE_ENDED:
-            inst_speed = 0.0
-            target_roll = 0.0
-        elif dt_s > 1e-6:
-            if moved > 1e-6:
-                inst_speed = min(moved / dt_s, 10.0 * v_nom)
-            elif alpha >= 1.0 - 1e-6 or bike.prev_cell == bike.cell:
-                inst_speed = 0.0
+        # Caminho contíguo normal (invariante ao FPS)
+        last_v_logic = 0.0
+        if ciclo_mudou:
+            d1 = math.hypot(sx - track.prev_lx, sy - track.prev_ly)
+            d2 = math.hypot(cur_lx - sx, cur_ly - sy)
+            tot = d1 + d2
+            if dt_s <= 1e-9 and tot <= 1e-9:
+                if turn_sign_new is not None:
+                    track.active_turn_sign = turn_sign_new
+                track.last_logic_dir = bike.dir
+                return self._pose_atual_sem_avanco(track, frame, cur_lx, cur_ly, dir_theta, dt_s)
+
+            dt_eff = dt_s if dt_s > 1e-9 else (tot / max(v_nom, 1e-6))
+            if tot > 1e-9:
+                prev_dir_theta = _dir_theta(prev_logic_dir)
+                if d1 > 1e-9:
+                    dt_1 = dt_eff * (d1 / tot)
+                    self._integrar_segmento(
+                        track=track,
+                        p0=(track.prev_lx, track.prev_ly),
+                        p1=(sx, sy),
+                        seg_dt=dt_1,
+                        seg_dir_theta=prev_dir_theta,
+                        v_seg=v_seg,
             else:
                 inst_speed = v_nom
         else:
