@@ -766,6 +766,36 @@ class MotionModel:
             ly_end = p0y + (p1y - p0y) * (s / float(n_sub))
 
             if v_logic <= 1e-4:
+                dx_t = lx_eval - x
+                dy_t = ly_eval - y
+                dist_t = math.hypot(dx_t, dy_t)
+                if dist_t < 1e-6:
+                    x, y = lx_eval, ly_eval
+                    vx, vy = 0.0, 0.0
+                    step_vx, step_vy = 0.0, 0.0
+                else:
+                    ux, uy = dx_t / dist_t, dy_t / dist_t
+                    v_along = vx * ux + vy * uy
+                    max_v = w_pos * dist_t
+                    if v_along > max_v:
+                        vx -= (v_along - max_v) * ux
+                        vy -= (v_along - max_v) * uy
+                    ax = w_pos * w_pos * dx_t + 2.0 * w_pos * (-vx)
+                    ay = w_pos * w_pos * dy_t + 2.0 * w_pos * (-vy)
+                    vx += ax * h
+                    vy += ay * h
+                    step_vx, step_vy = vx, vy
+                    x += step_vx * h
+                    y += step_vy * h
+                    if (lx_eval - x) * dx_t + (ly_eval - y) * dy_t < 0.0 and math.hypot(x - lx_eval, y - ly_eval) < 1e-3:
+                        x, y = lx_eval, ly_eval
+                        vx, vy = 0.0, 0.0
+                        step_vx, step_vy = 0.0, 0.0
+            else:
+                ax = w_pos * w_pos * (lx_eval - x) + 2.0 * w_pos * (lvx - vx)
+                ay = w_pos * w_pos * (ly_eval - y) + 2.0 * w_pos * (lvy - vy)
+                vx += ax * h
+                vy += ay * h
         self,
         track: _BikeTrack,
         bike: BikeState,
