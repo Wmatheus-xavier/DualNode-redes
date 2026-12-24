@@ -744,6 +744,37 @@ class TestMotionPuro(unittest.TestCase):
                         alpha=0.0,
                         phase=PHASE_WAITING,
                         bikes={0: BikeState(0, (10, 10), (10, 10), "R", True)},
+                    )
+                )
+                seq = []
+                steps = [
+                    (1, (10, 10), (11, 10), "R"),
+                    (2, (11, 10), (11, 11), "D"),
+                    (3, (11, 11), (11, 12), "D"),
+                    (4, (11, 12), (11, 13), "D"),
+                ]
+                for tick, cp, cc, d in steps:
+                    for k in range(1, 7):
+                        p = mm.update(
+                            _make_frame(tick=tick, alpha=k / 6.0, bikes={0: BikeState(0, cp, cc, d, True)}),
+                            dt,
+                        )[0]
+                        seq.append(p)
+                resultados[offset] = seq
+
+        base_seq = resultados[0.74]
+        for offset in (0.35, 1.10):
+            other_seq = resultados[offset]
+            self.assertEqual(len(other_seq), len(base_seq))
+            for p_base, p_other in zip(base_seq, other_seq):
+                self.assertAlmostEqual(p_other.x, p_base.x, places=9)
+                self.assertAlmostEqual(p_other.y, p_base.y, places=9)
+                self.assertAlmostEqual(p_other.heading_deg, p_base.heading_deg, places=9)
+                self.assertAlmostEqual(p_other.roll_deg, p_base.roll_deg, places=9)
+                self.assertAlmostEqual(p_other.speed, p_base.speed, places=9)
+                self.assertAlmostEqual(p_other.turn_rate_deg_s, p_base.turn_rate_deg_s, places=9)
+                self.assertAlmostEqual(p_other.turn_progress, p_base.turn_progress, places=9)
+
 
 if __name__ == "__main__":
     unittest.main()
