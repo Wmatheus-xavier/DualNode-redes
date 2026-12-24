@@ -984,18 +984,16 @@ class MotionModel:
         reason: str,
     ) -> None:
         """Configura o trajeto terminal desde a pose contínua atual até o impacto."""
-        # Se houve movimentos anteriores neste mesmo frame antes da eliminação, atualiza dir
         death_dir = bike.dir
-        if pid_moves:
-            # bike.dir já reflete o último movimento bem-sucedido antes da eliminação
-            death_dir = bike.dir
         cx, cy = int(bike.cell[0]), int(bike.cell[1])
         dx, dy = _dir_delta(death_dir)
 
+        death_start_xy = (track.x, track.y)
+        death_start_hdg = track.heading_deg
+
         if reason in ("DISC", "BULLET"):
-            impact_xy = (float(cx), float(cy))
+            impact_xy = death_start_xy
         else:
-            # WALL, TRAIL ou HEAD: avança meia célula na direção do alvo
             impact_xy = (float(cx) + 0.5 * dx, float(cy) + 0.5 * dy)
 
         track.eliminated = True
@@ -1003,16 +1001,19 @@ class MotionModel:
         track.death_reason = str(reason)
         track.death_cell = (cx, cy)
         track.death_dir = death_dir
+        track.death_start_xy = death_start_xy
+        track.death_start_hdg = death_start_hdg
         track.impact_xy = impact_xy
         track.impact_emitted = False
         track.max_death_alpha = 0.0
         _log.debug(
-            "Moto %d eliminada (%s) no tick %d: celula=%s dir=%s impacto=%s",
+            "Moto %d eliminada (%s) no tick %d: celula=%s dir=%s start=%s impacto=%s",
             track.pid,
             reason,
             elim_tick,
             track.death_cell,
             death_dir,
+            death_start_xy,
             impact_xy,
         )
 
@@ -1023,22 +1024,30 @@ class MotionModel:
         alpha: float,
         dt_s: float,
         v_nom: float,
+        tick_s: float,
     ) -> Pose:
-        """Avança até o ponto de impacto e congela com `alive=False` após o choque."""
-        ix, iy = track.impact_xy if track.impact_xy is not None else (
-            float(track.death_cell[0]),
-            float(track.death_cell[1]),
+        """Avança suavemente até o ponto de impacto e congela com `alive=False`."""
+        ix, iy = (
+            track.impact_xy
+            if track.impact_xy is not None
+            else (float(track.death_cell[0]), float(track.death_cell[1]))
         )
-        hdg = _dir_heading(track.death_dir)
+        target_hdg = (
+            _dir_heading(track.death_dir)
+            if (track.death_reason or "WALL") in _COLLISION_REASONS
+            else track.death_start_hdg
+        )
 
-        # Já impactou anteriormente: permanece congelada exatamente no ponto de impacto
         if track.impact_emitted:
             track.x, track.y = ix, iy
-            track.heading_deg = hdg
-            track.roll_deg = self._amortecer_roll(track.roll_deg, 0.0, dt_s) if dt_s > 0.0 else 0.0
+            track.heading_deg = target_hdg
+            track.roll_deg = self._amortecer_roll_morte(track, dt_s) if dt_s > 0.0 else 0.0
             track.speed = 0.0
             track.alive = False
-            return Pose(ix, iy, hdg, track.roll_deg, 0.0, False)
+            return _make_pose(
+                x=ix,
+                y=iy,
+                heading_deg=target_hdg,
 
         # Verifica progresso até o impacto
         reason = track.death_reason or "WALL"
