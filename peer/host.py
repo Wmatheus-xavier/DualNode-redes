@@ -667,8 +667,22 @@ class Host:
         if self.fire_host:
             disparos.add(self.meu_pid)
             self.fire_host = False
+        if self.speed_host:
+            ativar_speed.add(self.meu_pid)
+            self.speed_host = False
+        if self.ghost_host:
+            ativar_ghost.add(self.meu_pid)
+            self.ghost_host = False
         # Aqui o jogo realmente anda um passo
-        registro = step(self.jogo, desejadas, self.a_eliminar, n, disparos=disparos)
+        registro = step(
+            self.jogo,
+            desejadas,
+            self.a_eliminar,
+            n,
+            disparos=disparos,
+            ativar_speed=ativar_speed,
+            ativar_ghost=ativar_ghost,
+        )
         self.jogo = aplicar_registro(self.jogo, registro)
         # Os desconectados já foram tratados neste ciclo, então limpa a lista
         self.a_eliminar = set()
@@ -746,6 +760,10 @@ class Host:
                 "visto": None,
                 "fseq": 0,
                 "fire_pending": False,
+                "sseq": 0,
+                "speed_pending": False,
+                "gseq": 0,
+                "ghost_pending": False,
             }
             self.addr_para_pid[addr] = pid
         log.info("Jogadores: %s", self.jog)
