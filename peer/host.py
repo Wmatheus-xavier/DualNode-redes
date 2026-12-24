@@ -624,11 +624,21 @@ class Host:
             self.quer_sair = True
         elif tecla == "FIRE":
             self.fire_host = True
+        elif tecla == "USE_SPEED":
+            self.speed_host = True
+        elif tecla == "USE_GHOST":
+            self.ghost_host = True
         elif tecla is not None:
             self.dir_host = tecla
         consume_fire = getattr(self.ui, "consume_fire", None)
         if callable(consume_fire) and consume_fire():
             self.fire_host = True
+        consume_speed = getattr(self.ui, "consume_speed", None)
+        if callable(consume_speed) and consume_speed():
+            self.speed_host = True
+        consume_ghost = getattr(self.ui, "consume_ghost", None)
+        if callable(consume_ghost) and consume_ghost():
+            self.ghost_host = True
 
     def _executar_ciclo(self):
         # Um ciclo completo do jogo. Devolve o "end" do registro (None se a
@@ -642,10 +652,18 @@ class Host:
         if self.dir_host is not None:
             desejadas[self.meu_pid] = self.dir_host
         disparos = set()
+        ativar_speed = set()
+        ativar_ghost = set()
         for pid, j in self.jog.items():
             if j.get("fire_pending"):
                 disparos.add(pid)
                 j["fire_pending"] = False
+            if j.get("speed_pending"):
+                ativar_speed.add(pid)
+                j["speed_pending"] = False
+            if j.get("ghost_pending"):
+                ativar_ghost.add(pid)
+                j["ghost_pending"] = False
         if self.fire_host:
             disparos.add(self.meu_pid)
             self.fire_host = False
