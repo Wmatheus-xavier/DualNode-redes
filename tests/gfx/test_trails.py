@@ -224,6 +224,34 @@ def _worker_trail_cinematica_offscreen(q) -> None:
                     (5, (6, 7), (5, 7), "L"),
                     (6, (5, 7), (5, 6), "U"),
                 ],
+            ),
+            (
+                "boost2x",
+                [(1, (10, 8), (12, 8), "R"), (2, (12, 8), (12, 10), "D")]
+                + [(3 + i, (12, 10 + 2 * i), (12, 12 + 2 * i), "D") for i in range(3)],
+            ),
+        ]
+        for cname, steps in cenarios:
+            trails.reset(40, 20)
+            mm = MotionModel(100)
+            c_ini = steps[0][1]
+            d_ini = steps[0][3]
+            mm.reset(_mf(0, 0.0, {0: BikeState(0, c_ini, c_ini, d_ini, True)}, phase=PHASE_WAITING))
+            for tick, cp, cc, d in steps:
+                for k in range(1, 7):
+                    f = _mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)})
+                    poses = mm.update(f, dt)
+                    trails.update(poses, f)
+                    tip_exp = scene.grid_to_world(*emission_point_grid(poses[0]))
+                    tip_act = trails._tracks[0].builder.last_point
+                    assert math.hypot(tip_act[0] - tip_exp[0], tip_act[1] - tip_exp[1]) < 1e-4, cname
+            max_ang = _max_segment_turn_deg(trails._tracks[0].builder.points)
+            assert max_ang < 24.0, f"{cname} quina abrupta: {max_ang}"
+
+        # 3) Portal (pose.discontinuous = True): corte limpo sem triângulo cruzando a arena
+        trails.reset(40, 20)
+        mm = MotionModel(100)
+        mm.reset(_mf(0, 0.0, {0: BikeState(0, (5, 5), (5, 5), "R", True)}, phase=PHASE_WAITING))
     except Exception as exc:
         q.put(("err", repr(exc)))
     finally:
