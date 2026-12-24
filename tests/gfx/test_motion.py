@@ -806,6 +806,36 @@ class TestMotionPuro(unittest.TestCase):
             (5, (6, 7), (5, 7), "L"),
             (6, (5, 7), (5, 6), "U"),
             (7, (5, 6), (5, 5), "U"),
+            (8, (5, 5), (5, 4), "U"),
+        ]
+        prev_p = None
+        rolls_by_tick = {}
+        for tick, cp, cc, d in zigzag:
+            rolls_by_tick[tick] = []
+            for k in range(1, 7):
+                a = k / 6.0
+                lx = cp[0] + (cc[0] - cp[0]) * a
+                ly = cp[1] + (cc[1] - cp[1]) * a
+                p = mm_zz.update(
+                    _make_frame(tick=tick, alpha=a, bikes={0: BikeState(0, cp, cc, d, True)}),
+                    dt,
+                )[0]
+                self.assertLessEqual(math.hypot(p.x - lx, p.y - ly), 0.6)
+                self.assertLessEqual(abs(p.roll_deg), 42.0)
+                if prev_p is not None:
+                    self.assertLessEqual(abs(_angle_diff(p.heading_deg, prev_p.heading_deg)), 15.0)
+                    self.assertLessEqual(abs(p.roll_deg - prev_p.roll_deg), 18.0)
+                rolls_by_tick[tick].append(p.roll_deg)
+                prev_p = p
+        # Roll transita de direita (+, tick 2) -> esquerda (-, tick 3) -> direita (+, ticks 4-6)
+        self.assertGreater(max(rolls_by_tick[2]), 15.0)
+        self.assertLess(min(rolls_by_tick[3]), -15.0)
+        self.assertGreater(max(rolls_by_tick[4]), 15.0)
+        self.assertGreater(max(rolls_by_tick[6]), 30.0)
+
+        # 2) U-turn em 2 ticks (R -> D -> L + retas L) a 60 fps
+        mm_u = MotionModel(100)
+        mm_u.reset(
 
 if __name__ == "__main__":
     unittest.main()
