@@ -67,11 +67,17 @@ ROLL_TAU_OUT_S = 0.044
 ROLL_TAU_REV_S = 0.024
 ROLL_DAMPING = 1.05
 
-_MAX_ROLL_DEG = 26.0
-_ROLL_TAU_S = 0.045
+_SUBSTEP_MAX_DT_S = 1.0 / 240.0
 _CATCHUP_SPEED_MULT = 8.5
 _IMPACT_ALPHA = 0.5
 _COLLISION_REASONS = ("WALL", "TRAIL", "HEAD")
+
+_DIR_THETA: dict[str, float] = {
+    "R": 0.0,
+    "D": 0.5 * math.pi,
+    "L": math.pi,
+    "U": -0.5 * math.pi,
+}
 
 
 def _wrap_angle_deg(angle: float) -> float:
@@ -82,12 +88,33 @@ def _wrap_angle_deg(angle: float) -> float:
     return res
 
 
+def _wrap_angle_rad(angle: float) -> float:
+    """Normaliza ângulo em radianos para `(-pi, pi]`."""
+    res = (angle + math.pi) % (2.0 * math.pi) - math.pi
+    if res <= -math.pi:
+        res += 2.0 * math.pi
+    return res
+
+
 def _shortest_angle_diff(target_deg: float, source_deg: float) -> float:
     """Menor diferença angular assinada `target - source` em `(-180, 180]`."""
     diff = (target_deg - source_deg + 180.0) % 360.0 - 180.0
     if diff <= -180.0:
         diff += 360.0
     return diff
+
+
+def _shortest_angle_rad(target_rad: float, source_rad: float) -> float:
+    """Menor diferença angular assinada `target - source` em `(-pi, pi]`."""
+    return _wrap_angle_rad(target_rad - source_rad)
+
+
+def _dir_theta(direction: str) -> float:
+    return float(_DIR_THETA.get(direction, 0.0))
+
+
+def _theta_to_heading_deg(theta_rad: float) -> float:
+    return _wrap_angle_deg(270.0 - math.degrees(theta_rad))
 
 
 def _dir_heading(direction: str) -> float:
