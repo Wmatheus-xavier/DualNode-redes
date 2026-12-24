@@ -376,5 +376,32 @@ class TestCameraChaseMotionIntegration(unittest.TestCase):
                 result=None,
                 confirming=False,
                 cells={},
+                portals_used=portals or [],
+            )
+
+        f0 = _mf(0, 0.0, {0: BikeState(0, (5, 10), (5, 10), "R", True)}, phase=PHASE_WAITING)
+        mm.reset(f0)
+
+        # 1) Curva simples R -> D + 6 ciclos retos na saída a 60 fps
+        steps_curva = [
+            (1, (5, 10), (6, 10), "R"),
+            (2, (6, 10), (7, 10), "R"),
+            (3, (7, 10), (7, 11), "D"),
+        ] + [(4 + i, (7, 11 + i), (7, 12 + i), "D") for i in range(6)]
+
+        lags = []
+        rolls = []
+        for tick, cp, cc, d in steps_curva:
+            for k in range(1, 7):
+                f = _mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)})
+                poses = mm.update(f, dt)
+                rig.update(dt, f, poses)
+                p = poses[0]
+                lag = abs(self._angle_diff(p.heading_deg, rig._smooth_heading))
+                lags.append(lag)
+                rolls.append(base.camera.roll)
+                self.assertLessEqual(abs(base.camera.roll), CHASE_MAX_ROLL_DEG + 1e-6)
+
+        # Acompanha com leve atraso angular na curva e alcança na reta de saída
 if __name__ == "__main__":
     unittest.main()
