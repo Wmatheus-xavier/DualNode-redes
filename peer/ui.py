@@ -935,6 +935,7 @@ def demo(ui=None):
         if hasattr(ui_ctx, "consume_ghost") and ui_ctx.consume_ghost():
             if permitir_disparo and vivo:
                 usou_ghost = True
+        return False, disparou, usou_speed, usou_ghost
 
     with (ui if ui is not None else TerminalUI()) as ui_ctx:
         tick_s = 0.1
@@ -945,7 +946,7 @@ def demo(ui=None):
             ui_ctx.draw(view)
             fim_passo = time.monotonic() + tick_s
             while time.monotonic() < fim_passo:
-                sair, _ = _processar_entrada_demo(ui_ctx, permitir_disparo=False)
+                sair, _, _, _ = _processar_entrada_demo(ui_ctx, permitir_disparo=False)
                 if sair:
                     return
                 time.sleep(min(0.02, max(0.0, fim_passo - time.monotonic())))
@@ -954,16 +955,22 @@ def demo(ui=None):
         n = 0
         ui_ctx.draw(view)
         while view.result is None:
-            sair, disparou = _processar_entrada_demo(ui_ctx, permitir_disparo=True)
+            sair, disparou, usou_speed, usou_ghost = _processar_entrada_demo(
+                ui_ctx, permitir_disparo=True
+            )
             if sair:
                 return
             disparos = [0] if disparou else []
+            ativar_speed = [0] if usou_speed else []
+            ativar_ghost = [0] if usou_ghost else []
 
             for bot in (1, 2, 3):
                 if not view.alive.get(bot):
                     continue
                 opcoes = [d for d in "UDLR" if d != OPOSTO[direcao[bot]] and _livre(bot, d)]
-                if not _livre(bot, direcao[bot]) or (opcoes and random.random() < 0.06):
+                if not opcoes and view.ghost_charges.get(bot, 0) > 0 and view.ghost_timers.get(bot, 0) == 0:
+                    ativar_ghost.append(bot)
+                elif not _livre(bot, direcao[bot]) or (opcoes and random.random() < 0.06):
                     if opcoes:
                         # Atrai suavemente para powerup visivel em frente/lados
                         bx, by = view.heads[bot]
@@ -977,11 +984,26 @@ def demo(ui=None):
                                     melhor_dist = manh
                                     melhor_dir = d
                         direcao[bot] = melhor_dir or random.choice(opcoes)
+                if (
+                    view.speed_charges.get(bot, 0) > 0
+                    and view.speed_timers.get(bot, 0) == 0
+                    and _bot_reta_livre(bot, direcao[bot], passos=6)
+                    and random.random() < 0.15
+                ):
+                    ativar_speed.append(bot)
                 if _bot_deve_atirar(bot):
                     disparos.append(bot)
 
             n += 1
-            rec = step(estado, direcao, set(), n, disparos=disparos)
+            rec = step(
+                estado,
+                direcao,
+                set(),
+                n,
+                disparos=disparos,
+                ativar_speed=ativar_speed,
+                ativar_ghost=ativar_ghost,
+            )
             estado = aplicar_registro(estado, rec)
             view.apply_record(rec)
             ui_ctx.draw(view)
