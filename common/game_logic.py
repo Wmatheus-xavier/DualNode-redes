@@ -860,10 +860,28 @@ def step(
     eff_speed_timers = dict(speed_timers)
     eff_ghost_timers = dict(ghost_timers)
     speed_activated = []
+    ghost_activated = []
+    for p in sorted(estado["alive"]):
+        if not estado["alive"][p] or p in eliminados:
+            continue
+        if (
+            p in ativar_speed_set
+            and speed_charges.get(p, 0) > 0
+            and speed_timers.get(p, 0) == 0
+        ):
+            speed_activated.append(p)
+            eff_speed_timers[p] = SUPER_SPEED_TICKS
+        if (
+            p in ativar_ghost_set
+            and ghost_charges.get(p, 0) > 0
+            and ghost_timers.get(p, 0) == 0
+        ):
+            ghost_activated.append(p)
+            eff_ghost_timers[p] = GHOST_TICKS
 
     # 2) Direção efetiva e caminho de cada moto viva
     caminhos, eff_dirs, ghost_ativo, wraps_map = _calcular_alvos_ciclo(
-        estado, direcoes, eliminados, boost_timers, speed_timers, ghost_timers
+        estado, direcoes, eliminados, boost_timers, eff_speed_timers, eff_ghost_timers
     )
 
     # 3) Parede, obstáculos e rastro (motos GHOST ignoram colisões estáticas)
@@ -997,6 +1015,10 @@ def step(
         registro["boosts_activated"] = boosts_activated
     if powerups_picked:
         registro["powerups_picked"] = powerups_picked
+    if speed_activated:
+        registro["speed_activated"] = speed_activated
+    if ghost_activated:
+        registro["ghost_activated"] = ghost_activated
     if bullets_fired:
         registro["bullets_fired"] = bullets_fired
     if all_bullets:
@@ -1072,8 +1094,10 @@ def _atualizar_powerups_e_timers(
     ammo,
     shoot_cooldowns,
     registro,
+    speed_charges=None,
+    ghost_charges=None,
 ):
-    """Atualiza timers, cooldowns, munição e respawns de power-ups a partir de `registro`."""
+    """Atualiza timers, cooldowns, cargas guardadas, munição e respawns a partir de `registro`."""
     for p in boost_timers:
         if boost_timers[p] > 0:
             boost_timers[p] = max(0, boost_timers[p] - 1)
