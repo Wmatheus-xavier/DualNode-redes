@@ -735,6 +735,37 @@ class MotionModel:
                 track.y = p1y
                 track.vx = 0.0
                 track.vy = 0.0
+                track.theta_rad = seg_dir_theta
+                track.omega_rad_s = 0.0
+                track.roll_deg = 0.0
+                track.roll_rate_deg_s = 0.0
+                track.speed = 0.0
+                return
+
+        n_sub = max(1, math.ceil(seg_dt / _SUBSTEP_MAX_DT_S))
+        h = seg_dt / float(n_sub)
+
+        x, y = track.x, track.y
+        vx, vy = track.vx, track.vy
+        theta = track.theta_rad
+        omega = track.omega_rad_s
+        roll = track.roll_deg
+        roll_rate = track.roll_rate_deg_s
+
+        v_ref = max(v_seg, v_logic) if v_logic > 1e-4 else v_seg
+        wb = max(0.35, min(1.0, TURN_DURATION_S * 2.4))
+        w_pos = max(8.0, (math.sqrt(2.0) / math.e) * v_ref / max(TURN_RADIUS_CELLS, 1e-4))
+        spd_scale = max(0.5, v_ref / 10.0)
+        turn_sign = track.active_turn_sign
+
+        step_vx, step_vy = vx, vy
+        for s in range(1, n_sub + 1):
+            lx_eval = p0x + (p1x - p0x) * ((s - 1) / float(n_sub))
+            ly_eval = p0y + (p1y - p0y) * ((s - 1) / float(n_sub))
+            lx_end = p0x + (p1x - p0x) * (s / float(n_sub))
+            ly_end = p0y + (p1y - p0y) * (s / float(n_sub))
+
+            if v_logic <= 1e-4:
         self,
         track: _BikeTrack,
         bike: BikeState,
