@@ -990,6 +990,36 @@ class TestMotionPuro(unittest.TestCase):
         }
         for k in range(1, 7):
             a = k / 6.0
+            mm_solo_curva.update(_make_frame(tick=1, alpha=a, bikes={0: t1_bikes[0]}), dt)
+            mm_multi.update(_make_frame(tick=1, alpha=a, bikes=t1_bikes), dt)
+
+        # Tick 2: moto 0 faz curva R->D, moto 1 faz curva boost 2x, moto 2 usa portal, moto 3 faz wrap
+        t2_bikes = {
+            0: BikeState(0, (11, 10), (11, 11), "D", True),
+            1: BikeState(1, (7, 15), (7, 17), "D", True),
+            2: BikeState(2, (6, 5), (34, 3), "U", True),
+            3: BikeState(3, (39, 10), (0, 10), "R", True),
+        }
+        for k in range(1, 7):
+            a = k / 6.0
+            p_solo = mm_solo_curva.update(_make_frame(tick=2, alpha=a, bikes={0: t2_bikes[0]}), dt)[0]
+            f_multi = _make_frame(tick=2, alpha=a, bikes=t2_bikes)
+            f_multi.portals_used = [(2, 6.0, 5.0, 34.0, 3.0)]
+            f_multi.wraps_used = [(3, 39, 10, 0, 10)]
+            poses = mm_multi.update(f_multi, dt)
+
+            # Moto 0 e moto 1 não são afetadas pelos teleportes das motos 2 e 3
+            self.assertFalse(poses[0].discontinuous)
+            self.assertFalse(poses[1].discontinuous)
+            self.assertAlmostEqual(poses[0].x, p_solo.x, places=9)
+            self.assertAlmostEqual(poses[0].y, p_solo.y, places=9)
+            self.assertAlmostEqual(poses[0].heading_deg, p_solo.heading_deg, places=9)
+            self.assertAlmostEqual(poses[0].roll_deg, p_solo.roll_deg, places=9)
+
+            # Moto 2 (portal) e Moto 3 (wrap): discontinuous=True no 1º frame e False nos seguintes
+            if k == 1:
+                self.assertTrue(poses[2].discontinuous)
+                self.assertTrue(poses[3].discontinuous)
 
 if __name__ == "__main__":
     unittest.main()
