@@ -704,6 +704,37 @@ class MotionModel:
         v_logic = math.hypot(lvx, lvy)
 
         err_th_entry = abs(_shortest_angle_rad(seg_dir_theta, track.theta_rad))
+        pos_err_entry = math.hypot(track.x - p0x, track.y - p0y)
+        aligned_straight = (
+            track.active_turn_sign == 0.0
+            and err_th_entry < 1e-5
+            and abs(track.roll_deg) < 1e-4
+        )
+        if aligned_straight:
+            if pos_err_entry < 1e-4 and (
+                v_logic <= 1e-4
+                or (lvx * math.cos(seg_dir_theta) + lvy * math.sin(seg_dir_theta)) > 0.99 * v_logic
+            ):
+                track.x = p1x
+                track.y = p1y
+                track.vx = lvx if v_logic > 1e-4 else 0.0
+                track.vy = lvy if v_logic > 1e-4 else 0.0
+                track.theta_rad = seg_dir_theta
+                track.omega_rad_s = 0.0
+                track.roll_deg = 0.0
+                track.roll_rate_deg_s = 0.0
+                track.speed = 0.0 if phase_ended else (v_logic if v_logic > 1e-4 else 0.0)
+                return
+            # Fim de catchup reto (v_logic == 0): alcança destino sem ultrapassar nem frear brusco
+            dx_rem = p1x - track.x
+            dy_rem = p1y - track.y
+            dist_rem = math.hypot(dx_rem, dy_rem)
+            lat_rem = abs(-dx_rem * math.sin(seg_dir_theta) + dy_rem * math.cos(seg_dir_theta))
+            if v_logic <= 1e-4 and lat_rem < 1e-4 and math.hypot(track.vx, track.vy) * seg_dt >= dist_rem:
+                track.x = p1x
+                track.y = p1y
+                track.vx = 0.0
+                track.vy = 0.0
         self,
         track: _BikeTrack,
         bike: BikeState,
