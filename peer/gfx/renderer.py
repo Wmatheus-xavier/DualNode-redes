@@ -658,13 +658,22 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         else:
                             if mouse_prev_xy is not None:
                                 dx, dy = px - mouse_prev_xy[0], py - mouse_prev_xy[1]
+                                if (dx != 0 or dy != 0) and abs(dx) <= 400 and abs(dy) <= 400:
+                                    camera.apply_mouse_look(
+                                        -dx * MOUSE_LOOK_SENSITIVITY_DEG_PER_PX,
+                                        -dy * MOUSE_LOOK_SENSITIVITY_DEG_PER_PX,
+                                    )
+                            mouse_prev_xy = (px, py)
+                except Exception as exc:
+                    logger.debug("Leitura de mouse-look falhou: %s", exc)
+
+            fx.update(dt)
+            camera.update(dt, frame, poses)
             bikes.apply(poses, frame=frame, dt=dt, camera_mode=camera.mode)
             scene.set_bike_lights(bikes.active_bike_lights(frame))
             scene.update(dt, frame)
             trails.update(poses, frame)
-            fx.update(dt)
-            camera.update(dt, frame, poses)
-            hud.set_camera_mode(camera.mode)
+            hud.set_camera_mode(camera.mode, distance=camera.chase_distance)
             hud.update(frame, dt)
 
             base.taskMgr.step()
@@ -694,6 +703,16 @@ def run_renderer(conn, options: dict | None = None) -> None:
         logger.exception("Erro fatal no loop do renderizador 3D")
         closed_sent = enviar_seguro(make_closed("renderer_error"))
     finally:
+        if not offscreen and base is not None and getattr(base, "win", None) is not None:
+            try:
+                from panda3d.core import WindowProperties
+
+                wp_rel = WindowProperties()
+                wp_rel.setCursorHidden(False)
+                wp_rel.setMouseMode(WindowProperties.M_absolute)
+                base.win.requestProperties(wp_rel)
+            except Exception:
+                pass
         for obj in (ascii_post, hud, fx, trails, bikes, camera, scene):
             if obj is not None:
                 try:
