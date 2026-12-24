@@ -265,6 +265,34 @@ def _worker_lean_pivot_e_piloto_offscreen(q) -> None:
                             roll_deg=roll,
                             speed=10.0,
                             alive=True,
+                            turn_rate_deg_s=roll * 4.0,
+                        )
+                    },
+                    dt=0.016,
+                )
+                bp_mat = v.body_pivot.getMat(v.root)
+                min_z_world = float("inf")
+                checked_verts = 0
+                for gn_np in v.body_pivot.findAllMatches("**/+GeomNode"):
+                    mat_to_root = gn_np.getMat(v.root)
+                    mat_to_bp = gn_np.getMat(v.body_pivot)
+                    gn = gn_np.node()
+                    for i in range(gn.getNumGeoms()):
+                        reader = GeomVertexReader(gn.getGeom(i).getVertexData(), "vertex")
+                        while not reader.isAtEnd():
+                            p_local = reader.getData3()
+                            p_bp = mat_to_bp.xformPoint(p_local)
+                            p_root_via_bp = bp_mat.xformPoint(p_bp)
+                            p_root = mat_to_root.xformPoint(p_local)
+                            assert abs(p_root_via_bp.z - p_root.z) < 1e-4
+                            min_z_world = min(min_z_world, float(p_root.z))
+                            checked_verts += 1
+                assert checked_verts > 100
+                assert min_z_world >= -1e-4, f"use_real={use_real} roll={roll} min_z={min_z_world}"
+                assert min_z_world <= 0.01, f"use_real={use_real} roll={roll} flutuou={min_z_world}"
+
+                # Piloto acompanha tronco e cabeça conforme roll e turn_rate_deg_s
+                if abs(roll) > 10.0:
 
         q.put(("ok",))
     except Exception as exc:
