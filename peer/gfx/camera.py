@@ -864,8 +864,17 @@ class CameraRig:
         tgt_rate = 10.0
         snap_immediate = False
 
+        if step_dt > 0.0:
+            self._chase_back = _lerp(
+                self._chase_back,
+                self._chase_target_back,
+                _exp_alpha(CHASE_ZOOM_RATE, step_dt),
+            )
+        else:
+            self._chase_back = self._chase_target_back
 
         if self.mode == "CINEMATIC":
+            self._last_target_world_xy = None
             if frame.phase == PHASE_COUNTDOWN:
                 progress = 1.0 - _clamp(
                     float(frame.countdown_s) / max(self._countdown_total_s, 0.1), 0.0, 1.0
@@ -876,6 +885,27 @@ class CameraRig:
             pos_rate = 12.0
             tgt_rate = 12.0
 
+        elif self.mode == "FIRST_PERSON":
+            if frame.phase == PHASE_ENDED:
+                self._last_target_world_xy = None
+                self._sync_lens(aspect, vfov_deg=DEFAULT_VFOV_DEG, near_clip=self._default_near)
+                winner = frame.result.get("winner") if isinstance(frame.result, dict) else None
+                w_info = self._resolve_pose(winner, frame, poses)
+                if w_info is not None:
+                    desired_pos, desired_tgt = compute_spectate_winner_pose(
+                        w_info[0], self._clock_s * 0.45, bounds
+                    )
+                else:
+                    desired_pos, desired_tgt = compute_overview_framing(bounds, aspect)
+                pos_rate = 4.5
+                tgt_rate = 6.0
+                self._smooth_roll = _lerp(self._smooth_roll, 0.0, _exp_alpha(6.0, step_dt))
+            else:
+                info = self._resolve_pose(frame.my_pid, frame, poses)
+                if info is not None:
+                    world_xy, heading_deg, _ = info
+                    pose_obj = poses.get(frame.my_pid) if poses else None
+                    bike_roll = float(pose_obj.roll_deg) if pose_obj is not None else 0.0
         elif self.mode in ("CHASE", "SPECTATE"):
             if frame.phase == PHASE_ENDED:
                 winner = frame.result.get("winner") if isinstance(frame.result, dict) else None
