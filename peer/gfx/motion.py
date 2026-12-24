@@ -610,14 +610,38 @@ class MotionModel:
                         v_seg=v_seg,
                         phase_ended=(frame.phase == PHASE_ENDED),
                     )
+                    last_v_logic = 0.0
         else:
-            inst_speed = v_nom if (bike.prev_cell != bike.cell and alpha < 1.0 - 1e-6) else 0.0
+            track.last_logic_dir = bike.dir
+            dist_l = math.hypot(cur_lx - track.prev_lx, cur_ly - track.prev_ly)
+            if dt_s <= 1e-9 and dist_l <= 1e-9:
+                return self._pose_atual_sem_avanco(track, frame, cur_lx, cur_ly, dir_theta, dt_s)
 
-        # Em ENDED, zera roll se dt == 0 ou amortece suavemente se dt > 0
-        if frame.phase == PHASE_ENDED and dt_s <= 1e-6:
-            new_roll = 0.0
-        else:
-            new_roll = self._amortecer_roll(track.roll_deg, target_roll, dt_s)
+            dt_eff = dt_s if dt_s > 1e-9 else (dist_l / max(v_nom, 1e-6))
+            if dist_l > 1e-9:
+                self._integrar_segmento(
+                    track=track,
+                    p0=(track.prev_lx, track.prev_ly),
+                    p1=(cur_lx, cur_ly),
+                    seg_dt=dt_eff,
+                    seg_dir_theta=dir_theta,
+                    v_seg=v_seg,
+                    phase_ended=(frame.phase == PHASE_ENDED),
+                )
+                last_v_logic = dist_l / dt_eff
+            elif alpha >= 1.0 - 1e-6:
+                self._integrar_segmento(
+                    track=track,
+                    p0=(cur_lx, cur_ly),
+                    p1=(cur_lx, cur_ly),
+                    seg_dt=dt_eff,
+                    seg_dir_theta=dir_theta,
+                    v_seg=v_seg,
+                    phase_ended=(frame.phase == PHASE_ENDED),
+                )
+                last_v_logic = 0.0
+            else:
+                return self._pose_atual_sem_avanco(track, frame, cur_lx, cur_ly, dir_theta, dt_s)
 
         track.x, track.y = tx, ty
         track.heading_deg = target_hdg
