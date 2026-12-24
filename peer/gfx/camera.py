@@ -83,6 +83,9 @@ def _lerp(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
 
 
+def _angle_diff_deg(target: float, source: float) -> float:
+    return ((target - source + 180.0) % 360.0) - 180.0
+
 
 def _lerp_vec3(
     a: tuple[float, float, float],
@@ -294,6 +297,12 @@ def compute_parallax_offset(
     return (nx * lim_x, ny * lim_y)
 
 
+def compute_chase_zoom_height(back_dist: float) -> float:
+    """Escala a altura da câmera de perseguição proporcionalmente à distância do zoom."""
+    dist = max(0.5, float(back_dist))
+    return max(0.45, CHASE_DEFAULT_HEIGHT * (dist / CHASE_DEFAULT_BACK) ** 0.85)
+
+
 def compute_chase_pose(
     bike_world_xy: tuple[float, float],
     heading_deg: float,
@@ -302,14 +311,31 @@ def compute_chase_pose(
     height: float = CHASE_DEFAULT_HEIGHT,
     look_ahead: float = CHASE_DEFAULT_LOOK_AHEAD,
     lat_offset: float = 0.0,
+    look_heading_deg: float | None = None,
+    yaw_offset_deg: float = 0.0,
+    pitch_offset_deg: float = 0.0,
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
-    """Calcula `(cam_pos, look_target)` baixa e colada atrás da moto (estilo target_look.jpg)."""
+    """Calcula `(cam_pos, look_target)` atrás da moto com suporte a zoom e mouse-look."""
     _normalize_bounds(bounds)
+    bx, by = float(bike_world_xy[0]), float(bike_world_xy[1])
+    yaw_off = float(yaw_offset_deg)
+    pitch_off = _clamp(float(pitch_offset_deg), CHASE_MIN_PITCH_DEG, CHASE_MAX_PITCH_DEG)
     fx, fy = heading_to_forward_xy(heading_deg)
     rx, ry = fy, -fx
-    bx, by = float(bike_world_xy[0]), float(bike_world_xy[1])
 
-    cam_z = max(0.35, float(height))
+    if abs(yaw_off) < 1e-6 and abs(pitch_off) < 1e-6:
+        lfx, lfy = heading_to_forward_xy(
+            look_heading_deg if look_heading_deg is not None else heading_deg
+        )
+        cam_z = max(0.35, float(height))
+        cam_pos = (
+            bx - fx * back_dist + rx * lat_offset,
+            by - fy * back_dist + ry * lat_offset,
+            cam_z,
+        )
+        look_target = (
+            bx + lfx * look_ahead + rx * (lat_offset * 0.25),
+            by + lfy * look_ahead + ry * (lat_offset * 0.25),
     cam_pos = (
         bx - fx * back_dist + rx * lat_offset,
         by - fy * back_dist + ry * lat_offset,
