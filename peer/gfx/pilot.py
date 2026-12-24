@@ -651,11 +651,19 @@ def build_pilot(
     )
 
 
-def update_pilot_pose(pilot: PilotVisual | None, roll_deg: float, anim_t: float, *, has_shader: bool) -> None:
-    """Mantém mãos 100% travadas no guidão e contra-inclina apenas a cabeça para o ápice da curva."""
+def update_pilot_pose(
+    pilot: PilotVisual | None,
+    roll_deg: float,
+    anim_t: float,
+    *,
+    has_shader: bool,
+    turn_rate_deg_s: float = 0.0,
+    speed: float = 0.0,
+) -> None:
+    """Acompanha levemente a curva com o tronco e estabiliza o olhar da cabeça para o ápice."""
     if pilot is None:
         return
-    pilot.head_pivot.setR(-roll_deg * 0.38)
+    torso_r = max(-4.5, min(4.5, roll_deg * 0.10))
     pilot.head_pivot.setH(-roll_deg * 0.30)
     if has_shader:
         for np in (pilot.suit_armor, pilot.lower_suit, pilot.helmet):
