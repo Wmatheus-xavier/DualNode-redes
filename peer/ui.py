@@ -549,11 +549,14 @@ class TerminalUI:
         if self._ghost_pending:
             self._ghost_pending = False
             return True
+        return False
+
     def poll_input(self):
         """Le o teclado SEM bloquear.
 
         Retorna 'U', 'D', 'L', 'R', 'QUIT' ou None (nenhuma tecla relevante).
-        Disparos (Espaco/F) sao acumulados para leitura via consume_fire().
+        Disparos (Espaco/F) e superpoderes (E/R) sao acumulados para leitura
+        via consume_fire(), consume_speed() e consume_ghost().
         Se varias teclas foram apertadas desde a ultima chamada, vale a ultima.
         """
         direcao = None
@@ -565,6 +568,10 @@ class TerminalUI:
                 return "QUIT"
             if k in FIRE_KEYS:
                 self._fire_pending = True
+            elif k in SPEED_KEYS:
+                self._speed_pending = True
+            elif k in GHOST_KEYS:
+                self._ghost_pending = True
             elif k in KEYMAP:
                 direcao = KEYMAP[k]
         return direcao
@@ -715,10 +722,16 @@ class TerminalUI:
             voce = "*" if pid == view.my_pid else ""
             estado = "vivo" if view.alive[pid] else "elim"
             tags = [f"B:{view.ammo.get(pid, 0)}"]
+            sc = view.speed_charges.get(pid, 0)
+            gc = view.ghost_charges.get(pid, 0)
             st = view.speed_timers.get(pid, 0)
             gt = view.ghost_timers.get(pid, 0)
             bt = view.boost_timers.get(pid, 0)
             pcd = view.portal_cooldowns.get(pid, 0)
+            if sc > 0:
+                tags.append(f"V:x{sc}")
+            if gc > 0:
+                tags.append(f"G:x{gc}")
             if st > 0:
                 tags.append(f"VEL:{st}")
             if gt > 0:
@@ -733,7 +746,7 @@ class TerminalUI:
             linha += 1
         linha += 1
         self._put(linha, px, "W/A/S/D ou setas: virar"[:PANEL_WIDTH])
-        self._put(linha + 1, px, "Espaco/F: metralhadora | Q: sair"[:PANEL_WIDTH])
+        self._put(linha + 1, px, "Espaco/F:bala E:vel R:fant Q:sair"[:PANEL_WIDTH])
         linha += 3
         for ev in view.events:
             self._put(linha, px, ev[:PANEL_WIDTH])
@@ -876,6 +889,16 @@ def demo(ui=None):
                         return True
         return False
 
+    def _bot_reta_livre(pid, d, passos=6):
+        x, y = view.heads[pid]
+        dx, dy = DELTA[d]
+        caudas_livres = celulas_cauda_liberadas(
+            view.alive, view.trails, view.max_trail_length, view.cells
+        )
+        cx, cy = x, y
+        for _ in range(passos):
+            cx += dx
+            cy += dy
     def _processar_entrada_demo(ui_ctx, permitir_disparo=True):
         tecla = ui_ctx.poll_input()
         if tecla == "QUIT":
