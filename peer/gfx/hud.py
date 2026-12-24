@@ -745,6 +745,14 @@ class Hud:
                 "root": p_grp,
                 "bg": p_bg,
                 "border": p_bd,
+                "key_bg": k_bg,
+                "key_tn": k_tn,
+                "key_np": k_np,
+                "name_tn": n_tn,
+                "name_np": n_np,
+                "state_tn": s_tn,
+                "state_np": s_np,
+            })
 
         # Contagem regressiva grande central
         self._countdown_tn, self._countdown_np = _make_text_node(
@@ -846,8 +854,25 @@ class Hud:
 
         cx, cz = lay["controls_pos"]
         self._controls_group["root"].setPos(cx, 0.0, cz + 0.010)
-        self._controls_np.setPos(0.0, 0.0, -0.010)
+        self._controls_np.setPos(0.0, 0.0, -0.009)
         self._sync_controls_pill_width(lay["aspect"])
+        for i, rect in enumerate(lay["power_buttons"]):
+            if i >= len(self._power_buttons):
+                break
+            pb = self._power_buttons[i]
+            bx0, bx1, bz0, bz1 = rect
+            bw, bh = bx1 - bx0, bz1 - bz0
+            pb["root"].setPos(bx0, 0.0, bz0)
+            pb["bg"].setScale(bw, 1.0, bh)
+            pb["border"].setScale(bw, 1.0, bh)
+            pad = 0.010
+            kw = min(0.088, bw * 0.24)
+            kh = max(0.030, bh - 2.0 * pad)
+            pb["key_bg"].setPos(pad, 0.0, pad)
+            pb["key_bg"].setScale(kw, 1.0, kh)
+            pb["key_np"].setPos(pad + 0.5 * kw, 0.0, 0.5 * bh - 0.012)
+            pb["name_np"].setPos(pad + kw + 0.020, 0.0, bh - 0.033)
+            pb["state_np"].setPos(pad + kw + 0.020, 0.0, 0.018)
         self._countdown_np.setPos(lay["countdown_pos"][0], 0.0, lay["countdown_pos"][1])
 
         ex0, ex1, ez0, ez1 = lay["end_box"]
@@ -881,7 +906,7 @@ class Hud:
                 label = _POWERUP_FEED_LABELS.get(kind, str(kind))
                 pr, pg, pb = POWERUP_COLORS.get(kind, (0.9, 0.95, 1.0))
                 cor_p = (0.30 + 0.70 * pr, 0.30 + 0.70 * pg, 0.30 + 0.70 * pb)
-                self._feed.push(f"{nome}: {label}", cor_p)
+                if kind == "SPEED":
 
         if self._prev_phase == PHASE_COUNTDOWN and frame.phase == PHASE_PLAYING:
             self._go_timer = GO_FLASH_S
