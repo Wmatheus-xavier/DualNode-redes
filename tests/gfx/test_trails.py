@@ -196,6 +196,34 @@ def _worker_trail_cinematica_offscreen(q) -> None:
                 poses = mm.update(f, dt)
                 trails.update(poses, f)
                 tip_exp = scene.grid_to_world(*emission_point_grid(poses[0]))
+                tip_act = trails._tracks[0].builder.last_point
+                assert tip_act is not None
+                assert math.hypot(tip_act[0] - tip_exp[0], tip_act[1] - tip_exp[1]) < 1e-4
+
+            pts = trails._tracks[0].builder.points
+            assert len(pts) >= 2
+            rad = math.radians(float(DIR_HEADING[d_dir]))
+            fwd_w = (-math.sin(rad), math.cos(rad))
+            for a_pt, b_pt in zip(pts, pts[1:]):
+                assert (b_pt[0] - a_pt[0]) * fwd_w[0] + (b_pt[1] - a_pt[1]) * fwd_w[1] > 0.0
+
+        # 2) Curva simples, zigue-zague e boost 2x a 60 fps
+        cenarios = [
+            (
+                "curva",
+                [(1, (8, 10), (9, 10), "R"), (2, (9, 10), (9, 11), "D")]
+                + [(3 + i, (9, 11 + i), (9, 12 + i), "D") for i in range(4)],
+            ),
+            (
+                "zigzag",
+                [
+                    (1, (4, 5), (5, 5), "R"),
+                    (2, (5, 5), (5, 6), "D"),
+                    (3, (5, 6), (6, 6), "R"),
+                    (4, (6, 6), (6, 7), "D"),
+                    (5, (6, 7), (5, 7), "L"),
+                    (6, (5, 7), (5, 6), "U"),
+                ],
     except Exception as exc:
         q.put(("err", repr(exc)))
     finally:
