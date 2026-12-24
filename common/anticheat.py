@@ -390,6 +390,26 @@ class RuntimeAntiCheat:
                 ):
                     return None, AuditResult(False, "POWERUP_INVALIDO", f"Ativação ilegal de SPEED para jogador {pid} no ciclo {n}", tick=n, player_id=pid)
                 vistos_sa.add(pid)
+
+        if "ghost_activated" in rec:
+            raw_ga = rec["ghost_activated"]
+            if not isinstance(raw_ga, list):
+                return None, AuditResult(False, "POWERUP_INVALIDO", f"Campo ghost_activated inválido no ciclo {n}", tick=n)
+            vistos_ga = set()
+            for pid in raw_ga:
+                if not _is_int(pid):
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"ID de ghost_activated inválido no ciclo {n}", tick=n)
+                if pid not in self.alive:
+                    return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"ghost_activated para jogador inexistente {pid}", tick=n, player_id=pid)
+                if (
+                    pid in vistos_ga
+                    or pid not in vivos_antes
+                    or self.ghost_charges.get(pid, 0) <= 0
+                    or self.ghost_timers.get(pid, 0) > 0
+                ):
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"Ativação ilegal de GHOST para jogador {pid} no ciclo {n}", tick=n, player_id=pid)
+                vistos_ga.add(pid)
+
         if "bullets_fired" in rec:
             raw_fired = rec["bullets_fired"]
             if not isinstance(raw_fired, list):
@@ -444,8 +464,12 @@ class RuntimeAntiCheat:
 
         return portal_teleports, None
 
-    def _is_ghost(self, pid):
-        return (self.ghost_timers.get(pid, 0) > 0) or (self.heads[pid] in self.obstacles)
+    def _is_ghost(self, pid, ghost_activated=()):
+        return (
+            (self.ghost_timers.get(pid, 0) > 0)
+            or (pid in ghost_activated)
+            or (self.heads[pid] in self.obstacles)
+        )
 
     def _checar_celula_movimento(self, pid, pos, caudas_livres, n, msg_prefixo):
         motivo = avaliar_celula_estatica(
