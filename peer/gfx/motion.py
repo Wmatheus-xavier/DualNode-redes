@@ -156,9 +156,15 @@ def _make_pose(
         alive=alive,
         turn_rate_deg_s=turn_rate_deg_s,
         turn_progress=max(0.0, min(1.0, turn_progress)),
+        tail_x=tx,
+        tail_y=ty,
+        discontinuous=discontinuous,
+    )
+
+
 @dataclass
 class _BikeTrack:
-    """Estado cinemático interno por moto entre frames consecutivos."""
+    """Estado cinemático contínuo persistente por moto entre frames e ciclos."""
 
     pid: int
     last_tick: int
@@ -169,22 +175,34 @@ class _BikeTrack:
     exit_dir: str
     x: float
     y: float
+    vx: float
+    vy: float
+    theta_rad: float
+    omega_rad_s: float
     heading_deg: float
     roll_deg: float
+    roll_rate_deg_s: float
     speed: float
     alive: bool
+    prev_lx: float
+    prev_ly: float
+    last_logic_dir: str
+    active_turn_sign: float = 0.0
+    last_teleport_tick: int = -1
     eliminated: bool = False
     death_tick: int = 0
     death_reason: str | None = None
     death_cell: tuple[int, int] = (0, 0)
     death_dir: str = "R"
+    death_start_xy: tuple[float, float] = (0.0, 0.0)
+    death_start_hdg: float = 270.0
     impact_xy: tuple[float, float] | None = None
     impact_emitted: bool = False
     max_death_alpha: float = 0.0
 
 
 class MotionModel:
-    """Interpola posições, curvas suaves (heading) e inclinação (roll) por moto."""
+    """Interpola posições, curvas suaves multi-ciclo e inclinação por moto."""
 
     def __init__(self, tick_ms: int = DEFAULT_TICK_MS) -> None:
         self.tick_ms = max(int(tick_ms or DEFAULT_TICK_MS), 1)
@@ -204,23 +222,26 @@ class MotionModel:
         for pid, bike in frame.bikes.items():
             track = self._criar_track_inicial(bike, frame.tick, frame.alpha)
             self._tracks[pid] = track
-            self._poses[pid] = Pose(
+            self._poses[pid] = _make_pose(
                 x=track.x,
                 y=track.y,
                 heading_deg=track.heading_deg,
                 roll_deg=track.roll_deg,
                 speed=track.speed,
                 alive=track.alive,
+                turn_rate_deg_s=0.0,
+                turn_progress=0.0,
+                discontinuous=True,
             )
 
     def _criar_track_inicial(
         self, bike: BikeState, tick: int, alpha: float
     ) -> _BikeTrack:
         cx, cy = float(bike.cell[0]), float(bike.cell[1])
-        hdg = _dir_heading(bike.dir)
+        theta_rad = _dir_theta(bike.dir)
+        hdg = _theta_to_heading_deg(theta_rad)
         vivo = bool(bike.alive)
         if not vivo:
-            # Estado já morto vindo de migração/snapshot: congela no lugar sem novo impacto.
             return _BikeTrack(
                 pid=bike.pid,
                 last_tick=tick,
@@ -231,6 +252,10 @@ class MotionModel:
                 exit_dir=bike.dir,
                 x=cx,
                 y=cy,
+                vx=0.0,
+                vy=0.0,
+                theta_rad=theta_rad,
+                omega_rad_s=0.0,
                 heading_deg=hdg,
                 roll_deg=0.0,
                 speed=0.0,
