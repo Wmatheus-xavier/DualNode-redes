@@ -81,6 +81,8 @@ class TestMapKeyOverviewEBasicos(unittest.TestCase):
         self.assertIsNone(map_mouse_action("wheel_up-up"))
         self.assertIsNone(map_mouse_action("mouse3-repeat"))
         self.assertIsNone(map_mouse_action("w"))
+        self.assertIsNone(map_key("wheel_up"))
+        self.assertIsNone(map_key("mouse1"))
 
     def test_fire_key_base_para_metralhadora(self):
         self.assertEqual(fire_key_base("space"), "space")
@@ -108,6 +110,7 @@ class TestMapKeyOverviewEBasicos(unittest.TestCase):
             "lalt",
             "caps_lock",
             "c",
+            "v",
             "tab",
             "f3",
             "m",
@@ -139,16 +142,23 @@ class TestMapKeyChase(unittest.TestCase):
             ("L", "D", "U", "L"),
         ]
         for my_dir, esq, dir_, frente in tabela:
-            with self.subTest(my_dir=my_dir):
-                self.assertEqual(map_key("arrow_left", my_dir=my_dir, camera_mode="CHASE"), esq)
-                self.assertEqual(map_key("a", my_dir=my_dir, camera_mode="CHASE"), esq)
-                self.assertEqual(map_key("arrow_right", my_dir=my_dir, camera_mode="CHASE"), dir_)
-                self.assertEqual(map_key("d", my_dir=my_dir, camera_mode="CHASE"), dir_)
-                self.assertEqual(map_key("arrow_up", my_dir=my_dir, camera_mode="CHASE"), frente)
-                self.assertEqual(map_key("w", my_dir=my_dir, camera_mode="CHASE"), frente)
-                # Baixo em CHASE seria inversão de 180 graus -> sempre None
-                self.assertIsNone(map_key("arrow_down", my_dir=my_dir, camera_mode="CHASE"))
-                self.assertIsNone(map_key("s", my_dir=my_dir, camera_mode="CHASE"))
+            for cam in ("CHASE", "FIRST_PERSON"):
+                with self.subTest(my_dir=my_dir, cam=cam):
+                    self.assertEqual(map_key("arrow_left", my_dir=my_dir, camera_mode=cam), esq)
+                    self.assertEqual(map_key("a", my_dir=my_dir, camera_mode=cam), esq)
+                    self.assertEqual(map_key("arrow_right", my_dir=my_dir, camera_mode=cam), dir_)
+                    self.assertEqual(map_key("d", my_dir=my_dir, camera_mode=cam), dir_)
+                    self.assertEqual(map_key("arrow_up", my_dir=my_dir, camera_mode=cam), frente)
+                    self.assertEqual(map_key("w", my_dir=my_dir, camera_mode=cam), frente)
+                    # Baixo em CHASE/FIRST_PERSON seria inversão de 180 graus -> sempre None
+                    self.assertIsNone(map_key("arrow_down", my_dir=my_dir, camera_mode=cam))
+                    self.assertIsNone(map_key("s", my_dir=my_dir, camera_mode=cam))
+
+    def test_wasd_relativo_ao_mouse_look_em_chase(self):
+        # Moto seguindo para U (heading=0): olhar girado +90° (L) faz W=L, A=D (bloqueado por oposto a U!), D=U, S=R
+        self.assertEqual(map_key("w", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=90.0), "L")
+        self.assertIsNone(map_key("a", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=90.0))
+        self.assertEqual(map_key("d", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=90.0), "U")
 
     def test_chase_sem_my_dir_faz_fallback_seguro(self):
         self.assertEqual(map_key("arrow_left", my_dir=None, camera_mode="CHASE"), "L")
