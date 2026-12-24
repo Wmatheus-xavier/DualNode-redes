@@ -262,9 +262,38 @@ class TestMotionPuro(unittest.TestCase):
 
                     # No fim do tick da curva (100 ms, frame idx 5), a curva ainda está em andamento
                     p_100 = traj[5][1]
+                    self.assertGreater(abs(_angle_diff(p_100.heading_deg, exit_hdg)), 20.0)
+                    self.assertGreater(abs(p_100.roll_deg), 25.0)
+                    self.assertGreater(p_100.turn_progress, 0.5)
+
+                    # Pico de roll para dentro da curva entre 35° e 42°, sem oscilação oposta
+                    cross = ux * vy - uy * vx
+                    turn_sign = 1.0 if cross > 0 else -1.0
+                    peak_idx, (peak_t_ms, peak_pose, _) = max(
+                        enumerate(traj), key=lambda item: abs(item[1][1].roll_deg)
+                    )
+                    peak_abs_roll = abs(peak_pose.roll_deg)
+                    self.assertGreaterEqual(peak_abs_roll, 35.0)
+                    self.assertLessEqual(peak_abs_roll, 42.0)
+                    self.assertGreater(peak_pose.roll_deg * turn_sign, 0.0)
+                    for _, q, _ in traj:
+                        wrong_side = -q.roll_deg * turn_sign
+                        self.assertLessEqual(
+                            wrong_side,
+                            0.25,
+                            f"Oscilação oposta em {d_in}->{d_out}: {q.roll_deg}",
+                        )
+
+                    # Duração efetiva entre 250 e 350 ms após o início da curva
+                    t_done = next(
+                        (
+                            t_ms
+                            for t_ms, q, _ in traj[peak_idx:]
+                            if abs(_angle_diff(q.heading_deg, exit_hdg)) <= 3.5
+                            and abs(q.roll_deg) <= 0.50 * peak_abs_roll
                         ),
-                        0.1 / 6.0,
-                    )[0]
+                        None,
+                    )
 
                 # Ciclo 2: curva de 90° em (10, 10) -> c2
                 poses = [p]
