@@ -959,6 +959,8 @@ class _BikeVisual:
     is_real_asset: bool = False
     real_chassis_nodes: tuple[NodePath, ...] = ()
     real_neon_nodes: tuple[NodePath, ...] = ()
+    envelope_xz: tuple[tuple[float, float], ...] = _DEFAULT_ENVELOPE_XZ
+    contact_half_width: float = _PROC_CONTACT_HALF_WIDTH
 
 
 class BikeManager:
@@ -993,6 +995,14 @@ class BikeManager:
             if use_real_asset
             else None
         )
+        self._real_envelope_xz: tuple[tuple[float, float], ...] | None = None
+        self._proc_envelope_xz: tuple[tuple[float, float], ...] | None = None
+        if self._real_template is not None:
+            hero_lod = self._real_template.find("**/hero_lod")
+            env_src = hero_lod if not hero_lod.isEmpty() else self._real_template
+            self._real_envelope_xz = compute_lower_envelope_xz(
+                _extract_node_xz_points(env_src, self._real_template)
+            )
 
         self._bike_shader = None
         self._glitch_emissive_shader = None
@@ -1164,6 +1174,12 @@ class BikeManager:
                 0.84,
             )
             is_real_asset = True
+            envelope_xz = (
+                self._real_envelope_xz
+                if self._real_envelope_xz is not None
+                else _DEFAULT_ENVELOPE_XZ
+            )
+            contact_half_width = _REAL_CONTACT_HALF_WIDTH
         else:
             real_chassis_nodes = ()
             real_neon_nodes = ()
@@ -1265,6 +1281,15 @@ class BikeManager:
             front_rim.setLightOff()
             front_rim.setMaterial(_make_emissive_material(rgb, 1.28), 1)
             front_rim.setColor(rgb[0], rgb[1], rgb[2], 1.0)
+            if self._proc_envelope_xz is None:
+                proc_pts = (
+                    _extract_node_xz_points(chassis, body_pivot)
+                    + _extract_node_xz_points(rear_wheel, body_pivot)
+                    + _extract_node_xz_points(front_wheel, body_pivot)
+                )
+                self._proc_envelope_xz = compute_lower_envelope_xz(proc_pts)
+            envelope_xz = self._proc_envelope_xz
+            contact_half_width = _PROC_CONTACT_HALF_WIDTH
 
         underglow = _build_textured_quad(
             f"bike_{pid}_underglow", -0.44, 0.44, -0.46, 0.78, self._tex_glow
@@ -1357,6 +1382,8 @@ class BikeManager:
             is_real_asset=is_real_asset,
             real_chassis_nodes=real_chassis_nodes,
             real_neon_nodes=real_neon_nodes,
+            envelope_xz=envelope_xz,
+            contact_half_width=contact_half_width,
         )
         self._bikes[pid] = vis
         self._atualizar_etiqueta(vis)
