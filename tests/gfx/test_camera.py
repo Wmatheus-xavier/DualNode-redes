@@ -483,5 +483,32 @@ class TestFirstPersonZoomEMouseLook(unittest.TestCase):
             bikes={
                 0: BikeState(0, (6, 5), (6, 5), "R", False, "WALL"),
                 1: BikeState(1, (34, 14), (33, 14), "L", True),
+            },
+        )
+        rig.update(0.016, f_dead, poses)
+        self.assertEqual(rig.mode, "SPECTATE")
+
+    def test_first_person_pose_limita_yaw_e_pitch(self):
+        pos0, tgt0 = compute_first_person_pose((0.0, 0.0), 0.0, 0.0, 0.0, 0.0)
+        self.assertAlmostEqual(pos0[1], FP_EYE_FWD, places=5)
+        self.assertAlmostEqual(pos0[2], FP_EYE_Z, places=5)
+        self.assertGreater(tgt0[1], pos0[1] + 5.0)
+
+        _, tgt_yaw = compute_first_person_pose((0.0, 0.0), 0.0, 0.0, 220.0, 90.0)
+        self.assertLessEqual(tgt_yaw[2] - pos0[2], 8.0 * math.sin(math.radians(FP_MAX_PITCH_DEG)) + 1e-4)
+
+    def test_zoom_roda_mouse_clamp_e_altura_proporcional(self):
+        base = _FakeBase(16.0 / 9.0)
+        scene = _FakeScene()
+        rig = CameraRig(base, scene)
+
+        self.assertAlmostEqual(rig.chase_distance, CHASE_DEFAULT_BACK, places=4)
+        self.assertLess(rig.adjust_zoom(20.0), CHASE_DEFAULT_BACK)
+        self.assertAlmostEqual(rig.chase_distance, CHASE_MIN_BACK, places=4)
+        self.assertAlmostEqual(rig.adjust_zoom(-40.0), CHASE_MAX_BACK, places=4)
+        self.assertGreater(
+            compute_chase_zoom_height(CHASE_MAX_BACK),
+            compute_chase_zoom_height(CHASE_MIN_BACK),
+        )
 if __name__ == "__main__":
     unittest.main()
