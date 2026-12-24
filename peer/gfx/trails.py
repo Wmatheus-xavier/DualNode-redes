@@ -74,8 +74,8 @@ void main() {
     float lead_alpha = 1.0;
     if (u_head_u > 0.05) {
         float dist_tip = max(0.0, u_head_u - v_uv.x);
-        lead_s = smoothstep(0.0, 1.0, clamp(dist_tip / 0.48, 0.0, 1.0));
-        lead_alpha = smoothstep(0.0, 0.15, dist_tip);
+        lead_s = smoothstep(0.0, 1.0, clamp(dist_tip / 0.32, 0.0, 1.0));
+        lead_alpha = smoothstep(0.0, 0.06, dist_tip);
     }
 
     if (is_floor > 0.5) {
@@ -139,7 +139,14 @@ def emission_point_grid(pose: Pose, tail_offset: float = TAIL_OFFSET) -> tuple[f
     Panda3D em graus anti-horários visto de cima, com `0°` apontando para `U`
     `(0, -1)` na grade. Logo o vetor à frente na grade é `(-sin(H), -cos(H))`.
     O ponto de emissão fica `tail_offset` células atrás do centro da moto.
+    Quando `tail_offset == TAIL_OFFSET` e `pose.tail_x`/`pose.tail_y` estão
+    preenchidos, usa diretamente essas coordenadas.
     """
+    if tail_offset == TAIL_OFFSET:
+        tail_x = getattr(pose, "tail_x", None)
+        tail_y = getattr(pose, "tail_y", None)
+        if tail_x is not None and tail_y is not None:
+            return (float(tail_x), float(tail_y))
     rad = math.radians(pose.heading_deg)
     fwd_gx = -math.sin(rad)
     fwd_gy = -math.cos(rad)
@@ -280,6 +287,7 @@ class RibbonBuilder:
         self._cum_dist: list[float] = []
         self._verts: list[tuple[float, float, float, float, float, float, float, float, float]] = []
         self._indices: list[int] = []
+        self._last_dir_xy: tuple[float, float] | None = None
 
         self._dirty_pt_start = 0
         self._dirty_pt_end = 0
@@ -332,6 +340,7 @@ class RibbonBuilder:
         self._cum_dist.clear()
         self._verts.clear()
         self._indices.clear()
+        self._last_dir_xy = None
         self._dirty_pt_start = 0
         self._dirty_pt_end = 0
         self._dirty_idx_start = 0
@@ -348,6 +357,7 @@ class RibbonBuilder:
 
     def start_polyline(self) -> None:
         """Inicia uma nova polilinha separada no mesmo buffer (sem ligar à anterior)."""
+        self._last_dir_xy = None
         if len(self._points) > self._polylines[-1]:
             self._polylines.append(len(self._points))
 
@@ -394,6 +404,7 @@ class RibbonBuilder:
             self._cum_dist[i] = acc
         for i in range(start, end):
             self._update_point_vertices(i)
+        self._last_dir_xy = None
         self._mark_dirty_points(start, end)
 
     def snap_tip_to_tail(self, wx: float, wy: float) -> None:
@@ -496,6 +507,21 @@ class RibbonBuilder:
         self._mark_dirty_points(idx_b, idx_c + 1)
         return True
 
+    def push_arc_point(
+        self,
+        wx: float,
+        wy: float,
+        dir_xy: tuple[float, float] | None = None,
+    ) -> bool:
+        """Adiciona `(wx, wy)` com subdivisão Hermite cúbica C1 opcional em curvas amplas."""
+        wx = float(wx)
+        wy = float(wy)
+
+        cur_dir: tuple[float, float] | None = None
+        if dir_xy is not None:
+            dx_d = float(dir_xy[0])
+            dy_d = float(dir_xy[1])
+            mag_d = math.hypot(dx_d, dy_d)
     def trim_to_length(self, max_length: float) -> bool:
         """Encurta a cauda (pontos mais antigos) para manter comprimento total <= `max_length`."""
         if max_length <= 0.0 or len(self._points) < 2:
