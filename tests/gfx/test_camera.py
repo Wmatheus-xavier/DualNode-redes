@@ -403,5 +403,32 @@ class TestCameraChaseMotionIntegration(unittest.TestCase):
                 self.assertLessEqual(abs(base.camera.roll), CHASE_MAX_ROLL_DEG + 1e-6)
 
         # Acompanha com leve atraso angular na curva e alcança na reta de saída
+        self.assertGreater(max(lags), 10.0)
+        self.assertLess(lags[-1], 3.0)
+        # Rolagem anti-enjoo presente, porém suave e limitada a <= CHASE_MAX_ROLL_DEG
+        self.assertGreater(max(abs(r) for r in rolls), 1.5)
+        for ra, rb in zip(rolls, rolls[1:]):
+            self.assertLessEqual(abs(rb - ra), 0.6)
+
+        # 2) Zigue-zague R -> D -> R -> D: rolagem suave sem oscilações bruscas
+        steps_zz = [
+            (10, (7, 17), (8, 17), "R"),
+            (11, (8, 17), (8, 18), "D"),
+            (12, (8, 18), (9, 18), "R"),
+            (13, (9, 18), (9, 19), "D"),
+        ]
+        prev_r = rolls[-1]
+        zz_rolls = []
+        for tick, cp, cc, d in steps_zz:
+            for k in range(1, 7):
+                f = _mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)})
+                poses = mm.update(f, dt)
+                rig.update(dt, f, poses)
+                self.assertLessEqual(abs(base.camera.roll), CHASE_MAX_ROLL_DEG + 1e-6)
+                self.assertLessEqual(abs(base.camera.roll - prev_r), 0.6)
+                zz_rolls.append(base.camera.roll)
+                prev_r = base.camera.roll
+        self.assertGreater(max(abs(r) for r in zz_rolls), 0.3)
+
 if __name__ == "__main__":
     unittest.main()
