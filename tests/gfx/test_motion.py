@@ -867,6 +867,37 @@ class TestMotionPuro(unittest.TestCase):
                 self.assertLessEqual(abs(p.roll_deg), 42.0)
                 self.assertGreaterEqual(p.roll_deg, -0.25)
                 if prev_u is not None:
+                    self.assertLessEqual(abs(_angle_diff(p.heading_deg, prev_u.heading_deg)), 15.0)
+                    self.assertLessEqual(abs(p.roll_deg - prev_u.roll_deg), 12.0)
+                u_rolls.append(p.roll_deg)
+                prev_u = p
+        self.assertGreaterEqual(max(u_rolls), 35.0)
+        self.assertLess(abs(prev_u.roll_deg), 2.0)
+        self.assertLess(abs(_angle_diff(prev_u.heading_deg, float(DIR_HEADING["L"]))), 2.0)
+
+        # 3) U-turn comprimido em rajada de 2 ticks via EVENT_MOVE (R -> D -> L no mesmo frame)
+        mm_burst = MotionModel(100)
+        mm_burst.reset(
+            _make_frame(
+                tick=0,
+                alpha=0.0,
+                phase=PHASE_WAITING,
+                bikes={0: BikeState(0, (10, 10), (10, 10), "R", True)},
+            )
+        )
+        for k in range(1, 7):
+            mm_burst.update(
+                _make_frame(tick=1, alpha=k / 6.0, bikes={0: BikeState(0, (10, 10), (11, 10), "R", True)}),
+                dt,
+            )
+        evs = [
+            GfxEvent(kind=EVENT_MOVE, tick=2, pid=0, cell=(11, 11)),
+            GfxEvent(kind=EVENT_MOVE, tick=3, pid=0, cell=(10, 11)),
+        ]
+        p_b = mm_burst.update(
+            _make_frame(
+                tick=3,
+                alpha=1.0 / 6.0,
 
 if __name__ == "__main__":
     unittest.main()
