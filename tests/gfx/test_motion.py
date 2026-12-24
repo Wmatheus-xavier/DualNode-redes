@@ -1082,6 +1082,36 @@ class TestMotionPuro(unittest.TestCase):
                     )
                 for k in range(1, 7):
                     pre_p = mm.update(
+                        _make_frame(tick=2, alpha=k / 6.0, bikes={0: BikeState(0, (11, 10), (11, 11), "D", True)}),
+                        dt,
+                    )[0]
+
+                self.assertGreater(abs(pre_p.roll_deg), 20.0)
+                ev = [GfxEvent(kind=EVENT_ELIMINATED, tick=3, pid=0, cell=(11, 11), reason=reason)]
+
+                if reason == "DISC":
+                    p_disc = mm.update(
+                        _make_frame(
+                            tick=3,
+                            alpha=1.0 / 6.0,
+                            bikes={0: BikeState(0, (11, 11), (11, 11), "D", False, "DISC")},
+                            events=ev,
+                        ),
+                        dt,
+                    )[0]
+                    self.assertFalse(p_disc.alive)
+                    self.assertAlmostEqual(p_disc.x, pre_p.x, places=7)
+                    self.assertAlmostEqual(p_disc.y, pre_p.y, places=7)
+                    self.assertAlmostEqual(p_disc.heading_deg, pre_p.heading_deg, places=7)
+                    self.assertEqual(p_disc.roll_deg, 0.0)
+                    self.assertEqual(p_disc.speed, 0.0)
+                    self.assertEqual(mm.pop_impacts(), [(0, (pre_p.x, pre_p.y), "DISC")])
+                    self.assertEqual(mm.pop_impacts(), [])
+                    continue
+
+                prev_p = pre_p
+                impacts = []
+                for k in range(1, 7):
 
 if __name__ == "__main__":
     unittest.main()
