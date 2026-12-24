@@ -643,14 +643,37 @@ class MotionModel:
             else:
                 return self._pose_atual_sem_avanco(track, frame, cur_lx, cur_ly, dir_theta, dt_s)
 
-        track.x, track.y = tx, ty
-        track.heading_deg = target_hdg
-        track.roll_deg = new_roll
-        track.speed = inst_speed
-        track.alive = True
-        return Pose(tx, ty, target_hdg, new_roll, inst_speed, True)
+        track.prev_lx = cur_lx
+        track.prev_ly = cur_ly
+        return self._finalizar_pose_viva(
+            track, frame, cur_lx, cur_ly, dir_theta, last_v_logic, dt_s
+        )
 
-    def _deduzir_entry_dir(
+    def _detectar_curva(
+        self,
+        prev_logic_dir: str,
+        prev_cycle_end: tuple[int, int],
+        bike: BikeState,
+        pid_moves: list[tuple[int, tuple[int, int]]] | tuple,
+    ) -> float | None:
+        """Detecta sinal da curva (+1 direita, -1 esquerda) independente de 1x/2x/3x."""
+        new_dir = bike.dir
+        if new_dir == prev_logic_dir:
+            return None
+        if OPPOSITE_DIR.get(prev_logic_dir) != new_dir:
+            ox, oy = _dir_delta(prev_logic_dir)
+            nx, ny = _dir_delta(new_dir)
+            cross = ox * ny - oy * nx
+            if cross != 0:
+                return 1.0 if cross > 0 else -1.0
+            return None
+
+        # Rajada de 2+ ticks no mesmo frame formando U-turn (ex.: R -> D -> L)
+        if len(pid_moves) >= 2 and pid_moves[-1][1] == bike.cell:
+            c_before = pid_moves[-3][1] if len(pid_moves) >= 3 else prev_cycle_end
+            dx_m = bike.prev_cell[0] - c_before[0]
+            dy_m = bike.prev_cell[1] - c_before[1]
+            if (dx_m == 0) != (dy_m == 0):
         self,
         track: _BikeTrack,
         bike: BikeState,
