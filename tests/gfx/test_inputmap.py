@@ -7,7 +7,7 @@ import sys
 import unittest
 
 import peer.gfx.inputmap as inputmap_mod
-from peer.gfx.inputmap import InputFilter, fire_key_base, map_key, map_ui_action
+from peer.gfx.inputmap import InputFilter, fire_key_base, map_key, map_mouse_action, map_ui_action
 
 
 class TestInputMapPureza(unittest.TestCase):
@@ -61,9 +61,26 @@ class TestMapKeyOverviewEBasicos(unittest.TestCase):
 
     def test_fire_keys(self):
         for tecla in ("space", " SPACE ", "f", "F"):
-            for cam in ("OVERVIEW", "CHASE", "CINEMATIC", "SPECTATE"):
+            for cam in ("OVERVIEW", "CHASE", "FIRST_PERSON", "CINEMATIC", "SPECTATE"):
                 for my_dir in (None, "U", "D", "L", "R"):
                     self.assertEqual(map_key(tecla, my_dir=my_dir, camera_mode=cam), "FIRE")
+
+    def test_powerup_keys_speed_e_ghost(self):
+        for cam in ("OVERVIEW", "CHASE", "FIRST_PERSON", "CINEMATIC", "SPECTATE"):
+            self.assertEqual(map_key("e", my_dir="R", camera_mode=cam), "USE_SPEED")
+            self.assertEqual(map_key("E", my_dir="L", camera_mode=cam), "USE_SPEED")
+            self.assertEqual(map_key("r", my_dir="R", camera_mode=cam), "USE_GHOST")
+            self.assertEqual(map_key("R", my_dir="D", camera_mode=cam), "USE_GHOST")
+
+    def test_mouse_actions_separados_do_map_key(self):
+        self.assertEqual(map_mouse_action("wheel_up"), "ZOOM_IN")
+        self.assertEqual(map_mouse_action("wheel_down"), "ZOOM_OUT")
+        self.assertEqual(map_mouse_action("mouse3"), "RESET_LOOK")
+        self.assertEqual(map_mouse_action("mouse1"), "FOCUS_LOOK")
+        self.assertEqual(map_mouse_action("shift-wheel_up"), "ZOOM_IN")
+        self.assertIsNone(map_mouse_action("wheel_up-up"))
+        self.assertIsNone(map_mouse_action("mouse3-repeat"))
+        self.assertIsNone(map_mouse_action("w"))
 
     def test_fire_key_base_para_metralhadora(self):
         self.assertEqual(fire_key_base("space"), "space")
