@@ -1112,6 +1112,37 @@ class TestMotionPuro(unittest.TestCase):
                 prev_p = pre_p
                 impacts = []
                 for k in range(1, 7):
+                    a = k / 6.0
+                    p = mm.update(
+                        _make_frame(
+                            tick=3,
+                            alpha=a,
+                            bikes={0: BikeState(0, (11, 11), (11, 11), "D", False, reason)},
+                            events=(ev if k == 1 else []),
+                        ),
+                        dt,
+                    )[0]
+                    # Zero salto espacial ou angular no frame de eliminação e na aproximação
+                    self.assertLessEqual(math.hypot(p.x - prev_p.x, p.y - prev_p.y), 0.35)
+                    self.assertLessEqual(abs(_angle_diff(p.heading_deg, prev_p.heading_deg)), 15.0)
+                    # Roll amortece em direção a zero sem aumentar nem inverter sinal
+                    self.assertGreaterEqual(p.roll_deg, 0.0)
+                    self.assertLessEqual(abs(p.roll_deg), abs(prev_p.roll_deg) + 1e-6)
+                    if a < 0.5 - 1e-6:
+                        self.assertTrue(p.alive)
+                        self.assertEqual(mm.pop_impacts(), [])
+                    else:
+                        self.assertFalse(p.alive)
+                        self.assertAlmostEqual(p.x, 11.0, places=6)
+                        self.assertAlmostEqual(p.y, 11.5, places=6)
+                        self.assertEqual(p.roll_deg, 0.0)
+                        self.assertEqual(p.speed, 0.0)
+                    impacts.extend(mm.pop_impacts())
+                    prev_p = p
+
+                self.assertEqual(impacts, [(0, (11.0, 11.5), reason)])
+                self.assertEqual(mm.pop_impacts(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
