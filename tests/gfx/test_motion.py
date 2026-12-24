@@ -775,6 +775,37 @@ class TestMotionPuro(unittest.TestCase):
                 self.assertAlmostEqual(p_other.turn_rate_deg_s, p_base.turn_rate_deg_s, places=9)
                 self.assertAlmostEqual(p_other.turn_progress, p_base.turn_progress, places=9)
 
+                rad = math.radians(p_other.heading_deg)
+                fx, fy = -math.sin(rad), -math.cos(rad)
+                self.assertAlmostEqual(p_other.tail_x, p_other.x - offset * fx, places=7)
+                self.assertAlmostEqual(p_other.tail_y, p_other.y - offset * fy, places=7)
+                self.assertAlmostEqual(
+                    math.hypot(p_other.tail_x - p_other.x, p_other.tail_y - p_other.y),
+                    offset,
+                    places=7,
+                )
+
+    def test_zigue_zague_e_uturn_dois_ticks(self):
+        """Valida zigue-zague alternando roll entre lados e curva em U em 2 ticks."""
+        dt = 1.0 / 60.0
+        # 1) Zigue-zague R -> D -> R -> D -> L -> U + saída reta U
+        mm_zz = MotionModel(100)
+        mm_zz.reset(
+            _make_frame(
+                tick=0,
+                alpha=0.0,
+                phase=PHASE_WAITING,
+                bikes={0: BikeState(0, (4, 5), (4, 5), "R", True)},
+            )
+        )
+        zigzag = [
+            (1, (4, 5), (5, 5), "R"),
+            (2, (5, 5), (5, 6), "D"),
+            (3, (5, 6), (6, 6), "R"),
+            (4, (6, 6), (6, 7), "D"),
+            (5, (6, 7), (5, 7), "L"),
+            (6, (5, 7), (5, 6), "U"),
+            (7, (5, 6), (5, 5), "U"),
 
 if __name__ == "__main__":
     unittest.main()
