@@ -456,5 +456,32 @@ class TestCameraChaseMotionIntegration(unittest.TestCase):
 class TestFirstPersonZoomEMouseLook(unittest.TestCase):
     def test_first_person_toggle_near_clip_olho_inclinado_e_morte(self):
         base = _FakeBase(16.0 / 9.0)
+        scene = _FakeScene()
+        rig = CameraRig(base, scene)
+
+        self.assertEqual(rig.toggle_first_person(), "FIRST_PERSON")
+        f_play = _make_frame(tick=2, phase=PHASE_PLAYING)
+        wx, wy = scene.grid_to_world(6.0, 5.0)
+        poses = {0: Pose(6.0, 5.0, 270.0, 38.0, 12.0, True)}
+        rig.update(0.016, f_play, poses)
+
+        self.assertAlmostEqual(base.camLens.near, FP_NEAR_CLIP, places=4)
+        self.assertGreater(base.camera.pos[0], wx + FP_EYE_FWD - 0.05)
+        self.assertGreater(base.camera.pos[2], FP_EYE_Z - 0.15)
+        self.assertLessEqual(abs(base.camera.roll), FP_MAX_ROLL_DEG + 1e-6)
+
+        # Sair para CHASE restaura near plane padrão
+        self.assertEqual(rig.toggle_first_person(), "CHASE")
+        rig.update(0.016, f_play, poses)
+        self.assertAlmostEqual(base.camLens.near, 1.0, places=4)
+
+        # Morte em FIRST_PERSON transiciona para SPECTATE
+        rig.toggle_first_person()
+        f_dead = _make_frame(
+            tick=3,
+            phase=PHASE_PLAYING,
+            bikes={
+                0: BikeState(0, (6, 5), (6, 5), "R", False, "WALL"),
+                1: BikeState(1, (34, 14), (33, 14), "L", True),
 if __name__ == "__main__":
     unittest.main()
