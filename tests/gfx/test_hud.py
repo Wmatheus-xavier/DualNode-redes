@@ -13,6 +13,7 @@ from peer.gfx.hud import (
     compute_hud_layout,
     controls_hint_text,
     format_countdown_text,
+    format_powerup_buttons,
     format_reason_text,
     format_result_texts,
     format_short_reason,
@@ -84,9 +85,18 @@ class TestHudLayoutResponsivo(unittest.TestCase):
                         self.assertGreaterEqual(fx, -asp)
                         self.assertGreater(fz, HUD_TOP_BAND_MIN_Z)
 
-                    # Status e controles estritamente abaixo de -0.82
+                    # Status, controles e botões de superpoderes estritamente abaixo de -0.82
                     self.assertLess(lay["status_pos"][1] + 0.034, HUD_BOTTOM_BAND_MAX_Z)
                     self.assertLess(lay["controls_pos"][1], lay["status_pos"][1])
+                    pbtns = lay["power_buttons"]
+                    self.assertEqual(len(pbtns), 3)
+                    for j, (bx0, bx1, bz0, bz1) in enumerate(pbtns):
+                        self.assertGreaterEqual(bx0, -asp)
+                        self.assertLessEqual(bx1, asp)
+                        self.assertLess(bz1, HUD_BOTTOM_BAND_MAX_Z)
+                        self.assertGreater(bz0, lay["controls_pos"][1] + 0.020)
+                        if j + 1 < len(pbtns):
+                            self.assertLess(bx1, pbtns[j + 1][0])
 
 
 class TestHudFormatacaoEFeed(unittest.TestCase):
@@ -190,8 +200,19 @@ class TestHudFormatacaoEFeed(unittest.TestCase):
         self.assertEqual(len(hud._feed.items), 1)
         self.assertIn("Bob bateu na parede", hud._feed.items[0].text)
         self.assertIn("A/D", controls_hint_text(PHASE_PLAYING, "CHASE", True))
+        self.assertIn("V: Chase", controls_hint_text(PHASE_PLAYING, "FIRST_PERSON", True))
+        self.assertIn("Mouse: olhar", controls_hint_text(PHASE_PLAYING, "FIRST_PERSON", True))
         self.assertIn("Qualquer tecla", controls_hint_text(PHASE_ENDED, "OVERVIEW", True))
         hud.destroy()
+
+    def test_format_powerup_buttons_vazio_pronto_e_ativo(self):
+        frame = FrameState(
+            width=40,
+            height=20,
+            tick_ms=100,
+            tick=4,
+            alpha=0.0,
+            phase=PHASE_PLAYING,
 
 
 if __name__ == "__main__":
