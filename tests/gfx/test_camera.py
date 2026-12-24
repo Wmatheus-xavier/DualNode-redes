@@ -510,5 +510,32 @@ class TestFirstPersonZoomEMouseLook(unittest.TestCase):
             compute_chase_zoom_height(CHASE_MAX_BACK),
             compute_chase_zoom_height(CHASE_MIN_BACK),
         )
+
+    def test_mouse_look_chase_orbita_360_e_first_person_clampa_pescoco(self):
+        base = _FakeBase(16.0 / 9.0)
+        scene = _FakeScene()
+        rig = CameraRig(base, scene)
+        bounds = (-20.0, 20.0, -10.0, 10.0, 1.5)
+
+        yaw, pitch = rig.apply_mouse_look(180.0, -90.0)
+        self.assertAlmostEqual(abs(yaw), 180.0, places=3)
+        self.assertAlmostEqual(pitch, CHASE_MIN_PITCH_DEG, places=3)
+        cam_pos, _ = compute_chase_pose(
+            (0.0, 0.0), 270.0, bounds, yaw_offset_deg=yaw, pitch_offset_deg=pitch
+        )
+        self.assertGreater(cam_pos[0], 0.0)  # olhando de frente
+        self.assertGreaterEqual(cam_pos[2], 0.35)
+
+        _, pitch_hi = rig.apply_mouse_look(0.0, 200.0)
+        self.assertAlmostEqual(pitch_hi, CHASE_MAX_PITCH_DEG, places=3)
+        rig.reset_mouse_look()
+        self.assertEqual((rig._look_yaw_deg, rig._look_pitch_deg), (0.0, 0.0))
+
+        rig.set_mode("FIRST_PERSON")
+        fp_yaw, fp_pitch = rig.apply_mouse_look(250.0, -90.0)
+        self.assertAlmostEqual(fp_yaw, FP_MAX_YAW_DEG, places=3)
+        self.assertAlmostEqual(fp_pitch, FP_MIN_PITCH_DEG, places=3)
+
+
 if __name__ == "__main__":
     unittest.main()
