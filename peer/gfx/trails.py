@@ -522,6 +522,34 @@ class RibbonBuilder:
             dx_d = float(dir_xy[0])
             dy_d = float(dir_xy[1])
             mag_d = math.hypot(dx_d, dy_d)
+            if mag_d > 1e-8:
+                cur_dir = (dx_d / mag_d, dy_d / mag_d)
+
+        prev_pt = self.last_point
+        prev_dir = self._last_dir_xy
+        if prev_pt is not None and prev_dir is not None and cur_dir is not None:
+            ax, ay = prev_pt
+            dist = math.hypot(wx - ax, wy - ay)
+            if dist > 0.12:
+                dot = max(-1.0, min(1.0, prev_dir[0] * cur_dir[0] + prev_dir[1] * cur_dir[1]))
+                ang_rad = math.acos(dot)
+                if ang_rad > math.radians(8.0):
+                    tangent_len = min(
+                        dist * 0.55,
+                        dist / max(1.0, 2.0 * math.cos(ang_rad * 0.25)),
+                    )
+                    m0x = prev_dir[0] * tangent_len
+                    m0y = prev_dir[1] * tangent_len
+                    m1x = cur_dir[0] * tangent_len
+                    m1y = cur_dir[1] * tangent_len
+                    n_sub = min(5, max(2, int(math.ceil(math.degrees(ang_rad) / 7.5))))
+                    changed = False
+                    for k in range(1, n_sub + 1):
+                        if k == n_sub:
+                            px, py = wx, wy
+                        else:
+                            t = k / float(n_sub)
+                            t2 = t * t
     def trim_to_length(self, max_length: float) -> bool:
         """Encurta a cauda (pontos mais antigos) para manter comprimento total <= `max_length`."""
         if max_length <= 0.0 or len(self._points) < 2:
