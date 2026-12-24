@@ -569,6 +569,24 @@ class RibbonBuilder:
                         else:
                             t = k / float(n_sub)
                             t2 = t * t
+                            t3 = t2 * t
+                            h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+                            h10 = t3 - 2.0 * t2 + t
+                            h01 = -2.0 * t3 + 3.0 * t2
+                            h11 = t3 - t2
+                            px = h00 * ax + h10 * m0x + h01 * wx + h11 * m1x
+                            py = h00 * ay + h10 * m0y + h01 * wy + h11 * m1y
+                        if self.push_point(px, py):
+                            changed = True
+                    if changed:
+                        self._last_dir_xy = cur_dir
+                    return changed
+
+        changed = self.push_point(wx, wy)
+        if changed:
+            self._last_dir_xy = cur_dir
+        return changed
+
     def trim_to_length(self, max_length: float) -> bool:
         """Encurta a cauda (pontos mais antigos) para manter comprimento total <= `max_length`."""
         if max_length <= 0.0 or len(self._points) < 2:
@@ -637,6 +655,7 @@ class RibbonBuilder:
 
         if not new_polylines_pts:
             self._polylines = [0]
+            self._last_dir_xy = None
         else:
             for pts, u0 in zip(new_polylines_pts, new_polylines_u0):
                 p_start = len(self._points)
@@ -1190,9 +1209,15 @@ class TrailManager:
                     track.builder.snap_tip_to_tail(twx, twy)
                     track.sync_gpu()
 
-            # Mapa 2.0: se usou portal/wrap neste tick, inicia nova polilinha uma única vez (corte limpo)
-            if pid in portal_pids and (frame is None or track.last_cut_tick != frame.tick):
+            # Mapa 2.0: corte limpo em portais/wraps ou descontinuidades de Pose (reset/teleporte)
+            is_discontinuous = bool(getattr(pose, "discontinuous", False))
+            already_cut_tick = frame is not None and track.last_cut_tick == frame.tick
+            if pid in portal_pids and not already_cut_tick:
                 track.builder.start_polyline()
+                track.pending_single_cell = None
+                if frame is not None:
+                    track.last_cut_tick = frame.tick
+                already_cut_tick = True
                 if frame is not None:
                     track.last_cut_tick = frame.tick
 
