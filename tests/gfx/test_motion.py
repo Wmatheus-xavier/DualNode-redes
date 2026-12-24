@@ -162,23 +162,44 @@ class TestMotionPuro(unittest.TestCase):
         pose_d = _executar(passos_curva_d)
         self.assertLess(math.hypot(pose_d.x - 8.0, pose_d.y - 11.0), 0.05)
         self.assertLess(abs(_angle_diff(pose_d.heading_deg, float(DIR_HEADING["D"]))), 1.0)
+        self.assertLess(abs(pose_d.roll_deg), 0.5)
+
+        pose_u = _executar(passos_curva_lu)
+        final_cell = passos_curva_lu[-1][2]
+        self.assertAlmostEqual(pose_u.x, float(final_cell[0]), places=7)
+        self.assertAlmostEqual(pose_u.y, float(final_cell[1]), places=7)
+        self.assertAlmostEqual(pose_u.heading_deg, float(DIR_HEADING["U"]), places=7)
+        self.assertAlmostEqual(pose_u.roll_deg, 0.0, places=6)
+        self.assertEqual(pose_u.turn_progress, 0.0)
 
     def test_todas_oito_curvas_suaves_sem_salto_wrap_e_roll_para_dentro(self):
-        # Valida as 8 combinações de curva de 90°, incluindo o wrap 270 <-> 0 (R <-> U)
+        """Valida todas as 8 curvas de 90° em modelo multi-ciclo (250–350 ms) a 60 fps.
+
+        Nota sobre o modelo legado vs. atual:
+        O teste antigo esperava o fim da curva ao término do único tick do canto
+        (100 ms). No modelo contínuo atual a curva dura ~250–350 ms atravessando
+        múltiplos ciclos: validamos aqui continuidade a 60 fps, que em 100 ms a
+        curva ainda está em curso, conclusão efetiva entre 250–350 ms, pico de
+        inclinação em [35°, 42°], retorno amortecido sem oscilação, desvio <= 0.6
+        célula em 100% dos frames e convergência exata na reta de saída.
+        """
+        dt = 1.0 / 60.0
         for d_in in ("U", "D", "L", "R"):
             for d_out in ("U", "D", "L", "R"):
                 if d_out == d_in or d_out == OPPOSITE_DIR[d_in]:
                     continue
-                mm = MotionModel(100)
-                ux, uy = DIR_DELTA[d_in]
-                vx, vy = DIR_DELTA[d_out]
-                c0 = (10 - ux, 10 - uy)
-                c1 = (10, 10)
-                c2 = (10 + vx, 10 + vy)
+                with self.subTest(curva=f"{d_in}->{d_out}"):
+                    mm = MotionModel(100)
+                    ux, uy = DIR_DELTA[d_in]
+                    vx, vy = DIR_DELTA[d_out]
+                    c0 = (10 - ux, 10 - uy)
+                    c1 = (10, 10)
+                    c2 = (10 + vx, 10 + vy)
+                    exit_hdg = float(DIR_HEADING[d_out])
 
-                mm.reset(
-                    _make_frame(
-                        tick=0,
+                    mm.reset(
+                        _make_frame(
+                            tick=0,
                         alpha=0.0,
                         phase=PHASE_WAITING,
                         bikes={0: BikeState(0, c0, c0, d_in, True)},
