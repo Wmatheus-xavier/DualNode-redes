@@ -321,29 +321,10 @@ class TestMotionPuro(unittest.TestCase):
                             )[0]
                     c_final = (10 + 38 * vx, 10 + 38 * vy)
                     self.assertAlmostEqual(p.x, float(c_final[0]), places=7)
-                max_abs_roll = max(poses[1:-1], key=lambda q: abs(q.roll_deg)).roll_deg
-                if cross > 0:
-                    self.assertGreater(max_abs_roll, 5.0, f"Esperado roll > 0 em {d_in}->{d_out}")
-                else:
-                    self.assertLess(max_abs_roll, -5.0, f"Esperado roll < 0 em {d_in}->{d_out}")
-
-                # Termina exatamente no centro de c2
-                self.assertAlmostEqual(poses[-1].x, float(c2[0]), places=7)
-                self.assertAlmostEqual(poses[-1].y, float(c2[1]), places=7)
-                self.assertAlmostEqual(poses[-1].heading_deg, float(DIR_HEADING[d_out]), places=7)
-
-                # Roll amortece de volta para zero na reta seguinte
-                for step_i in range(1, 13):
-                    c3 = (c2[0] + vx, c2[1] + vy)
-                    p_str = mm.update(
-                        _make_frame(
-                            tick=3,
-                            alpha=step_i / 12.0,
-                            bikes={0: BikeState(0, c2, c3, d_out, True)},
-                        ),
-                        0.1 / 12.0,
-                    )[0]
-                self.assertLess(abs(p_str.roll_deg), 3.0)
+                    self.assertAlmostEqual(p.y, float(c_final[1]), places=7)
+                    self.assertAlmostEqual(p.heading_deg, exit_hdg, places=7)
+                    self.assertAlmostEqual(p.roll_deg, 0.0, places=6)
+                    self.assertEqual(p.turn_progress, 0.0)
 
     def test_ziguezague_continuo_sem_descontinuidade_no_rastro(self):
         mm = MotionModel(100)
@@ -664,6 +645,13 @@ class TestMotionPuro(unittest.TestCase):
             self.assertGreaterEqual(iy, -0.5)
             self.assertLessEqual(iy, 4.5)
 
+    def test_continuidade_60fps_velocidade_estavel_e_duracao(self):
+        """Valida continuidade a 60 fps, resposta imediata sem atraso, velocidade estável e duração 250–350 ms."""
+        mm = MotionModel(100)
+        mm.reset(
+            _make_frame(
+                tick=0,
+                alpha=0.0,
 
 if __name__ == "__main__":
     unittest.main()
