@@ -899,20 +899,42 @@ def demo(ui=None):
         for _ in range(passos):
             cx += dx
             cy += dy
+            if not (0 <= cx < W and 0 <= cy < H):
+                return False
+            if (cx, cy) in view.obstacles:
+                return False
+            if (cx, cy) in view.cells and (cx, cy) not in caudas_livres:
+                return False
+        return True
+
     def _processar_entrada_demo(ui_ctx, permitir_disparo=True):
         tecla = ui_ctx.poll_input()
         if tecla == "QUIT":
-            return True, False
+            return True, False, False, False
         disparou = False
+        usou_speed = False
+        usou_ghost = False
+        vivo = bool(view.alive.get(0))
         if tecla == "FIRE":
-            if permitir_disparo and view.alive.get(0):
+            if permitir_disparo and vivo:
                 disparou = True
+        elif tecla == "USE_SPEED":
+            if permitir_disparo and vivo:
+                usou_speed = True
+        elif tecla == "USE_GHOST":
+            if permitir_disparo and vivo:
+                usou_ghost = True
         elif tecla in DELTA and tecla != OPOSTO[direcao[0]]:
             direcao[0] = tecla
         if hasattr(ui_ctx, "consume_fire") and ui_ctx.consume_fire():
-            if permitir_disparo and view.alive.get(0):
+            if permitir_disparo and vivo:
                 disparou = True
-        return False, disparou
+        if hasattr(ui_ctx, "consume_speed") and ui_ctx.consume_speed():
+            if permitir_disparo and vivo:
+                usou_speed = True
+        if hasattr(ui_ctx, "consume_ghost") and ui_ctx.consume_ghost():
+            if permitir_disparo and vivo:
+                usou_ghost = True
 
     with (ui if ui is not None else TerminalUI()) as ui_ctx:
         tick_s = 0.1
