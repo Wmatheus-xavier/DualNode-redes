@@ -957,30 +957,24 @@ class MotionModel:
         roll_frac = min(1.0, abs(track.roll_deg) / max(MAX_ROLL_DEG, 1e-6))
         dev_frac = min(1.0, pos_err / max(MAX_LOGICAL_DEVIATION, 1e-6))
         return max(0.0, min(1.0, max(th_frac, roll_frac, dev_frac)))
-            # Curva à direita (dh < 0) inclina à direita (roll > 0); à esquerda (dh > 0) roll < 0
-            # Suaviza entrada/saída da inclinação perto das extremidades do arco
-            sinal_roll = -1.0 if dh > 0.0 else 1.0
-            perfil = math.sin(math.pi * min(1.0, max(0.0, u_arc)))
-            fator_vel = min(1.25, max(0.6, v_nom / 10.0))
-            target_roll = sinal_roll * _MAX_ROLL_DEG * (0.55 + 0.45 * perfil) * fator_vel
-            return (gx, gy, hdg, target_roll)
 
-        # Trecho final reto (de 2R = 0.70 até 1.00 na direção de saída)
-        beta = (alpha - _TURN_ARC_FRAC) / max(1e-9, 1.0 - _TURN_ARC_FRAC)
-        dist_v = 2.0 * R + (1.0 - 2.0 * R) * beta
-        gx = sx + dist_v * vx
-        gy = sy + dist_v * vy
-        return (gx, gy, h_out, 0.0)
-
-    def _amortecer_roll(self, roll_atual: float, target_roll: float, dt_s: float) -> float:
+    def _amortecer_roll_morte(self, track: _BikeTrack, dt_s: float) -> float:
         if dt_s <= 0.0:
-            # Sem passo temporal explícito (consulta estática), aplica fração suave
-            return roll_atual + (target_roll - roll_atual) * 0.35
-        k = 1.0 - math.exp(-dt_s / _ROLL_TAU_S)
-        novo = roll_atual + (target_roll - roll_atual) * k
-        if abs(novo) < 1e-4 and abs(target_roll) < 1e-4:
+            return track.roll_deg + (0.0 - track.roll_deg) * 0.35
+        n_sub = max(1, math.ceil(dt_s / _SUBSTEP_MAX_DT_S))
+        h = dt_s / float(n_sub)
+        w_r = 1.0 / max(0.014, ROLL_TAU_OUT_S)
+        roll = track.roll_deg
+        roll_rate = track.roll_rate_deg_s
+        for _ in range(n_sub):
+            roll_acc = -w_r * w_r * roll - 2.0 * ROLL_DAMPING * w_r * roll_rate
+            roll_rate += roll_acc * h
+            roll += roll_rate * h
+        track.roll_rate_deg_s = roll_rate
+        if abs(roll) < 1e-4 and abs(roll_rate) < 1e-2:
+            track.roll_rate_deg_s = 0.0
             return 0.0
-        return novo
+        return roll
 
     def _iniciar_eliminacao(
         self,
@@ -988,9 +982,8 @@ class MotionModel:
         bike: BikeState,
         elim_tick: int,
         reason: str,
-        pid_moves: list[tuple[int, tuple[int, int]]] | tuple,
     ) -> None:
-        """Configura o trajeto terminal até o ponto de impacto (ou parada imediata em DISC)."""
+        """Configura o trajeto terminal desde a pose contínua atual até o impacto."""
         # Se houve movimentos anteriores neste mesmo frame antes da eliminação, atualiza dir
         death_dir = bike.dir
         if pid_moves:
