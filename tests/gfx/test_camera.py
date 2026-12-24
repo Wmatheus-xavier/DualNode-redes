@@ -430,5 +430,31 @@ class TestCameraChaseMotionIntegration(unittest.TestCase):
                 prev_r = base.camera.roll
         self.assertGreater(max(abs(r) for r in zz_rolls), 0.3)
 
+        # 3) Portal (pose.discontinuous=True): snap imediato (< 1e-4) sem interpolar através da arena
+        f_port = _mf(
+            14,
+            1.0 / 6.0,
+            {0: BikeState(0, (9, 19), (35, 3), "L", True)},
+            portals=[(0, 9.0, 19.0, 35.0, 3.0)],
+        )
+        poses_port = mm.update(f_port, dt)
+        self.assertTrue(poses_port[0].discontinuous)
+        rig.update(dt, f_port, poses_port)
+
+        exp_pos, exp_tgt = compute_chase_pose(
+            scene.grid_to_world(poses_port[0].x, poses_port[0].y),
+            poses_port[0].heading_deg,
+            scene.bounds(),
+        )
+        for a, b in zip(base.camera.pos, exp_pos):
+            self.assertLess(abs(a - b), 1e-4)
+        for a, b in zip(base.camera.look_at, exp_tgt):
+            self.assertLess(abs(a - b), 1e-4)
+        self.assertLess(abs(base.camera.roll), 1e-4)
+
+
+class TestFirstPersonZoomEMouseLook(unittest.TestCase):
+    def test_first_person_toggle_near_clip_olho_inclinado_e_morte(self):
+        base = _FakeBase(16.0 / 9.0)
 if __name__ == "__main__":
     unittest.main()
