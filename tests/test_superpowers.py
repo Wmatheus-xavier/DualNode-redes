@@ -468,6 +468,26 @@ class TestAntiCheatAndElectionSuperpowers(unittest.TestCase):
             def poll_input(self):
                 return "L"
 
+            def consume_speed(self):
+                v, self.s = self.s, False
+                return v
+
+            def consume_ghost(self):
+                v, self.g = self.g, False
+                return v
+
+        cli.ui = _PowerUI()
+        cli.ler_teclado()
+        self.assertEqual(cli.sseq, 1)
+        self.assertEqual(cli.gseq, 1)
+        cli._adotar_novo_host(0, 2)
+        self.assertEqual(cli.sseq, 0)
+        self.assertEqual(cli.gseq, 0)
+
+        self.assertTrue(validar_registro({"n": 1, "mv": [], "el": [], "end": None, "speed_activated": [0], "ghost_activated": [1]}))
+        self.assertFalse(validar_registro({"n": 1, "mv": [], "el": [], "end": None, "speed_activated": ["0"]}))
+
+
 class TestNetworkingFireFseqAndValidation(unittest.TestCase):
     def test_protocol_input_fseq_e_validar_registro(self):
         msg_sem = proto.input_msg("match1", 0, 1, "R", 0)
@@ -751,9 +771,10 @@ def _worker_3d_superpowers(queue) -> None:
             bikes.spawn(pid, player_color(pid))
 
         try:
-            # Ciclo 1: moto 0 dispara bala e coleta GHOST em (6, 10)
+            # Ciclo 1: moto 0 dispara bala e coleta/guarda GHOST em (6, 10)
             rec1 = gl.step(st, {0: "R", 1: "R"}, set(), 1, disparos=[0])
             st = gl.aplicar_registro(st, rec1)
+            assert st["ghost_charges"][0] == 1 and st["ghost_timers"][0] == 0
             tl.push_record(rec1, now=0.0)
             for t_now in (0.05, 0.11):
                 f = tl.sample(t_now)
@@ -769,9 +790,11 @@ def _worker_3d_superpowers(queue) -> None:
                 hud.update(f, 0.05)
                 base.taskMgr.step()
 
-            # Ciclo 2: moto 0 coleta SPEED em (7, 10), bala atinge moto 1
-            rec2 = gl.step(st, {0: "R", 1: "R"}, set(), 2)
+            # Ciclo 2: moto 0 ativa GHOST guardado, coleta/guarda SPEED em (7, 10), bala atinge moto 1
+            rec2 = gl.step(st, {0: "R", 1: "R"}, set(), 2, ativar_ghost=[0])
             st = gl.aplicar_registro(st, rec2)
+            assert st["ghost_charges"][0] == 0 and st["ghost_timers"][0] == gl.GHOST_TICKS - 1
+            assert st["speed_charges"][0] == 1 and st["speed_timers"][0] == 0
             tl.push_record(rec2, now=0.11)
             f2 = tl.sample(0.16)
             poses2 = mm.update(f2, 0.05)
@@ -791,6 +814,7 @@ def _worker_3d_superpowers(queue) -> None:
             base.taskMgr.step()
 
             # Kill durante Ghost limpa transparência/glitch corretamente
+            assert bikes._bikes[0].ghost_visual_active
             bikes.kill(0, "DISC")
             assert not bikes._bikes[0].ghost_visual_active
             base.taskMgr.step()
