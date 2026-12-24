@@ -959,6 +959,37 @@ class TestMotionPuro(unittest.TestCase):
 
                 # Não completa 90° em 1 único frame: multi-frame suave
                 self.assertGreater(abs(_angle_diff(poses[0].heading_deg, 180.0)), 40.0)
+                peak_roll = max(abs(q.roll_deg) for q in poses)
+                self.assertGreaterEqual(peak_roll, min_peak_roll)
+                self.assertLessEqual(peak_roll, 42.0)
+                self.assertGreaterEqual(min(q.roll_deg for q in poses), -0.25)
+                self.assertLess(abs(poses[-1].roll_deg), 1.0)
+                self.assertLess(abs(_angle_diff(poses[-1].heading_deg, 180.0)), 1.0)
+
+    def test_portais_wraps_e_multiplos_jogadores(self):
+        """Valida 4 motos simultâneas: curva, boost, portal e wrap sem interferência."""
+        dt = 1.0 / 60.0
+        mm_solo_curva = MotionModel(100)
+        mm_multi = MotionModel(100)
+
+        init_bikes = {
+            0: BikeState(0, (10, 10), (10, 10), "R", True),
+            1: BikeState(1, (5, 15), (5, 15), "R", True),
+            2: BikeState(2, (5, 5), (5, 5), "R", True),
+            3: BikeState(3, (38, 10), (38, 10), "R", True),
+        }
+        mm_solo_curva.reset(_make_frame(tick=0, alpha=0.0, phase=PHASE_WAITING, bikes={0: init_bikes[0]}))
+        mm_multi.reset(_make_frame(tick=0, alpha=0.0, phase=PHASE_WAITING, bikes=init_bikes))
+
+        # Tick 1: todas avançam normalmente
+        t1_bikes = {
+            0: BikeState(0, (10, 10), (11, 10), "R", True),
+            1: BikeState(1, (5, 15), (7, 15), "R", True),
+            2: BikeState(2, (5, 5), (6, 5), "R", True),
+            3: BikeState(3, (38, 10), (39, 10), "R", True),
+        }
+        for k in range(1, 7):
+            a = k / 6.0
 
 if __name__ == "__main__":
     unittest.main()
