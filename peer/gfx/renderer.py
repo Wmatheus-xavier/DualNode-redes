@@ -280,6 +280,30 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 if want_eff:
                     wp.setCursorHidden(True)
                     wp.setMouseMode(WindowProperties.M_relative)
+                    base.win.requestProperties(wp)
+                    actual = base.win.getProperties()
+                    mode_ok = (
+                        actual is not None
+                        and actual.hasMouseMode()
+                        and actual.getMouseMode() == WindowProperties.M_relative
+                    )
+                    mouse_abs_fallback = not mode_ok
+                    if mouse_abs_fallback:
+                        cx = max(1, int(base.win.getXSize()) // 2)
+                        cy = max(1, int(base.win.getYSize()) // 2)
+                        base.win.movePointer(0, cx, cy)
+                    mouse_prev_xy = None
+                else:
+                    wp.setCursorHidden(False)
+                    wp.setMouseMode(WindowProperties.M_absolute)
+                    base.win.requestProperties(wp)
+                    mouse_abs_fallback = False
+                    mouse_prev_xy = None
+                mouse_look_captured = want_eff
+            except Exception as exc:
+                logger.debug("Falha ao alternar captura de mouse: %s", exc)
+                mouse_look_captured = False
+                mouse_prev_xy = None
 
         def on_close_request(*_args) -> None:
             nonlocal running
@@ -291,7 +315,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
             base.accept("dualnode-win-close", on_close_request)
 
         def on_button_down(btn_name: str) -> None:
-            nonlocal running, last_fire_sent_t
+            nonlocal running, last_fire_sent_t, mouse_look_paused
             btn_norm = str(btn_name or "").strip().lower()
             if btn_norm in ("f2", "f3", "f4"):
                 if not input_filter.accept_event(btn_name):
