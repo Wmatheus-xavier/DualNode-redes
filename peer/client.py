@@ -853,11 +853,20 @@ class Client:
         elif tecla == "USE_SPEED":
             if pode_atirar:
                 self.sseq += 1
+        elif tecla == "USE_GHOST":
+            if pode_atirar:
+                self.gseq += 1
         elif tecla in DIRECOES:
             self.dir_desejada = tecla
         consume_fire = getattr(self.ui, "consume_fire", None)
         if callable(consume_fire) and consume_fire() and pode_atirar:
             self.fseq += 1
+        consume_speed = getattr(self.ui, "consume_speed", None)
+        if callable(consume_speed) and consume_speed() and pode_atirar:
+            self.sseq += 1
+        consume_ghost = getattr(self.ui, "consume_ghost", None)
+        if callable(consume_ghost) and consume_ghost() and pode_atirar:
+            self.gseq += 1
         return None
 
     def enviar_input(self):
@@ -880,6 +889,8 @@ class Client:
             self.dir_desejada,
             self.ack,
             fseq=self.fseq if self.fseq > 0 else None,
+            sseq=self.sseq if self.sseq > 0 else None,
+            gseq=self.gseq if self.gseq > 0 else None,
         ))
 
     def enviar_input_se_for_hora(self, agora=None):
@@ -946,6 +957,8 @@ class Client:
         self._prox_input = None
         self._fila_eleicao.clear()
         self.fseq = 0
+        self.sseq = 0
+        self.gseq = 0
         log.info("peer %s migrou para novo host pid=%s (epoch=%d, addr=%s)",
                  self.meu_pid, novo_host_pid, novo_epoch, self.host_addr)
 
