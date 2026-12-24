@@ -317,6 +317,25 @@ def run_renderer(conn, options: dict | None = None) -> None:
         def on_button_down(btn_name: str) -> None:
             nonlocal running, last_fire_sent_t, mouse_look_paused
             btn_norm = str(btn_name or "").strip().lower()
+            if btn_norm in ("lalt", "ralt", "alt"):
+                if not offscreen and input_filter.accept_event(btn_name):
+                    mouse_look_paused = not mouse_look_paused
+                    if mouse_look_paused:
+                        set_mouse_capture(False)
+                return
+
+            m_action = map_mouse_action(btn_name)
+            if m_action is not None:
+                if m_action == "ZOOM_IN":
+                    camera.adjust_zoom(1.0)
+                elif m_action == "ZOOM_OUT":
+                    camera.adjust_zoom(-1.0)
+                elif m_action == "RESET_LOOK":
+                    camera.reset_mouse_look()
+                elif m_action == "FOCUS_LOOK":
+                    mouse_look_paused = False
+                return
+
             if btn_norm in ("f2", "f3", "f4"):
                 if not input_filter.accept_event(btn_name):
                     return
@@ -346,9 +365,13 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 btn_name,
                 my_dir=my_dir,
                 camera_mode=camera.mode,
+                view_yaw_offset_deg=(camera.look_yaw_deg if camera.mode == "CHASE" else 0.0),
             )
             if ui_action == "TOGGLE_CAMERA":
                 camera.cycle_mode()
+                return
+            if ui_action == "TOGGLE_FIRST_PERSON":
+                camera.toggle_first_person()
                 return
             if ui_action == "SPECTATE_NEXT":
                 camera.next_spectate_target(ultimo_frame)
@@ -360,7 +383,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 return
 
             if cmd is not None:
-                if cmd == "FIRE":
+                if cmd in ("FIRE", "USE_SPEED", "USE_GHOST"):
                     if ultimo_frame is not None and ultimo_frame.phase == PHASE_ENDED:
                         cmd = "ANY"
                     else:
