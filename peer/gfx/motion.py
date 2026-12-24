@@ -258,13 +258,20 @@ class MotionModel:
                 omega_rad_s=0.0,
                 heading_deg=hdg,
                 roll_deg=0.0,
+                roll_rate_deg_s=0.0,
                 speed=0.0,
                 alive=False,
+                prev_lx=cx,
+                prev_ly=cy,
+                last_logic_dir=bike.dir,
+                active_turn_sign=0.0,
                 eliminated=True,
                 death_tick=tick,
                 death_reason=bike.reason,
                 death_cell=bike.cell,
                 death_dir=bike.dir,
+                death_start_xy=(cx, cy),
+                death_start_hdg=hdg,
                 impact_xy=None,
                 impact_emitted=True,
                 max_death_alpha=1.0,
@@ -279,10 +286,19 @@ class MotionModel:
             exit_dir=bike.dir,
             x=cx,
             y=cy,
+            vx=0.0,
+            vy=0.0,
+            theta_rad=theta_rad,
+            omega_rad_s=0.0,
             heading_deg=hdg,
             roll_deg=0.0,
+            roll_rate_deg_s=0.0,
             speed=0.0,
             alive=True,
+            prev_lx=cx,
+            prev_ly=cy,
+            last_logic_dir=bike.dir,
+            active_turn_sign=0.0,
         )
 
     def impact_point(self, pid: int) -> tuple[float, float] | None:
@@ -314,7 +330,6 @@ class MotionModel:
             return dict(self._poses)
         self._last_frame_tick = tick
 
-        # Indexa eventos discretos deste frame por pid para capturar curvas em rajada e mortes.
         moves_by_pid: dict[int, list[tuple[int, tuple[int, int]]]] = {}
         elims_by_pid: dict[int, tuple[int, str]] = {}
         for ev in frame.events:
@@ -325,11 +340,13 @@ class MotionModel:
             elif ev.kind == EVENT_ELIMINATED:
                 elims_by_pid[ev.pid] = (int(ev.tick), ev.reason or "WALL")
 
-        # Remove motos que não existem mais no frame
         for pid in list(self._tracks.keys()):
             if pid not in frame.bikes:
                 del self._tracks[pid]
                 self._poses.pop(pid, None)
+
+        portal_pids = {int(p[0]) for p in getattr(frame, "portals_used", ())}
+        wrap_pids = {int(w[0]) for w in getattr(frame, "wraps_used", ())}
 
         v_nom = 1000.0 / float(self.tick_ms)
         tick_s = float(self.tick_ms) / 1000.0
@@ -337,7 +354,6 @@ class MotionModel:
         for pid, bike in frame.bikes.items():
             track = self._tracks.get(pid)
             if track is None:
-                # Moto apareceu pela primeira vez via update sem reset prévio
                 track = self._criar_track_inicial(
                     BikeState(
                         pid=bike.pid,
@@ -362,6 +378,7 @@ class MotionModel:
                 tick_s=tick_s,
                 pid_moves=moves_by_pid.get(pid, ()),
                 pid_elim=elims_by_pid.get(pid),
+                is_portal_or_wrap=(pid in portal_pids or pid in wrap_pids),
             )
             self._poses[pid] = pose
 
@@ -379,22 +396,21 @@ class MotionModel:
         tick_s: float,
         pid_moves: list[tuple[int, tuple[int, int]]] | tuple,
         pid_elim: tuple[int, str] | None,
+        is_portal_or_wrap: bool,
     ) -> Pose:
-        # 1) Detecta eliminação recém-ocorrida (via EVENT_ELIMINATED ou transição alive -> False)
         if not bike.alive and not track.eliminated:
             elim_tick, elim_reason = (
                 pid_elim if pid_elim is not None else (tick, bike.reason or "WALL")
             )
-            self._iniciar_eliminacao(track, bike, elim_tick, elim_reason, pid_moves)
+            self._iniciar_eliminacao(track, bike, elim_tick, elim_reason)
 
-        # 2) Moto já eliminada (ou em trajeto até o ponto de impacto)
         if track.eliminated:
-            return self._atualizar_morte(track, tick, alpha, dt_s, v_nom)
+            return self._atualizar_morte(track, tick, alpha, dt_s, v_nom, tick_s)
 
-        # 3) Fases paradas (WAITING / COUNTDOWN / tick 0 sem movimento)
         if frame.phase in (PHASE_WAITING, PHASE_COUNTDOWN) or (
             tick == 0 and bike.prev_cell == bike.cell
         ):
+            theta_rad = _dir_theta(bike.dir)
             track.last_tick = tick
             track.max_alpha = alpha
             track.cycle_start = bike.prev_cell
