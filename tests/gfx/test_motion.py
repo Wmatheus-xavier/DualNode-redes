@@ -836,6 +836,37 @@ class TestMotionPuro(unittest.TestCase):
         # 2) U-turn em 2 ticks (R -> D -> L + retas L) a 60 fps
         mm_u = MotionModel(100)
         mm_u.reset(
+            _make_frame(
+                tick=0,
+                alpha=0.0,
+                phase=PHASE_WAITING,
+                bikes={0: BikeState(0, (10, 10), (10, 10), "R", True)},
+            )
+        )
+        uturn = [
+            (1, (10, 10), (11, 10), "R"),
+            (2, (11, 10), (11, 11), "D"),
+            (3, (11, 11), (10, 11), "L"),
+            (4, (10, 11), (9, 11), "L"),
+            (5, (9, 11), (8, 11), "L"),
+            (6, (8, 11), (7, 11), "L"),
+            (7, (7, 11), (6, 11), "L"),
+        ]
+        prev_u = None
+        u_rolls = []
+        for tick, cp, cc, d in uturn:
+            for k in range(1, 7):
+                a = k / 6.0
+                lx = cp[0] + (cc[0] - cp[0]) * a
+                ly = cp[1] + (cc[1] - cp[1]) * a
+                p = mm_u.update(
+                    _make_frame(tick=tick, alpha=a, bikes={0: BikeState(0, cp, cc, d, True)}),
+                    dt,
+                )[0]
+                self.assertLessEqual(math.hypot(p.x - lx, p.y - ly), 0.6)
+                self.assertLessEqual(abs(p.roll_deg), 42.0)
+                self.assertGreaterEqual(p.roll_deg, -0.25)
+                if prev_u is not None:
 
 if __name__ == "__main__":
     unittest.main()
