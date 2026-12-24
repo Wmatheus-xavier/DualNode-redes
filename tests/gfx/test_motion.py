@@ -1020,6 +1020,37 @@ class TestMotionPuro(unittest.TestCase):
             if k == 1:
                 self.assertTrue(poses[2].discontinuous)
                 self.assertTrue(poses[3].discontinuous)
+            else:
+                self.assertFalse(poses[2].discontinuous)
+                self.assertFalse(poses[3].discontinuous)
+
+            # Sem interpolação através do salto de portal/wrap
+            self.assertEqual((poses[2].x, poses[2].y), (34.0, 3.0))
+            self.assertEqual(poses[2].heading_deg, float(DIR_HEADING["U"]))
+            self.assertEqual(poses[2].roll_deg, 0.0)
+            self.assertEqual((poses[3].x, poses[3].y), (0.0, 10.0))
+            self.assertEqual(poses[3].heading_deg, float(DIR_HEADING["R"]))
+            self.assertEqual(poses[3].roll_deg, 0.0)
+
+        # Wrap curto via wraps_used (mesmo <= 4 células, ex. arena 5x5 de x=4 para x=0)
+        mm_wrap_curto = MotionModel(100)
+        mm_wrap_curto.reset(
+            _make_frame(
+                width=5,
+                height=5,
+                tick=0,
+                alpha=0.0,
+                phase=PHASE_WAITING,
+                bikes={0: BikeState(0, (3, 2), (3, 2), "R", True)},
+            )
+        )
+        for k in range(1, 7):
+            mm_wrap_curto.update(
+                _make_frame(width=5, height=5, tick=1, alpha=k / 6.0, bikes={0: BikeState(0, (3, 2), (4, 2), "R", True)}),
+                dt,
+            )
+        f_wrap = _make_frame(
+            width=5,
 
 if __name__ == "__main__":
     unittest.main()
