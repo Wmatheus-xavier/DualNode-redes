@@ -24,32 +24,33 @@ _KEY_DIRS: dict[str, str] = {
     "d": "R",
 }
 
-# Conversão de giro relativo (usada no modo de câmera CHASE)
-_TURN_LEFT: dict[str, str] = {
-    "U": "L",
-    "L": "D",
-    "D": "R",
-    "R": "U",
-}
-_TURN_RIGHT: dict[str, str] = {
-    "U": "R",
-    "R": "D",
-    "D": "L",
-    "L": "U",
-}
+# Conversão de giro relativo (usada nos modos CHASE e FIRST_PERSON)
+_CCW_RING: tuple[str, ...] = ("U", "L", "D", "R")
+_REL_OFFSET: dict[str, int] = {"U": 0, "L": 1, "D": 2, "R": 3}
 
 # Teclas de saída da partida
 _QUIT_KEYS = frozenset({"q", "escape"})
 
-# Teclas de disparo de bala
+# Teclas de disparo de bala e ativação de superpoderes guardados
 _FIRE_KEYS = frozenset({"space", "f"})
+_SPEED_KEYS = frozenset({"e"})
+_GHOST_KEYS = frozenset({"r"})
 
 # Ações locais tratadas dentro do processo do renderizador (não vão para a rede)
 UI_ACTION_KEYS: dict[str, str] = {
     "c": "TOGGLE_CAMERA",
+    "v": "TOGGLE_FIRST_PERSON",
     "tab": "SPECTATE_NEXT",
     "f3": "TOGGLE_DEBUG",
     "m": "TOGGLE_MUTE",
+}
+
+# Ações de mouse tratadas localmente pela câmera (sem gerar tecla de jogo)
+_MOUSE_ACTIONS: dict[str, str] = {
+    "wheel_up": "ZOOM_IN",
+    "wheel_down": "ZOOM_OUT",
+    "mouse3": "RESET_LOOK",
+    "mouse1": "FOCUS_LOOK",
 }
 
 # Teclas modificadoras/sistema que nunca devem gerar direção ou ANY acidental
