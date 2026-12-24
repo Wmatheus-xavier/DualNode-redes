@@ -604,6 +604,36 @@ class CameraRig:
                     self.set_mode("OVERVIEW")
                 else:
                     self.set_mode("SPECTATE")
+                return self.mode
+        self.set_mode("FIRST_PERSON")
+        return self.mode
+
+    def adjust_zoom(self, steps: float) -> float:
+        """Aproxima (`steps > 0`) ou afasta (`steps < 0`) a distância da câmera `CHASE`/`SPECTATE`."""
+        self._chase_target_back = _clamp(
+            self._chase_target_back - float(steps) * CHASE_ZOOM_STEP,
+            CHASE_MIN_BACK,
+            CHASE_MAX_BACK,
+        )
+        return self._chase_target_back
+
+    def apply_mouse_look(self, dyaw_deg: float, dpitch_deg: float) -> tuple[float, float]:
+        """Aplica deslocamento angular do olhar do mouse sem alterar a direção da moto."""
+        if self.mode == "FIRST_PERSON":
+            self._look_yaw_deg = _clamp(
+                self._look_yaw_deg + float(dyaw_deg),
+                -FP_MAX_YAW_DEG,
+                FP_MAX_YAW_DEG,
+            )
+            self._look_pitch_deg = _clamp(
+                self._look_pitch_deg + float(dpitch_deg),
+                FP_MIN_PITCH_DEG,
+                FP_MAX_PITCH_DEG,
+            )
+        elif self.mode in ("CHASE", "SPECTATE"):
+            self._look_yaw_deg = _angle_diff_deg(self._look_yaw_deg + float(dyaw_deg), 0.0)
+            self._look_pitch_deg = _clamp(
+                self._look_pitch_deg + float(dpitch_deg),
     def next_spectate_target(self, frame: FrameState | None = None) -> int | None:
         """Seleciona a próxima moto viva no modo `SPECTATE` (acionado por `TAB`)."""
         ref = frame or self._last_frame
