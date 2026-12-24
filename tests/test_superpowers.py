@@ -415,6 +415,32 @@ class TestAntiCheatAndElectionSuperpowers(unittest.TestCase):
         self.assertEqual(st_g["speed_charges"][0], 2)
 
         gv = GameView(0, {0: "A", 1: "B"})
+        st_gv = gl.novo_estado(40, 20, [0, 1])
+        st_gv["powerups"] = {(6, 5): "GHOST"}
+        gv.load_welcome(gl.welcome_state(st_gv, 100))
+        r_pick = gl.step(st_gv, {0: "R", 1: "L"}, set(), 1)
+        st_gv = gl.aplicar_registro(st_gv, r_pick)
+        gv.apply_record(make_record(r_pick)["rec"])
+        self.assertEqual(gv.ghost_charges, st_gv["ghost_charges"])
+        self.assertEqual(gv.ghost_timers[0], 0)
+        r_act = gl.step(st_gv, {0: "R", 1: "L"}, set(), 2, ativar_ghost=[0])
+        st_gv = gl.aplicar_registro(st_gv, r_act)
+        gv.apply_record(make_record(r_act)["rec"])
+        self.assertEqual(gv.ghost_charges, st_gv["ghost_charges"])
+        self.assertEqual(gv.ghost_timers, st_gv["ghost_timers"])
+
+    def test_protocol_sseq_gseq_host_e_client(self):
+        msg = proto.input_msg("m1", 1, 3, "L", 2, fseq=4, sseq=2, gseq=1)
+        dec = proto.decode(proto.encode(msg))
+        self.assertEqual(dec["sseq"], 2)
+        self.assertEqual(dec["gseq"], 1)
+
+        p_host = _porta_livre()
+        p_cli = _porta_livre()
+        match_start = {
+            "match_id": "88",
+            "host_slot": 0,
+            "config": {"width": 40, "height": 20, "tick_ms": 50},
 
 class TestNetworkingFireFseqAndValidation(unittest.TestCase):
     def test_protocol_input_fseq_e_validar_registro(self):
