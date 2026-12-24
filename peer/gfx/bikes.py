@@ -31,6 +31,7 @@ from panda3d.core import (
     GeomTriangles,
     GeomVertexData,
     GeomVertexFormat,
+    GeomVertexReader,
     GeomVertexWriter,
     Material,
     NodePath,
@@ -56,7 +57,7 @@ from peer.gfx.mesh_builder import (
     make_emissive_material,
     make_metallic_material,
 )
-from peer.gfx.palette import QUALITY_LEVELS, REFL_CAM_BIT, player_color
+from peer.gfx.palette import MAIN_CAM_BIT, QUALITY_LEVELS, REFL_CAM_BIT, player_color
 from peer.gfx.pilot import (
     PilotVisual,
     build_pilot,
@@ -82,6 +83,32 @@ _WHEEL_FRONT_IN = 0.108
 
 _DISC_GLITCH_DURATION = 0.55
 _UNSET = object()
+_REAL_CONTACT_HALF_WIDTH = 0.095
+_PROC_CONTACT_HALF_WIDTH = 0.068
+_DEFAULT_ENVELOPE_XZ: tuple[tuple[float, float], ...] = (
+    (-0.11, 0.0),
+    (0.0, 0.0),
+    (0.11, 0.0),
+    (-0.165, 0.02),
+    (0.165, 0.02),
+)
+
+
+def compute_lower_envelope_xz(
+    points_xz: list[tuple[float, float]],
+) -> tuple[tuple[float, float], ...]:
+    """Extrai o casco convexo inferior no plano XZ para cálculo exato de contato no solo."""
+    by_x: dict[float, float] = {}
+    for x, z in points_xz:
+        fx = float(x)
+        fz = float(z)
+        prev = by_x.get(fx)
+        if prev is None or fz < prev:
+            by_x[fx] = fz
+    if not by_x:
+        return _DEFAULT_ENVELOPE_XZ
+
+    hull: list[tuple[float, float]] = []
 
 _WHEEL_SEGS_BY_QUALITY = {
     "low": 20,
