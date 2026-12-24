@@ -361,6 +361,33 @@ class TestAntiCheatAndElectionSuperpowers(unittest.TestCase):
         # Respeita teto MAX_POWERUP_CHARGES ao pegar mais SPEED
         for n in (3, 4, 5):
             rn = gl.step(st, {0: "R", 1: "L"}, set(), n)
+            self.assertTrue(ac.verify_record(rn).ok)
+            st = gl.aplicar_registro(st, rn)
+        self.assertEqual(st["speed_charges"][0], gl.MAX_POWERUP_CHARGES)
+
+        # Forjar ativação de quem não tem carga -> POWERUP_INVALIDO
+        rec_fake = {
+            "n": 6,
+            "mv": [[0, st["heads"][0][0] + 1, st["heads"][0][1]],
+                   [1, st["heads"][1][0] - 1, st["heads"][1][1]]],
+            "el": [],
+            "end": None,
+            "speed_activated": [1],
+        }
+        res_fake = ac.verify_record(rec_fake)
+        self.assertFalse(res_fake.ok)
+        self.assertEqual(res_fake.code, "POWERUP_INVALIDO")
+
+        # Ativação legítima de SPEED age no mesmo ciclo (3 células!) e consome 1 carga
+        x_antes = st["heads"][0][0]
+        rec6 = gl.step(st, {0: "R", 1: "L"}, set(), 6, ativar_speed=[0])
+        self.assertEqual(rec6["speed_activated"], [0])
+        res6 = ac.verify_record(rec6)
+        self.assertTrue(res6.ok, res6.reason)
+        st = gl.aplicar_registro(st, rec6)
+        self.assertEqual(st["heads"][0][0], x_antes + gl.SUPER_SPEED_STEPS)
+        self.assertEqual(st["speed_charges"][0], gl.MAX_POWERUP_CHARGES - 1)
+        self.assertEqual(st["speed_timers"][0], gl.SUPER_SPEED_TICKS - 1)
 
 class TestNetworkingFireFseqAndValidation(unittest.TestCase):
     def test_protocol_input_fseq_e_validar_registro(self):
