@@ -827,11 +827,39 @@ class MotionModel:
             else:
                 norm_omega_roll = norm_omega
             x_r = norm_omega_roll / 3.45
+            sat = x_r / ((1.0 + abs(x_r) ** 2.6) ** (1.0 / 2.6))
+            target_roll = 0.0 if (phase_ended or v_logic <= 1e-4) else (MAX_ROLL_DEG * sat)
+
+            if target_roll * roll < -0.5:
+                tau_r = ROLL_TAU_REV_S / (spd_scale ** 0.55)
+            elif abs(target_roll) > abs(roll):
+                tau_r = ROLL_TAU_IN_S / (spd_scale ** 0.60)
+            else:
+                tau_r = ROLL_TAU_OUT_S / (spd_scale ** 0.35)
+            w_r = 1.0 / max(0.014, tau_r)
+            roll_acc = (
+                w_r * w_r * (target_roll - roll)
+                - 2.0 * ROLL_DAMPING * w_r * roll_rate
+            )
+            roll_rate += roll_acc * h
+            roll += roll_rate * h
+
+        track.x = x
+        track.y = y
+        track.vx = vx
+        track.vy = vy
+        track.theta_rad = _wrap_angle_rad(theta)
+        track.omega_rad_s = omega
+        track.roll_deg = roll
+        track.roll_rate_deg_s = roll_rate
+        track.speed = 0.0 if phase_ended else math.hypot(step_vx, step_vy)
+
+    def _pose_atual_sem_avanco(
         self,
         track: _BikeTrack,
-        bike: BikeState,
-        pid_moves: list[tuple[int, tuple[int, int]]] | tuple,
-    ) -> str:
+        frame: FrameState,
+        cur_lx: float,
+        cur_ly: float,
         """Determina a direção com que a moto entrou no ciclo atual."""
         # Se houve vários EVENT_MOVE em rajada no mesmo frame, o penúltimo movimento
         # revela a direção de entrada no ciclo final.
