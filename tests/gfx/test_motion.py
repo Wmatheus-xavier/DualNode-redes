@@ -929,5 +929,36 @@ class TestMotionPuro(unittest.TestCase):
                         dt,
                     )
 
+                cx, cy = 10 + mult, 10
+                poses = []
+                prev_p = None
+                for t_off in range(6):
+                    tick = 2 + t_off
+                    px, py = cx, cy
+                    cx, cy = px, py + mult
+                    for k in range(1, 7):
+                        a = k / 6.0
+                        lx, ly = float(px), float(py) + mult * a
+                        p = mm.update(
+                            _make_frame(
+                                tick=tick,
+                                alpha=a,
+                                bikes={0: BikeState(0, (px, py), (cx, cy), "D", True)},
+                            ),
+                            dt,
+                        )[0]
+                        self.assertFalse(p.discontinuous)
+                        dev = math.hypot(p.x - lx, p.y - ly)
+                        self.assertLessEqual(dev, 0.6)
+                        if prev_p is not None:
+                            dh = abs(_angle_diff(p.heading_deg, prev_p.heading_deg))
+                            self.assertLessEqual(dh, max_dh_frame)
+                            self.assertGreater(p.y, prev_p.y - 1e-6)
+                        poses.append(p)
+                        prev_p = p
+
+                # Não completa 90° em 1 único frame: multi-frame suave
+                self.assertGreater(abs(_angle_diff(poses[0].heading_deg, 180.0)), 40.0)
+
 if __name__ == "__main__":
     unittest.main()
