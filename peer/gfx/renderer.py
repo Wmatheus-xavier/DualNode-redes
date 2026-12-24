@@ -633,6 +633,31 @@ def run_renderer(conn, options: dict | None = None) -> None:
 
             want_capture = (
                 not offscreen
+                and not mouse_look_paused
+                and win_has_focus
+                and frame.phase != PHASE_ENDED
+                and camera.mode in ("CHASE", "FIRST_PERSON", "SPECTATE")
+            )
+            set_mouse_capture(want_capture)
+            if mouse_look_captured and base.win is not None:
+                try:
+                    ptr = base.win.getPointer(0)
+                    if ptr is not None and ptr.getInWindow():
+                        px, py = int(ptr.getX()), int(ptr.getY())
+                        if mouse_abs_fallback:
+                            cx = max(1, int(base.win.getXSize()) // 2)
+                            cy = max(1, int(base.win.getYSize()) // 2)
+                            dx, dy = px - cx, py - cy
+                            if dx != 0 or dy != 0:
+                                base.win.movePointer(0, cx, cy)
+                                if abs(dx) <= 400 and abs(dy) <= 400:
+                                    camera.apply_mouse_look(
+                                        -dx * MOUSE_LOOK_SENSITIVITY_DEG_PER_PX,
+                                        -dy * MOUSE_LOOK_SENSITIVITY_DEG_PER_PX,
+                                    )
+                        else:
+                            if mouse_prev_xy is not None:
+                                dx, dy = px - mouse_prev_xy[0], py - mouse_prev_xy[1]
             bikes.apply(poses, frame=frame, dt=dt, camera_mode=camera.mode)
             scene.set_bike_lights(bikes.active_bike_lights(frame))
             scene.update(dt, frame)
