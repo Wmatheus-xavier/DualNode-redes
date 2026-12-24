@@ -200,18 +200,38 @@ class TestMotionPuro(unittest.TestCase):
                     mm.reset(
                         _make_frame(
                             tick=0,
-                        alpha=0.0,
-                        phase=PHASE_WAITING,
-                        bikes={0: BikeState(0, c0, c0, d_in, True)},
+                            alpha=0.0,
+                            phase=PHASE_WAITING,
+                            bikes={0: BikeState(0, c0, c0, d_in, True)},
+                        )
                     )
-                )
-                # Ciclo 1: entrada em linha reta até o canto (10, 10)
-                for step_i in range(1, 7):
-                    p = mm.update(
-                        _make_frame(
-                            tick=1,
-                            alpha=step_i / 6.0,
-                            bikes={0: BikeState(0, c0, c1, d_in, True)},
+                    # Ciclo 1: entrada em linha reta até o canto (10, 10)
+                    for step_i in range(1, 7):
+                        p = mm.update(
+                            _make_frame(
+                                tick=1,
+                                alpha=step_i / 6.0,
+                                bikes={0: BikeState(0, c0, c1, d_in, True)},
+                            ),
+                            dt,
+                        )[0]
+
+                    # Rastro (TAIL_OFFSET atrás da moto) começa exatamente antes do canto
+                    tail_ini = _tail_from_pose(p)
+                    self.assertAlmostEqual(tail_ini[0], 10.0 - TAIL_OFFSET * ux, places=5)
+                    self.assertAlmostEqual(tail_ini[1], 10.0 - TAIL_OFFSET * uy, places=5)
+
+                    # Ciclos 2..7 (~600 ms a 60 fps): canto + 5 ciclos retos após o canto
+                    traj = []  # (t_ms, pose, dev)
+                    prev_p = p
+                    for tick_off in range(6):
+                        tick = 2 + tick_off
+                        cp = (10 + tick_off * vx, 10 + tick_off * vy)
+                        cc = (10 + (tick_off + 1) * vx, 10 + (tick_off + 1) * vy)
+                        for step_i in range(1, 7):
+                            alpha = step_i / 6.0
+                            lx = cp[0] + (cc[0] - cp[0]) * alpha
+                            ly = cp[1] + (cc[1] - cp[1]) * alpha
                         ),
                         0.1 / 6.0,
                     )[0]
