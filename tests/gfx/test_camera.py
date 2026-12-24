@@ -1,28 +1,46 @@
 """Testes puros de enquadramento, modos e shake de `peer/gfx/camera.py`."""
 
+import math
 import subprocess
 import sys
 import unittest
 
 from peer.gfx.camera import (
+    CHASE_DEFAULT_BACK,
+    CHASE_MAX_BACK,
+    CHASE_MAX_PITCH_DEG,
+    CHASE_MAX_ROLL_DEG,
+    CHASE_MIN_BACK,
+    CHASE_MIN_PITCH_DEG,
+    FP_EYE_FWD,
+    FP_EYE_Z,
+    FP_MAX_PITCH_DEG,
+    FP_MAX_ROLL_DEG,
+    FP_MAX_YAW_DEG,
+    FP_MIN_PITCH_DEG,
+    FP_NEAR_CLIP,
     HUD_SAFE_NDC,
     MAX_SHAKE_OFFSET,
     MAX_SHAKE_ROLL_DEG,
     CameraRig,
     compute_chase_pose,
+    compute_chase_zoom_height,
     compute_cinematic_pose,
+    compute_first_person_pose,
     compute_overview_framing,
     compute_parallax_offset,
     compute_shake_offset,
     heading_to_forward_xy,
     project_point_ndc,
 )
+from peer.gfx.motion import MotionModel
 from peer.gfx.scene import grid_to_world
 from peer.gfx.state import (
     EVENT_RESET,
     PHASE_COUNTDOWN,
     PHASE_ENDED,
     PHASE_PLAYING,
+    PHASE_WAITING,
     BikeState,
     FrameState,
     GfxEvent,
@@ -34,6 +52,7 @@ class _FakeCamLens:
     def __init__(self, aspect: float = 16.0 / 9.0):
         self.aspect = aspect
         self.min_fov = 42.0
+        self.near = 1.0
 
     def getAspectRatio(self):
         return self.aspect
@@ -43,6 +62,12 @@ class _FakeCamLens:
 
     def setMinFov(self, fov: float):
         self.min_fov = fov
+
+    def getNear(self):
+        return self.near
+
+    def setNear(self, near: float):
+        self.near = float(near)
 
 
 class _FakeCameraNode:
@@ -322,5 +347,7 @@ class TestCameraRigStateMachine(unittest.TestCase):
         self.assertLess(rig._shake_trauma, 0.02)
 
 
+class TestCameraChaseMotionIntegration(unittest.TestCase):
+    @staticmethod
 if __name__ == "__main__":
     unittest.main()
