@@ -13,8 +13,10 @@ from peer.gfx.palette import DEFAULT_TICK_MS, DELTA_TO_DIR
 from common.game_logic import (
     BULLET_SPEED,
     DELTA,
+    GHOST_TICKS,
     INITIAL_AMMO,
     MAX_TRAIL_LENGTH_MAPA2,
+    SUPER_SPEED_TICKS,
     _atualizar_powerups_e_timers,
     aplicar_movimento_rastro,
     gerar_obstaculos_mapa2,
@@ -90,10 +92,16 @@ class Timeline:
         self._portal_cooldowns: dict[int, int] = {}
         self._speed_timers: dict[int, int] = {}
         self._ghost_timers: dict[int, int] = {}
+        self._speed_charges: dict[int, int] = {}
+        self._ghost_charges: dict[int, int] = {}
         self._ammo: dict[int, int] = {}
         self._shoot_cooldowns: dict[int, int] = {}
         self._active_bullets_raw: list[tuple[int, int, int, str, int]] = []
         self._active_wraps_used: list[tuple[int, int, int, int, int]] = []
+        self._active_speed_activated: list[int] = []
+        self._active_ghost_activated: list[int] = []
+        self._pending_speed_activated: list[int] = []
+        self._pending_ghost_activated: list[int] = []
         self._pending_bullet_hits: list[tuple[int, int, int, str]] = []
         self._pending_powerups_picked: list[tuple[int, int, int, str]] = []
         self._prev_heads_for_commit: dict[int, tuple[int, int]] = {}
@@ -128,6 +136,8 @@ class Timeline:
         powerup_respawns: dict[tuple[int, int], tuple[int, str]] | None = None,
         speed_timers: dict[int, int] | None = None,
         ghost_timers: dict[int, int] | None = None,
+        speed_charges: dict[int, int] | None = None,
+        ghost_charges: dict[int, int] | None = None,
         ammo: dict[int, int] | None = None,
         shoot_cooldowns: dict[int, int] | None = None,
         bullets: list | tuple | None = None,
@@ -224,6 +234,16 @@ class Timeline:
         self._ghost_timers = (
             {int(k): int(v) for k, v in ghost_timers.items()} if ghost_timers is not None else {}
         )
+        self._speed_charges = (
+            {int(k): int(v) for k, v in speed_charges.items()}
+            if speed_charges is not None
+            else {pid: 0 for pid in self._bikes}
+        )
+        self._ghost_charges = (
+            {int(k): int(v) for k, v in ghost_charges.items()}
+            if ghost_charges is not None
+            else {pid: 0 for pid in self._bikes}
+        )
         if ammo is not None:
             self._ammo = {int(k): int(v) for k, v in ammo.items()}
         else:
@@ -239,6 +259,10 @@ class Timeline:
         self._active_portals_used = []
         self._active_boosts_activated = []
         self._active_wraps_used = []
+        self._active_speed_activated = []
+        self._active_ghost_activated = []
+        self._pending_speed_activated = []
+        self._pending_ghost_activated = []
         self._pending_bullet_hits = []
         self._pending_powerups_picked = []
         self._prev_heads_for_commit = {}
@@ -310,6 +334,7 @@ class Timeline:
             copia["boosts_activated"] = [int(pid) for pid in rec["boosts_activated"]]
         if "powerups_picked" in rec:
             copia["powerups_picked"] = [list(p) for p in rec["powerups_picked"]]
+        if "speed_activated" in rec:
         if "bullets_fired" in rec:
             copia["bullets_fired"] = [int(pid) for pid in rec["bullets_fired"]]
         if "bullets" in rec:
