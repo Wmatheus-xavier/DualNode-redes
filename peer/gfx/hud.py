@@ -246,6 +246,8 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
     power_buttons = [
         (bx_start + i * (btn_w + btn_gap), bx_start + i * (btn_w + btn_gap) + btn_w, -0.914, -0.826)
         for i in range(3)
+    ]
+
     # Sobreposições centrais (contagem e tela final)
     end_half_w = min(0.82, asp * 0.62)
     end_box = (-end_half_w, end_half_w, -0.24, 0.28)
@@ -261,6 +263,7 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
         "status_pos": status_pos,
         "status_pill_half_w": status_pill_half_w,
         "controls_pos": controls_pos,
+        "power_buttons": power_buttons,
         "countdown_pos": (0.0, 0.02),
         "end_box": end_box,
     }
@@ -553,10 +556,12 @@ class Hud:
         self.quality = quality
         self.debug_visible = False
         self.camera_mode = "OVERVIEW"
+        self.camera_distance: float | None = None
 
         self._feed = EventFeed()
         self._fps = FpsTracker()
         self._go_timer = 0.0
+        self._anim_t = 0.0
         self._prev_phase = PHASE_WAITING
         self._prev_countdown_digit: str = ""
         self._countdown_pop_timer = 0.0
@@ -570,6 +575,7 @@ class Hud:
         self._debug_group: dict = {}
         self._status_group: dict = {}
         self._controls_group: dict = {}
+        self._power_buttons: list[dict] = []
         self._controls_tn = None
         self._controls_np = None
         self._last_controls_txt: str = ""
@@ -590,10 +596,12 @@ class Hud:
         self.debug_visible = not self.debug_visible
         return self.debug_visible
 
-    def set_camera_mode(self, mode: str) -> None:
-        """Atualiza o modo de câmera exibido no badge e na barra de controles."""
+    def set_camera_mode(self, mode: str, distance: float | None = None) -> None:
+        """Atualiza o modo de câmera exibido no badge, no F3 e na barra de controles."""
         if mode:
             self.camera_mode = str(mode).upper()
+        if distance is not None:
+            self.camera_distance = float(distance)
 
     def _get_aspect_ratio(self) -> float:
         try:
@@ -717,10 +725,26 @@ class Hud:
         c_bg = _make_card_np(c_grp, "ctrl_bg", (-1.0, 1.0, -0.022, 0.022), (0.006, 0.014, 0.028, 0.34), 10)
         c_bd = _make_border_np(c_grp, "ctrl_bd", (-1.0, 1.0, -0.022, 0.022), (0.14, 0.60, 0.96, 0.18), 1.0, 11)
         self._controls_tn, self._controls_np = _make_text_node(
-            c_grp, "hud_controls", "center", 0.029, 12, font=hud_font
+            c_grp, "hud_controls", "center", 0.025, 12, font=hud_font
         )
         self._controls_tn.setTextColor(0.76, 0.88, 0.96, 0.78)
         self._controls_group = {"root": c_grp, "bg": c_bg, "border": c_bd}
+
+        # 3 botões dedicados de superpoderes (Balas, Super Velocidade, Fantasma)
+        self._power_buttons = []
+        for i in range(3):
+            p_grp = self._root.attachNewNode(f"hud_power_btn_{i}")
+            p_bg = _make_card_np(p_grp, f"pbtn_bg_{i}", (0.0, 1.0, 0.0, 1.0), (0.008, 0.016, 0.032, 0.52), 10)
+            p_bd = _make_border_np(p_grp, f"pbtn_bd_{i}", (0.0, 1.0, 0.0, 1.0), (0.35, 0.50, 0.68, 0.45), 1.6, 11)
+            k_bg = _make_card_np(p_grp, f"pbtn_keybg_{i}", (0.0, 1.0, 0.0, 1.0), (0.12, 0.18, 0.28, 0.85), 11)
+            k_tn, k_np = _make_text_node(p_grp, f"pbtn_key_{i}", "center", 0.036, 12, font=hud_font)
+            n_tn, n_np = _make_text_node(p_grp, f"pbtn_name_{i}", "left", 0.027, 12, font=hud_font)
+            s_tn, s_np = _make_text_node(p_grp, f"pbtn_state_{i}", "left", 0.025, 12, font=hud_font)
+            p_grp.hide()
+            self._power_buttons.append({
+                "root": p_grp,
+                "bg": p_bg,
+                "border": p_bd,
 
         # Contagem regressiva grande central
         self._countdown_tn, self._countdown_np = _make_text_node(
