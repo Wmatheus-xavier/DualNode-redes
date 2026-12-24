@@ -140,6 +140,34 @@ def _worker_trail_cinematica_offscreen(q) -> None:
     """Valida TrailManager acoplado a MotionModel a 60 fps em spawn, curvas, zigue-zague, boost 2x e portal."""
     import builtins
     from direct.showbase.ShowBase import ShowBase
+    from panda3d.core import loadPrcFileData
+
+    loadPrcFileData(
+        "test-trails-kin-off",
+        "window-type offscreen\naudio-library-name null\nnotify-level fatal\nload-display p3headlessgl",
+    )
+    try:
+        base = ShowBase()
+    except Exception:
+        base_ant = getattr(builtins, "base", None)
+        if base_ant is not None:
+            try:
+                base_ant.destroy()
+            except Exception:
+                pass
+        loadPrcFileData("test-trails-kin-off-fb", "load-display p3tinydisplay")
+        base = ShowBase()
+
+    try:
+        scene = ArenaScene(base, 40, 20, quality="low")
+        trails = TrailManager(base, scene, quality="medium")
+        dt = 1.0 / 60.0
+
+        def _mf(tick, alpha, bikes, phase=PHASE_PLAYING, portals=None):
+            return FrameState(
+                width=40,
+                height=20,
+                tick_ms=100,
     except Exception as exc:
         q.put(("err", repr(exc)))
     finally:
