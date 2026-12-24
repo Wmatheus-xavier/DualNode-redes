@@ -411,6 +411,7 @@ class MotionModel:
             tick == 0 and bike.prev_cell == bike.cell
         ):
             theta_rad = _dir_theta(bike.dir)
+            hdg = _theta_to_heading_deg(theta_rad)
             track.last_tick = tick
             track.max_alpha = alpha
             track.cycle_start = bike.prev_cell
@@ -419,45 +420,62 @@ class MotionModel:
             track.exit_dir = bike.dir
             track.x = float(bike.cell[0])
             track.y = float(bike.cell[1])
-            track.heading_deg = _dir_heading(bike.dir)
-            track.roll_deg = self._amortecer_roll(track.roll_deg, 0.0, dt_s)
+            track.vx = 0.0
+            track.vy = 0.0
+            track.theta_rad = theta_rad
+            track.omega_rad_s = 0.0
+            track.heading_deg = hdg
+            track.roll_deg = 0.0
+            track.roll_rate_deg_s = 0.0
             track.speed = 0.0
             track.alive = True
-            return Pose(
+            track.prev_lx = track.x
+            track.prev_ly = track.y
+            track.last_logic_dir = bike.dir
+            track.active_turn_sign = 0.0
+            return _make_pose(
                 x=track.x,
                 y=track.y,
-                heading_deg=track.heading_deg,
-                roll_deg=track.roll_deg,
+                heading_deg=hdg,
+                roll_deg=0.0,
                 speed=0.0,
                 alive=True,
+                turn_rate_deg_s=0.0,
+                turn_progress=0.0,
+                discontinuous=False,
             )
 
-        # 4) Atualiza transição de ciclo quando muda o tick ou as células do ciclo
         ciclo_mudou = (
             tick != track.last_tick
             or bike.prev_cell != track.cycle_start
             or bike.cell != track.cycle_end
         )
         salto_descontinuo = (
-            abs(bike.cell[0] - bike.prev_cell[0]) > 4
+            is_portal_or_wrap
+            or abs(bike.cell[0] - bike.prev_cell[0]) > 4
             or abs(bike.cell[1] - bike.prev_cell[1]) > 4
         )
+        prev_logic_dir = track.last_logic_dir
+        prev_cycle_end = track.cycle_end
         if ciclo_mudou:
-            entry_dir = self._deduzir_entry_dir(track, bike, pid_moves)
             track.last_tick = tick
             track.max_alpha = alpha
             track.cycle_start = bike.prev_cell
             track.cycle_end = bike.cell
-            track.entry_dir = entry_dir
+            track.entry_dir = prev_logic_dir
             track.exit_dir = bike.dir
         else:
-            # Garante que alpha nunca recue dentro do mesmo ciclo
             if alpha < track.max_alpha:
                 alpha = track.max_alpha
             else:
                 track.max_alpha = alpha
 
+        dir_theta = _dir_theta(bike.dir)
         if salto_descontinuo:
+            is_first_teleport = ciclo_mudou or (track.last_teleport_tick != tick)
+            track.last_teleport_tick = tick
+            dx, dy = _dir_delta(bike.dir)
+            hdg = _theta_to_heading_deg(dir_theta)
             track.x = float(bike.cell[0])
             track.y = float(bike.cell[1])
             track.heading_deg = _dir_heading(bike.dir)
