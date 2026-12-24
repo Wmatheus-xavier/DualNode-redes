@@ -578,8 +578,38 @@ class MotionModel:
                         seg_dt=dt_1,
                         seg_dir_theta=prev_dir_theta,
                         v_seg=v_seg,
+                        phase_ended=(frame.phase == PHASE_ENDED),
+                    )
+                    last_v_logic = d1 / dt_1
+                if turn_sign_new is not None:
+                    track.active_turn_sign = turn_sign_new
+                track.last_logic_dir = bike.dir
+                if d2 > 1e-9:
+                    dt_2 = dt_eff * (d2 / tot)
+                    self._integrar_segmento(
+                        track=track,
+                        p0=(sx, sy),
+                        p1=(cur_lx, cur_ly),
+                        seg_dt=dt_2,
+                        seg_dir_theta=dir_theta,
+                        v_seg=v_seg,
+                        phase_ended=(frame.phase == PHASE_ENDED),
+                    )
+                    last_v_logic = d2 / dt_2
             else:
-                inst_speed = v_nom
+                if turn_sign_new is not None:
+                    track.active_turn_sign = turn_sign_new
+                track.last_logic_dir = bike.dir
+                if alpha >= 1.0 - 1e-6 and dt_eff > 1e-9:
+                    self._integrar_segmento(
+                        track=track,
+                        p0=(cur_lx, cur_ly),
+                        p1=(cur_lx, cur_ly),
+                        seg_dt=dt_eff,
+                        seg_dir_theta=dir_theta,
+                        v_seg=v_seg,
+                        phase_ended=(frame.phase == PHASE_ENDED),
+                    )
         else:
             inst_speed = v_nom if (bike.prev_cell != bike.cell and alpha < 1.0 - 1e-6) else 0.0
 
