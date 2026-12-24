@@ -370,6 +370,37 @@ def compute_first_person_pose(
     bike_world_xy: tuple[float, float],
     heading_deg: float,
     bike_roll_deg: float = 0.0,
+    look_yaw_offset_deg: float = 0.0,
+    look_pitch_deg: float = 0.0,
+    eye_fwd: float = FP_EYE_FWD,
+    eye_z: float = FP_EYE_Z,
+    look_dist: float = 8.0,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Calcula `(cam_pos, look_target)` no cockpit 1ª pessoa acompanhando a inclinação."""
+    bx, by = float(bike_world_xy[0]), float(bike_world_xy[1])
+    roll = float(bike_roll_deg)
+    rad = math.radians(roll)
+    ox = math.copysign(0.095 * (1.0 - math.cos(abs(rad))), roll) if abs(roll) > 1e-6 else 0.0
+    oz = max(0.0, 0.11 * math.sin(abs(rad)))
+
+    lx = float(eye_z) * math.sin(rad) + ox
+    ly = float(eye_fwd)
+    lz = max(0.32, float(eye_z) * math.cos(rad) + oz)
+
+    fx, fy = heading_to_forward_xy(heading_deg)
+    rx, ry = fy, -fx
+    cam_pos = (
+        bx + fx * ly + rx * lx,
+        by + fy * ly + ry * lx,
+        lz,
+    )
+
+    clamped_yaw = _clamp(float(look_yaw_offset_deg), -FP_MAX_YAW_DEG, FP_MAX_YAW_DEG)
+    clamped_pitch = _clamp(float(look_pitch_deg), FP_MIN_PITCH_DEG, FP_MAX_PITCH_DEG)
+    view_heading = (float(heading_deg) + clamped_yaw) % 360.0
+    vfx, vfy = heading_to_forward_xy(view_heading)
+    pr = math.radians(clamped_pitch)
+    look_target = (
     )
     return (cam_pos, look_target)
 
