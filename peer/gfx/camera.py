@@ -336,15 +336,40 @@ def compute_chase_pose(
         look_target = (
             bx + lfx * look_ahead + rx * (lat_offset * 0.25),
             by + lfy * look_ahead + ry * (lat_offset * 0.25),
+            0.56,
+        )
+        return (cam_pos, look_target)
+
+    view_heading = (float(heading_deg) + yaw_off) % 360.0
+    vfx, vfy = heading_to_forward_xy(view_heading)
+    pr = math.radians(pitch_off)
+    horiz_back = float(back_dist) * math.cos(pr)
+    cam_z = max(0.35, float(height) - float(back_dist) * math.sin(pr))
     cam_pos = (
-        bx - fx * back_dist + rx * lat_offset,
-        by - fy * back_dist + ry * lat_offset,
+        bx - vfx * horiz_back + rx * lat_offset,
+        by - vfy * horiz_back + ry * lat_offset,
         cam_z,
     )
+    if look_heading_deg is not None and abs(yaw_off) < 1e-6:
+        lfx, lfy = heading_to_forward_xy(look_heading_deg)
+    else:
+        lfx, lfy = vfx, vfy
+    if pr >= 0.0:
+        look_z = 0.56 + look_ahead * math.sin(pr)
+    else:
+        look_z = max(0.15, 0.56 + look_ahead * math.sin(pr) * 0.45)
     look_target = (
-        bx + fx * look_ahead + rx * (lat_offset * 0.25),
-        by + fy * look_ahead + ry * (lat_offset * 0.25),
-        0.56,
+        bx + lfx * look_ahead * math.cos(pr) + rx * (lat_offset * 0.25),
+        by + lfy * look_ahead * math.cos(pr) + ry * (lat_offset * 0.25),
+        look_z,
+    )
+    return (cam_pos, look_target)
+
+
+def compute_first_person_pose(
+    bike_world_xy: tuple[float, float],
+    heading_deg: float,
+    bike_roll_deg: float = 0.0,
     )
     return (cam_pos, look_target)
 
