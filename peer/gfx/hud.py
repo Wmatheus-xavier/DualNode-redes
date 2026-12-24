@@ -158,6 +158,25 @@ def format_powerup_buttons(frame: FrameState) -> list[dict]:
             state_txt = f"ATIVO {active_ticks * tick_s:.1f}s"
         elif count > 0:
             state_txt = f"PRONTO x{count}"
+        else:
+            state_txt = "VAZIO"
+        return {
+            "kind": kind,
+            "key": key,
+            "label": label,
+            "count": count,
+            "active_ticks": active_ticks,
+            "state_text": state_txt,
+            "ready": ready,
+            "active": active,
+            "color": POWERUP_COLORS.get(kind, (1.0, 1.0, 1.0)),
+        }
+
+    return [
+        _entry("BULLET", "F", "BALAS", ammo, 0),
+        _entry("SPEED", "E", "VELOC 3X", speed_charges, speed_ticks),
+        _entry("GHOST", "R", "FANTASMA", ghost_charges, ghost_ticks),
+    ]
 
 
 def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
@@ -219,6 +238,14 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
     status_pill_half_w = min(asp - margin_x, 1.35)
     controls_pos = (0.0, -0.955)
 
+    # 3 botões dedicados de superpoderes centralizados estritamente abaixo de -0.82
+    btn_w = min(0.42, max(0.32, (2.0 * asp - 0.16) / 3.2))
+    btn_gap = 0.03
+    total_bw = 3.0 * btn_w + 2.0 * btn_gap
+    bx_start = -0.5 * total_bw
+    power_buttons = [
+        (bx_start + i * (btn_w + btn_gap), bx_start + i * (btn_w + btn_gap) + btn_w, -0.914, -0.826)
+        for i in range(3)
     # Sobreposições centrais (contagem e tela final)
     end_half_w = min(0.82, asp * 0.62)
     end_box = (-end_half_w, end_half_w, -0.24, 0.28)
