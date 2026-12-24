@@ -1059,8 +1059,13 @@ class Hud:
             self._debug_group["root"].hide()
             return
         self._debug_group["root"].show()
+        dist_txt = (
+            f" {self.camera_distance:.1f}m"
+            if self.camera_distance is not None and self.camera_mode in ("CHASE", "SPECTATE")
+            else ""
+        )
         self._debug_group["tn"].setText(
-            f"FPS {self._fps.fps:5.1f} | {self._fps.frame_ms:4.1f} ms | {self.camera_mode} | {frame.phase}"
+            f"FPS {self._fps.fps:5.1f} | {self._fps.frame_ms:4.1f} ms | {self.camera_mode}{dist_txt} | {frame.phase}"
         )
         self._debug_group["tn"].setTextColor(0.42, 1.0, 0.72, 0.96)
 
@@ -1097,11 +1102,31 @@ class Hud:
         max_hw = max(0.42, float(aspect) - 0.06)
         txt_w = max(0.0, float(self._controls_tn.getRight()) - float(self._controls_tn.getLeft()))
         if txt_w > 0.01:
-            half_w = min(max_hw, max(0.32, 0.5 * txt_w * 0.030 + 0.055))
+            half_w = min(max_hw, max(0.36, 0.5 * txt_w * 0.026 + 0.055))
         else:
             half_w = min(max_hw, 0.56)
         self._controls_group["bg"].setScale(half_w, 1.0, 1.0)
         self._controls_group["border"].setScale(half_w, 1.0, 1.0)
+
+    def _update_powerup_buttons(self, frame: FrameState) -> None:
+        if not self._power_buttons:
+            return
+        status_txt = (frame.status or "").strip()
+        my_alive = (
+            frame.my_pid is not None
+            and frame.my_pid in frame.bikes
+            and bool(frame.bikes[frame.my_pid].alive)
+        )
+        if frame.phase != PHASE_PLAYING or not my_alive or bool(status_txt):
+            for pb in self._power_buttons:
+                pb["root"].hide()
+            return
+        buttons = format_powerup_buttons(frame)
+        pulse = 0.72 + 0.28 * math.sin(self._anim_t * 10.0)
+        for pb, info in zip(self._power_buttons, buttons):
+            r, g, b = info["color"]
+            pb["root"].show()
+            pb["key_tn"].setText(info["key"])
 
     def _update_countdown(self, frame: FrameState, dt: float) -> None:
         txt = format_countdown_text(frame.phase, frame.countdown_s, self._go_timer)
