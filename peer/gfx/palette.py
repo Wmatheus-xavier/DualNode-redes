@@ -48,7 +48,7 @@ REFL_CAM_BIT = 1
 
 # Opções válidas de qualidade, modo de câmera e interface
 QUALITY_LEVELS = ("low", "medium", "high")
-CAMERA_MODES = ("OVERVIEW", "CHASE", "CINEMATIC", "SPECTATE")
+CAMERA_MODES = ("OVERVIEW", "CHASE", "FIRST_PERSON", "CINEMATIC", "SPECTATE")
 UI_MODES = ("3d", "terminal")
 
 # Defaults temporais
