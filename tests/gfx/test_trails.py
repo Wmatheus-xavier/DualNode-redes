@@ -477,6 +477,34 @@ class TestRibbonBuilderPuro(unittest.TestCase):
         ]
         for cname, steps in cenarios:
             with self.subTest(cenario=cname):
+                mm = MotionModel(100)
+                c0 = steps[0][1]
+                d0 = steps[0][3]
+                mm.reset(_mf(0, 0.0, {0: BikeState(0, c0, c0, d0, True)}, phase=PHASE_WAITING))
+                rb = RibbonBuilder()
+                for tick, cp, cc, d in steps:
+                    for k in range(1, 7):
+                        p = mm.update(_mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)}), dt)[0]
+                        tx, ty = emission_point_grid(p)
+                        wx, wy = grid_to_world(tx, ty, 40, 20)
+                        rad = math.radians(p.heading_deg)
+                        rb.push_arc_point(wx, wy, dir_xy=(-math.sin(rad), math.cos(rad)))
+                        self.assertIsNotNone(rb.last_point)
+                        self.assertLess(math.hypot(rb.last_point[0] - wx, rb.last_point[1] - wy), 1e-4)
+                self.assertLess(_max_segment_turn_deg(rb.points), 24.0)
+
+        # Portal com pose.discontinuous=True: corta polilinha sem triângulos cruzando o salto
+        mm = MotionModel(100)
+        mm.reset(_mf(0, 0.0, {0: BikeState(0, (5, 5), (5, 5), "R", True)}, phase=PHASE_WAITING))
+        rb = RibbonBuilder()
+        for k in range(1, 7):
+            p = mm.update(_mf(1, k / 6.0, {0: BikeState(0, (5, 5), (6, 5), "R", True)}), dt)[0]
+            wx, wy = grid_to_world(*emission_point_grid(p), 40, 20)
+            rad = math.radians(p.heading_deg)
+            rb.push_arc_point(wx, wy, dir_xy=(-math.sin(rad), math.cos(rad)))
+
+        for tick, cp, cc, d, ports in (
+            (2, (6, 5), (35, 14), "L", [(0, 6.0, 5.0, 35.0, 14.0)]),
 
 class TestReconstructCellChains(unittest.TestCase):
     def test_caminho_em_l_com_head_conhecido(self):
