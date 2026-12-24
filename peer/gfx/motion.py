@@ -674,6 +674,36 @@ class MotionModel:
             dx_m = bike.prev_cell[0] - c_before[0]
             dy_m = bike.prev_cell[1] - c_before[1]
             if (dx_m == 0) != (dy_m == 0):
+                ox = 0 if dx_m == 0 else (1 if dx_m > 0 else -1)
+                oy = 0 if dy_m == 0 else (1 if dy_m > 0 else -1)
+                nx, ny = _dir_delta(new_dir)
+                cross = ox * ny - oy * nx
+                if cross != 0:
+                    return 1.0 if cross > 0 else -1.0
+        return None
+
+    def _integrar_segmento(
+        self,
+        *,
+        track: _BikeTrack,
+        p0: tuple[float, float],
+        p1: tuple[float, float],
+        seg_dt: float,
+        seg_dir_theta: float,
+        v_seg: float,
+        phase_ended: bool,
+    ) -> None:
+        """Integra um segmento lógico por subpassos (`<= 1/240 s`)."""
+        if seg_dt <= 1e-9:
+            return
+
+        p0x, p0y = p0
+        p1x, p1y = p1
+        lvx = (p1x - p0x) / seg_dt
+        lvy = (p1y - p0y) / seg_dt
+        v_logic = math.hypot(lvx, lvy)
+
+        err_th_entry = abs(_shortest_angle_rad(seg_dir_theta, track.theta_rad))
         self,
         track: _BikeTrack,
         bike: BikeState,
