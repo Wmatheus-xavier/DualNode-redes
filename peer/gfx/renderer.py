@@ -25,10 +25,10 @@ from peer.gfx.bridge import (
     make_key,
     make_ready,
 )
-from peer.gfx.camera import CameraRig
+from peer.gfx.camera import CameraRig, MOUSE_LOOK_SENSITIVITY_DEG_PER_PX
 from peer.gfx.fx import FxManager
 from peer.gfx.hud import Hud
-from peer.gfx.inputmap import InputFilter, fire_key_base
+from peer.gfx.inputmap import InputFilter, fire_key_base, map_mouse_action
 from peer.gfx.motion import MotionModel
 from peer.gfx.palette import BG_COLOR, POWERUP_COLORS, WALL_COLOR, player_color
 from peer.gfx.scene import ArenaScene
@@ -258,6 +258,28 @@ def run_renderer(conn, options: dict | None = None) -> None:
         parent_pid = os.getppid()
         fire_keys_held: set[str] = set()
         last_fire_sent_t = 0.0
+        mouse_look_captured = False
+        mouse_look_paused = False
+        mouse_abs_fallback = False
+        mouse_prev_xy: tuple[int, int] | None = None
+        win_has_focus = True
+
+        def set_mouse_capture(want: bool) -> None:
+            nonlocal mouse_look_captured, mouse_abs_fallback, mouse_prev_xy
+            if offscreen or base.win is None:
+                mouse_look_captured = False
+                mouse_prev_xy = None
+                return
+            want_eff = bool(want) and win_has_focus
+            if want_eff == mouse_look_captured:
+                return
+            try:
+                from panda3d.core import WindowProperties
+
+                wp = WindowProperties()
+                if want_eff:
+                    wp.setCursorHidden(True)
+                    wp.setMouseMode(WindowProperties.M_relative)
 
         def on_close_request(*_args) -> None:
             nonlocal running
