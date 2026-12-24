@@ -1051,6 +1051,37 @@ class TestMotionPuro(unittest.TestCase):
             )
         f_wrap = _make_frame(
             width=5,
+            height=5,
+            tick=2,
+            alpha=1.0 / 6.0,
+            bikes={0: BikeState(0, (4, 2), (0, 2), "R", True)},
+        )
+        f_wrap.wraps_used = [(0, 4, 2, 0, 2)]
+        p_wc = mm_wrap_curto.update(f_wrap, dt)[0]
+        self.assertTrue(p_wc.discontinuous)
+        self.assertEqual((p_wc.x, p_wc.y), (0.0, 2.0))
+
+    def test_colisao_no_meio_da_curva(self):
+        """Simula colisão WALL, TRAIL, HEAD e DISC no meio da curva com roll > 20°."""
+        dt = 1.0 / 60.0
+        for reason in ("WALL", "TRAIL", "HEAD", "DISC"):
+            with self.subTest(reason=reason):
+                mm = MotionModel(100)
+                mm.reset(
+                    _make_frame(
+                        tick=0,
+                        alpha=0.0,
+                        phase=PHASE_WAITING,
+                        bikes={0: BikeState(0, (10, 10), (10, 10), "R", True)},
+                    )
+                )
+                for k in range(1, 7):
+                    mm.update(
+                        _make_frame(tick=1, alpha=k / 6.0, bikes={0: BikeState(0, (10, 10), (11, 10), "R", True)}),
+                        dt,
+                    )
+                for k in range(1, 7):
+                    pre_p = mm.update(
 
 if __name__ == "__main__":
     unittest.main()
