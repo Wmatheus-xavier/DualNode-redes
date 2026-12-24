@@ -96,6 +96,8 @@ def clonar_estado(estado):
         "powerup_respawns": dict(estado.get("powerup_respawns", {})),
         "speed_timers": dict(estado.get("speed_timers", {})),
         "ghost_timers": dict(estado.get("ghost_timers", {})),
+        "speed_charges": dict(estado.get("speed_charges", {})),
+        "ghost_charges": dict(estado.get("ghost_charges", {})),
         "ammo": dict(estado.get("ammo", {})),
         "shoot_cooldowns": dict(estado.get("shoot_cooldowns", {})),
         "bullets": [dict(b) if isinstance(b, dict) else list(b) for b in estado.get("bullets", ())],
