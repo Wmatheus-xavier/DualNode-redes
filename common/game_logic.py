@@ -33,6 +33,7 @@ MAX_TRAIL_LENGTH_MAPA2 = 100
 # Super poderes na arena (Balas, Super Velocidade e Sem Colisão)
 POWERUP_TYPES = ("BULLET", "SPEED", "GHOST")
 NEXT_POWERUP_KIND = {"BULLET": "SPEED", "SPEED": "GHOST", "GHOST": "BULLET"}
+MAX_POWERUP_CHARGES = 3
 SUPER_SPEED_TICKS = 35
 SUPER_SPEED_STEPS = 3
 GHOST_TICKS = 45
@@ -411,6 +412,8 @@ def novo_estado(width, height, pids):
         "powerup_respawns": {},
         "speed_timers": {p: 0 for p in pids},
         "ghost_timers": {p: 0 for p in pids},
+        "speed_charges": {p: 0 for p in pids},
+        "ghost_charges": {p: 0 for p in pids},
         "ammo": {p: INITIAL_AMMO for p in pids},
         "shoot_cooldowns": {p: 0 for p in pids},
         "bullets": [],
@@ -536,6 +539,8 @@ def reconstruir_estado_welcome(state):
         "powerup_respawns": {},
         "speed_timers": {pid: 0 for pid in heads},
         "ghost_timers": {pid: 0 for pid in heads},
+        "speed_charges": {pid: 0 for pid in heads},
+        "ghost_charges": {pid: 0 for pid in heads},
         "ammo": {pid: INITIAL_AMMO for pid in heads},
         "shoot_cooldowns": {pid: 0 for pid in heads},
         "bullets": [],
@@ -809,7 +814,15 @@ def _coletar_powerups(
     return picked
 
 
-def step(estado, direcoes, desconectados, n, disparos=()):
+def step(
+    estado,
+    direcoes,
+    desconectados,
+    n,
+    disparos=(),
+    ativar_speed=(),
+    ativar_ghost=(),
+):
     """Calcula um ciclo do jogo e devolve o registro determinístico do ciclo `n`.
 
     É uma função pura: lê `estado`, mas NÃO altera nada dele. Quem quiser o
@@ -817,8 +830,8 @@ def step(estado, direcoes, desconectados, n, disparos=()):
 
     Super poderes suportados:
     - `"BULLET"`: disparos com TTL/velocidade próprios que eliminam motos rivais (`"BULLET"`)
-    - `"SPEED"`: super velocidade 3x por `SUPER_SPEED_TICKS` ciclos
-    - `"GHOST"`: modo sem colisão (ignora rastros/pilares/HEAD/balas e faz wrap nas bordas)
+    - `"SPEED"`: carga guardada que ativa super velocidade 3x por `SUPER_SPEED_TICKS` ciclos
+    - `"GHOST"`: carga guardada que ativa modo sem colisão por `GHOST_TICKS` ciclos
     """
     width = estado["width"]
     height = estado["height"]
@@ -830,14 +843,23 @@ def step(estado, direcoes, desconectados, n, disparos=()):
         if estado["alive"][p] and p in desconectados:
             eliminados[p] = "DISC"
 
-    # Timers ativos são lidos no início do ciclo; aplicar_registro faz o decremento.
+    # Timers e cargas são lidos no início do ciclo; aplicar_registro faz o consumo/decremento.
     boost_timers = estado.get("boost_timers", {})
     portal_cooldowns = estado.get("portal_cooldowns", {})
     speed_timers = estado.get("speed_timers", {})
     ghost_timers = estado.get("ghost_timers", {})
+    speed_charges = estado.get("speed_charges", {})
+    ghost_charges = estado.get("ghost_charges", {})
     ammo = estado.get("ammo", {})
     shoot_cooldowns = estado.get("shoot_cooldowns", {})
     disparos_set = set(disparos or ())
+    ativar_speed_set = set(ativar_speed or ())
+    ativar_ghost_set = set(ativar_ghost or ())
+
+    # 1b) Ativação sob demanda de superpoderes guardados (efeito imediato neste ciclo)
+    eff_speed_timers = dict(speed_timers)
+    eff_ghost_timers = dict(ghost_timers)
+    speed_activated = []
 
     # 2) Direção efetiva e caminho de cada moto viva
     caminhos, eff_dirs, ghost_ativo, wraps_map = _calcular_alvos_ciclo(
