@@ -1,10 +1,13 @@
 """Testes puros do modelo de movimento contínuo `MotionModel` (sem GPU/Panda3D)."""
 
 import math
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from common.game_logic import novo_estado, step, welcome_state
+import peer.gfx.motion as motion_mod
 from peer.gfx.motion import MotionModel, Pose
 from peer.gfx.palette import DIR_DELTA, DIR_HEADING, OPPOSITE_DIR, TAIL_OFFSET
 from peer.gfx.state import (
@@ -62,8 +65,6 @@ def _make_frame(
 
 class TestMotionPuro(unittest.TestCase):
     def test_modulo_nao_importa_panda3d(self):
-        import subprocess
-
         self.assertIsNotNone(Pose)
         self.assertIsNotNone(MotionModel)
         proc = subprocess.run(
@@ -97,6 +98,16 @@ class TestMotionPuro(unittest.TestCase):
         self.assertEqual(p_cd.speed, 0.0)
 
     def test_posicao_final_exata_em_reta_e_curvas(self):
+        """Valida convergência exata em retas e após curvas multi-ciclo.
+
+        Nota sobre o modelo legado vs. atual:
+        O modelo antigo forçava 100% de uma curva de 90° dentro de 1 único tick
+        de 100 ms (fazendo a moto encerrar exatamente no centro da célula de
+        saída já ao fim do tick do canto). O modelo atual atravessa múltiplos
+        ciclos (~250–350 ms) com dinâmica contínua de posição/heading/roll,
+        mantendo o desvio lógico sempre <= 0.6 célula e convergindo exatamente
+        para a célula e heading lógicos ao longo dos ciclos retos seguintes.
+        """
         mm = MotionModel(100)
         f0 = _make_frame(
             tick=0,
@@ -106,25 +117,21 @@ class TestMotionPuro(unittest.TestCase):
         )
         mm.reset(f0)
 
-        # Sequência: 3 retas R, curva D, reta D, curva L, curva U, reta U
-        passos = [
+        dt = 1.0 / 60.0
+        # Segmento 1: 3 retas R -> chega exato em (8, 5)
+        passos_reta_ini = [
             (1, (5, 5), (6, 5), "R"),
             (2, (6, 5), (7, 5), "R"),
             (3, (7, 5), (8, 5), "R"),
-            (4, (8, 5), (8, 6), "D"),
-            (5, (8, 6), (8, 7), "D"),
-            (6, (8, 7), (7, 7), "L"),
-            (7, (7, 7), (7, 6), "U"),
-            (8, (7, 6), (7, 5), "U"),
         ]
-        for tick, prev_c, cur_c, d in passos:
-            for i in range(1, 7):
-                alpha = i / 6.0
-                f = _make_frame(
-                    tick=tick,
-                    alpha=alpha,
-                    bikes={0: BikeState(0, prev_c, cur_c, d, True)},
-                )
+        # Segmento 2: curva D + retas D suficientes para concluir a curva (~600 ms)
+        passos_curva_d = [(4 + i, (8, 5 + i), (8, 6 + i), "D") for i in range(6)]
+        # Segmento 3: curva L -> curva U + retas U suficientes para drenar e estabilizar exato
+        passos_curva_lu = [
+            (10, (8, 11), (7, 11), "L"),
+            (11, (7, 11), (7, 10), "U"),
+        ] + [(12 + i, (7, 10 - i), (7, 9 - i), "U") for i in range(38)]
+
                 pose = mm.update(f, 0.1 / 6.0)[0]
             self.assertAlmostEqual(pose.x, float(cur_c[0]), places=7)
             self.assertAlmostEqual(pose.y, float(cur_c[1]), places=7)
