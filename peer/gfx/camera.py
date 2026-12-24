@@ -1021,12 +1021,34 @@ class CameraRig:
                         target_lat = _clamp(
                             ang_diff * CHASE_LAT_GAIN, -CHASE_MAX_LAT, CHASE_MAX_LAT
                         )
+                        self._smooth_lat = _lerp(
+                            self._smooth_lat, target_lat, _exp_alpha(CHASE_LAT_RATE, step_dt)
+                        )
+
+                        use_look_hdg = look_heading if abs(self._look_yaw_deg) < 1e-3 else None
+                        desired_pos, desired_tgt = compute_chase_pose(
+                            world_xy,
+                            self._smooth_heading,
+                            bounds,
+                            back_dist=zoom_dist,
+                            height=zoom_h,
+                            lat_offset=self._smooth_lat,
+                            look_heading_deg=use_look_hdg,
+                            yaw_offset_deg=self._look_yaw_deg,
+                            pitch_offset_deg=self._look_pitch_deg,
+                        )
+                        pos_rate = CHASE_POS_RATE
+                        tgt_rate = CHASE_TGT_RATE
+
+                    self._last_target_world_xy = world_xy
                 else:
+                    self._last_target_world_xy = None
                     desired_pos, desired_tgt = compute_overview_framing(bounds, aspect)
                     self._smooth_roll = _lerp(self._smooth_roll, 0.0, _exp_alpha(6.0, step_dt))
 
         else:
             # OVERVIEW (padrão)
+            self._last_target_world_xy = None
             base_pos, base_tgt = compute_overview_framing(bounds, aspect)
             focus_pid = frame.my_pid if frame.my_pid in frame.bikes else self._pick_alive_pid(frame)
             focus_info = self._resolve_pose(focus_pid, frame, poses)
@@ -1037,7 +1059,7 @@ class CameraRig:
             pos_rate = 6.5
             tgt_rate = 7.5
 
-        if self._cam_pos is None or self._look_target is None:
+        if snap_immediate or self._cam_pos is None or self._look_target is None:
             self._cam_pos = desired_pos
             self._look_target = desired_tgt
         else:
@@ -1062,12 +1084,17 @@ class CameraRig:
             self._look_target[1] + shake_xyz[1] * 0.4,
             self._look_target[2] + shake_xyz[2] * 0.4,
         )
-        cam_roll = (self._smooth_roll if self.mode in ("CHASE", "SPECTATE") else 0.0) + shake_roll
+        cam_roll = (
+            self._smooth_roll
+            if self.mode in ("CHASE", "FIRST_PERSON", "SPECTATE")
+            else 0.0
+        ) + shake_roll
         self._apply_camera_transform(final_pos, final_tgt, cam_roll)
 
     def destroy(self) -> None:
         """Libera referências internas da câmera."""
         self._last_frame = None
+        self._last_target_world_xy = None
         self.scene = None
 
 
@@ -1075,6 +1102,7 @@ __all__ = [
     "CHASE_DEFAULT_BACK",
     "CHASE_DEFAULT_HEIGHT",
     "CHASE_DEFAULT_LOOK_AHEAD",
+    "CHASE_HEADING_CATCHUP_DEG",
     "CHASE_VFOV_DEG",
     "CameraRig",
     "DEFAULT_ASPECT",
