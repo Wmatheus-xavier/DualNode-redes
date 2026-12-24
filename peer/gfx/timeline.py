@@ -546,7 +546,10 @@ class Timeline:
             self._shoot_cooldowns,
             self._active,
             speed_charges=self._speed_charges,
+            ghost_charges=self._ghost_charges,
         )
+        self._active_speed_activated = []
+        self._active_ghost_activated = []
         end = self._active.get("end")
         if end is not None:
             fim = dict(end) if isinstance(end, dict) else end
@@ -648,6 +651,10 @@ class Timeline:
         self._pending_bullet_hits = []
         powerups_picked = self._pending_powerups_picked
         self._pending_powerups_picked = []
+        speed_activated = self._pending_speed_activated
+        self._pending_speed_activated = []
+        ghost_activated = self._pending_ghost_activated
+        self._pending_ghost_activated = []
 
         clamped_alpha = max(0.0, min(1.0, self._alpha))
         interp_bullets = []
@@ -661,6 +668,18 @@ class Timeline:
             else:
                 gx, gy = float(bx), float(by)
             interp_bullets.append((owner, gx, gy, bdir, ttl))
+
+        eff_speed_timers = dict(self._speed_timers)
+        eff_ghost_timers = dict(self._ghost_timers)
+        eff_speed_charges = dict(self._speed_charges)
+        eff_ghost_charges = dict(self._ghost_charges)
+        if interpolando:
+            for pid in self._active_speed_activated:
+                eff_speed_charges[pid] = max(0, eff_speed_charges.get(pid, 0) - 1)
+                eff_speed_timers[pid] = SUPER_SPEED_TICKS
+            for pid in self._active_ghost_activated:
+                eff_ghost_charges[pid] = max(0, eff_ghost_charges.get(pid, 0) - 1)
+                eff_ghost_timers[pid] = GHOST_TICKS
 
         return FrameState(
             width=self._width,
@@ -690,7 +709,11 @@ class Timeline:
             bullet_hits=bullet_hits,
             powerups_picked=powerups_picked,
             wraps_used=list(self._active_wraps_used),
-            speed_timers=dict(self._speed_timers),
-            ghost_timers=dict(self._ghost_timers),
+            speed_timers=eff_speed_timers,
+            ghost_timers=eff_ghost_timers,
+            speed_charges=eff_speed_charges,
+            ghost_charges=eff_ghost_charges,
+            speed_activated=speed_activated,
+            ghost_activated=ghost_activated,
             ammo=dict(self._ammo),
         )
