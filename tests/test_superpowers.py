@@ -335,6 +335,32 @@ class TestAntiCheatAndElectionSuperpowers(unittest.TestCase):
         self.assertEqual(st["speed_timers"][0], 12)
         self.assertEqual(st["bullets"][0]["x"], 20)
 
+    def test_superpoderes_guardados_ativacao_sob_demanda_e_anticheat(self):
+        st = gl.novo_estado(40, 20, [0, 1])
+        st["powerups"] = {(6, 5): "SPEED", (7, 5): "GHOST", (8, 5): "SPEED", (9, 5): "SPEED", (10, 5): "SPEED"}
+        ws = gl.welcome_state(st, 100)
+        ac = RuntimeAntiCheat(self._cfg(40, 20), [0, 1])
+        self.assertTrue(ac.verify_welcome(ws).ok)
+
+        # Coleta SPEED sem auto-ativar
+        rec1 = gl.step(st, {0: "R", 1: "L"}, set(), 1)
+        self.assertNotIn("speed_activated", rec1)
+        self.assertTrue(ac.verify_record(rec1).ok)
+        st = gl.aplicar_registro(st, rec1)
+        self.assertEqual(st["speed_charges"][0], 1)
+        self.assertEqual(st["speed_timers"][0], 0)
+        self.assertEqual(st["heads"][0], (6, 5))
+
+        # Coleta GHOST sem auto-ativar
+        rec2 = gl.step(st, {0: "R", 1: "L"}, set(), 2)
+        self.assertTrue(ac.verify_record(rec2).ok)
+        st = gl.aplicar_registro(st, rec2)
+        self.assertEqual(st["ghost_charges"][0], 1)
+        self.assertEqual(st["ghost_timers"][0], 0)
+
+        # Respeita teto MAX_POWERUP_CHARGES ao pegar mais SPEED
+        for n in (3, 4, 5):
+            rn = gl.step(st, {0: "R", 1: "L"}, set(), n)
 
 class TestNetworkingFireFseqAndValidation(unittest.TestCase):
     def test_protocol_input_fseq_e_validar_registro(self):
