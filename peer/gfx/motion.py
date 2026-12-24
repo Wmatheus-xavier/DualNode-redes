@@ -125,6 +125,37 @@ def _dir_delta(direction: str) -> tuple[int, int]:
     return DIR_DELTA.get(direction, (1, 0))
 
 
+def _tail_xy(x: float, y: float, heading_deg: float) -> tuple[float, float]:
+    """Calcula `(tail_x, tail_y)` na grade a `TAIL_OFFSET` atrás do centro."""
+    rad = math.radians(heading_deg)
+    fx = -math.sin(rad)
+    fy = -math.cos(rad)
+    return (x - TAIL_OFFSET * fx, y - TAIL_OFFSET * fy)
+
+
+def _make_pose(
+    *,
+    x: float,
+    y: float,
+    heading_deg: float,
+    roll_deg: float,
+    speed: float,
+    alive: bool,
+    turn_rate_deg_s: float = 0.0,
+    turn_progress: float = 0.0,
+    discontinuous: bool = False,
+) -> Pose:
+    """Constrói `Pose` populando `tail_x` e `tail_y` de forma consistente."""
+    tx, ty = _tail_xy(x, y, heading_deg)
+    return Pose(
+        x=x,
+        y=y,
+        heading_deg=heading_deg,
+        roll_deg=roll_deg,
+        speed=speed,
+        alive=alive,
+        turn_rate_deg_s=turn_rate_deg_s,
+        turn_progress=max(0.0, min(1.0, turn_progress)),
 @dataclass
 class _BikeTrack:
     """Estado cinemático interno por moto entre frames consecutivos."""
