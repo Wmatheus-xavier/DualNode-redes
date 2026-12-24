@@ -321,6 +321,25 @@ def _worker_lean_pivot_e_piloto_offscreen(q) -> None:
             wreck_hpr = tuple(float(c) for c in v.body_pivot.getHpr())
 
             for _ in range(5):
+                bm.apply(
+                    {
+                        0: Pose(
+                            x=10.5,
+                            y=10.0,
+                            heading_deg=270.0,
+                            roll_deg=35.0,
+                            speed=0.0,
+                            alive=False,
+                            turn_rate_deg_s=120.0,
+                        )
+                    },
+                    dt=0.03,
+                )
+            for a, b in zip(v.body_pivot.getPos(), wreck_pos):
+                assert abs(float(a) - b) < 1e-5
+            for a, b in zip(v.body_pivot.getHpr(), wreck_hpr):
+                assert abs(float(a) - b) < 1e-5
+            bm.destroy()
 
         q.put(("ok",))
     except Exception as exc:
@@ -371,6 +390,15 @@ class TestMeshBuilderEPilotPuros(unittest.TestCase):
 
 
 @unittest.skipUnless(gfx_mod.panda3d_disponivel(), "Panda3D indisponivel")
+class TestLeanPivotPuro(unittest.TestCase):
+    def test_compute_lower_envelope_xz_casco_inferior_e_fallback(self):
+        from peer.gfx.bikes import compute_lower_envelope_xz
+
+        pts = [
+            (-0.15, 0.20),
+            (-0.10, 0.00),
+            (0.00, 0.05),  # côncavo acima da linha de contato: deve ser descartado do casco
+            (0.00, 0.30),
 class TestBikeManagerOffscreen(unittest.TestCase):
     def test_suite_offscreen_em_processo_isolado(self):
         ctx = multiprocessing.get_context("spawn")
