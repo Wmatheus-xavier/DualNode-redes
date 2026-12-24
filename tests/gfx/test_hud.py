@@ -213,6 +213,28 @@ class TestHudFormatacaoEFeed(unittest.TestCase):
             tick=4,
             alpha=0.0,
             phase=PHASE_PLAYING,
+            countdown_s=0.0,
+            bikes={0: BikeState(0, (5, 5), (6, 5), "R", True)},
+            events=[],
+            my_pid=0,
+            names={0: "Alice"},
+            status="",
+            result=None,
+            confirming=False,
+            ammo={0: 15},
+            speed_charges={0: 2},
+            ghost_charges={0: 0},
+            speed_timers={0: 0},
+            ghost_timers={0: 25},
+        )
+        btns = format_powerup_buttons(frame)
+        self.assertEqual([b["key"] for b in btns], ["F", "E", "R"])
+        self.assertTrue(btns[0]["ready"])
+        self.assertEqual(btns[0]["state_text"], "x15")
+        self.assertTrue(btns[1]["ready"])
+        self.assertEqual(btns[1]["state_text"], "PRONTO x2")
+        self.assertTrue(btns[2]["active"])
+        self.assertEqual(btns[2]["state_text"], "ATIVO 2.5s")
 
 
 if __name__ == "__main__":
