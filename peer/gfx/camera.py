@@ -957,29 +957,40 @@ class CameraRig:
                 info = self._resolve_pose(target_pid, frame, poses)
                 if info is not None and (info[2] or self.mode == "CHASE"):
                     world_xy, heading_deg, _ = info
-                        self._smooth_heading, heading_deg, rate=8.5, dt=step_dt
-                    )
-                    ang_diff = ((heading_deg - self._smooth_heading + 180.0) % 360.0) - 180.0
                     pose_obj = poses.get(target_pid) if poses else None
                     bike_roll = float(pose_obj.roll_deg) if pose_obj is not None else 0.0
                     speed = float(pose_obj.speed) if pose_obj is not None else 10.0
 
-                    target_lat = _clamp(ang_diff * 0.014, -0.45, 0.45)
-                    target_roll = _clamp(bike_roll * 0.24 - ang_diff * 0.14, -6.5, 6.5)
-                    self._smooth_lat = _lerp(self._smooth_lat, target_lat, _exp_alpha(7.0, step_dt))
-                    self._smooth_roll = _lerp(self._smooth_roll, target_roll, _exp_alpha(7.5, step_dt))
-
                     dyn_vfov = CHASE_VFOV_DEG + _clamp((speed - 10.0) * 0.35, 0.0, 2.5)
-                    self._sync_lens(aspect, vfov_deg=dyn_vfov)
+                    self._sync_lens(aspect, vfov_deg=dyn_vfov, near_clip=self._default_near)
+                    zoom_dist = self._chase_back
+                    zoom_h = compute_chase_zoom_height(zoom_dist)
 
-                    desired_pos, desired_tgt = compute_chase_pose(
-                        world_xy,
-                        self._smooth_heading,
-                        bounds,
-                        lat_offset=self._smooth_lat,
-                    )
-                    pos_rate = 11.5
-                    tgt_rate = 14.0
+                    jumped = bool(getattr(pose_obj, "discontinuous", False))
+                    if not jumped and self._last_target_world_xy is not None:
+                        last_x, last_y = self._last_target_world_xy
+                        if math.hypot(world_xy[0] - last_x, world_xy[1] - last_y) > 5.0:
+                            jumped = True
+
+                    if jumped:
+                        self._smooth_heading = heading_deg
+                        self._smooth_roll = 0.0
+                        self._smooth_lat = 0.0
+                        desired_pos, desired_tgt = compute_chase_pose(
+                            world_xy,
+                            heading_deg,
+                            bounds,
+                            back_dist=zoom_dist,
+                            height=zoom_h,
+                            lat_offset=0.0,
+                            yaw_offset_deg=self._look_yaw_deg,
+                            pitch_offset_deg=self._look_pitch_deg,
+                        )
+                        self._cam_pos = desired_pos
+                        self._look_target = desired_tgt
+                        snap_immediate = True
+                    else:
+                        if self._smooth_heading is None:
                 else:
                     desired_pos, desired_tgt = compute_overview_framing(bounds, aspect)
                     self._smooth_roll = _lerp(self._smooth_roll, 0.0, _exp_alpha(6.0, step_dt))
