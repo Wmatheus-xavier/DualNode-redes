@@ -664,7 +664,15 @@ def update_pilot_pose(
     if pilot is None:
         return
     torso_r = max(-4.5, min(4.5, roll_deg * 0.10))
-    pilot.head_pivot.setH(-roll_deg * 0.30)
+    torso_p = -min(3.5, abs(roll_deg) * 0.085)
+    pilot.torso_pivot.setR(torso_r)
+    pilot.torso_pivot.setP(torso_p)
+
+    head_r = -max(-24.0, min(24.0, roll_deg * 0.54))
+    apex_turn = roll_deg * 0.36 + max(-6.0, min(6.0, turn_rate_deg_s * 0.012))
+    head_h = -max(-18.0, min(18.0, apex_turn))
+    head_p = min(8.0, abs(roll_deg) * 0.18)
+    pilot.head_pivot.setHpr(head_h, head_p, head_r)
     if has_shader:
         for np in (pilot.suit_armor, pilot.lower_suit, pilot.helmet):
             np.setShaderInput("u_time", anim_t)
@@ -707,7 +715,8 @@ def kill_pilot(
                 em.setShaderInput("u_time", anim_t)
         return
 
-    # Reseta rotação da cabeça ao morrer para não congelar em ângulo de curva
+    # Reseta rotações do tronco e da cabeça ao morrer para não congelar em ângulo de curva
+    pilot.torso_pivot.setHpr(0.0, 0.0, 0.0)
     pilot.head_pivot.setHpr(0.0, 0.0, 0.0)
     for np in armors:
         np.setMaterial(mat_dead_armor, 1)
