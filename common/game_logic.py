@@ -1098,6 +1098,16 @@ def _atualizar_powerups_e_timers(
     ghost_charges=None,
 ):
     """Atualiza timers, cooldowns, cargas guardadas, munição e respawns a partir de `registro`."""
+    # Ativações sob demanda entram antes do decremento para valerem exatamente N ciclos (incluindo este)
+    for p in registro.get("speed_activated", ()):
+        if speed_charges is not None:
+            speed_charges[p] = max(0, speed_charges.get(p, 0) - 1)
+        speed_timers[p] = SUPER_SPEED_TICKS
+    for p in registro.get("ghost_activated", ()):
+        if ghost_charges is not None:
+            ghost_charges[p] = max(0, ghost_charges.get(p, 0) - 1)
+        ghost_timers[p] = GHOST_TICKS
+
     for p in boost_timers:
         if boost_timers[p] > 0:
             boost_timers[p] = max(0, boost_timers[p] - 1)
@@ -1138,9 +1148,11 @@ def _atualizar_powerups_e_timers(
         next_kind = NEXT_POWERUP_KIND.get(kind, "BULLET")
         powerup_respawns[(px, py)] = (POWERUP_RESPAWN_TICKS, next_kind)
         if kind == "SPEED":
-            speed_timers[p] = SUPER_SPEED_TICKS
+            if speed_charges is not None:
+                speed_charges[p] = min(MAX_POWERUP_CHARGES, speed_charges.get(p, 0) + 1)
         elif kind == "GHOST":
-            ghost_timers[p] = GHOST_TICKS
+            if ghost_charges is not None:
+                ghost_charges[p] = min(MAX_POWERUP_CHARGES, ghost_charges.get(p, 0) + 1)
         elif kind == "BULLET":
             ammo[p] = min(MAX_AMMO, ammo.get(p, 0) + BULLET_PICKUP_AMMO)
 
@@ -1163,16 +1175,23 @@ def aplicar_registro(estado, registro):
     portal_cooldowns = dict(estado.get("portal_cooldowns", {}))
     speed_timers = dict(estado.get("speed_timers", {}))
     ghost_timers = dict(estado.get("ghost_timers", {}))
+    speed_charges = dict(estado.get("speed_charges", {pid: 0 for pid in heads}))
+    ghost_charges = dict(estado.get("ghost_charges", {pid: 0 for pid in heads}))
     ammo = dict(estado.get("ammo", {pid: INITIAL_AMMO for pid in heads}))
     shoot_cooldowns = dict(estado.get("shoot_cooldowns", {pid: 0 for pid in heads}))
     powerups = dict(estado.get("powerups", {}))
     powerup_respawns = dict(estado.get("powerup_respawns", {}))
 
     portais_usados = {item[0] for item in registro.get("portals_used", ())}
+    ghost_act_set = set(registro.get("ghost_activated", ()))
 
     # Quem se moveu: atualiza posição, rastro e direção
     for p, x, y in registro["mv"]:
-        ghost_ativo = (ghost_timers.get(p, 0) > 0) or (heads[p] in obstacles)
+        ghost_ativo = (
+            (ghost_timers.get(p, 0) > 0)
+            or (p in ghost_act_set)
+            or (heads[p] in obstacles)
+        )
         nova_dir = aplicar_movimento_rastro(
             p,
             heads[p],
@@ -1204,6 +1223,8 @@ def aplicar_registro(estado, registro):
         ammo,
         shoot_cooldowns,
         registro,
+        speed_charges=speed_charges,
+        ghost_charges=ghost_charges,
     )
 
     bullets = [_normalize_bullet(b) for b in registro.get("bullets", ())]
@@ -1226,6 +1247,8 @@ def aplicar_registro(estado, registro):
         "powerup_respawns": powerup_respawns,
         "speed_timers": speed_timers,
         "ghost_timers": ghost_timers,
+        "speed_charges": speed_charges,
+        "ghost_charges": ghost_charges,
         "ammo": ammo,
         "shoot_cooldowns": shoot_cooldowns,
         "bullets": bullets,
