@@ -88,6 +88,10 @@ def _registros_equivalentes(sim, rec, mv_map, el_map):
     rec_pu = sorted((int(x[0]), int(x[1]), int(x[2]), str(x[3])) for x in rec.get("powerups_picked", ()))
     if sim_pu != rec_pu:
         return False
+    if sorted(int(x) for x in sim.get("speed_activated", ())) != sorted(int(x) for x in rec.get("speed_activated", ())):
+        return False
+    if sorted(int(x) for x in sim.get("ghost_activated", ())) != sorted(int(x) for x in rec.get("ghost_activated", ())):
+        return False
     if sorted(int(x) for x in sim.get("bullets_fired", ())) != sorted(int(x) for x in rec.get("bullets_fired", ())):
         return False
     if _norm_bullets(sim.get("bullets", ())) != _norm_bullets(rec.get("bullets", ())):
@@ -129,6 +133,8 @@ class RuntimeAntiCheat:
         self.portal_cooldowns = {}
         self.speed_timers = {}
         self.ghost_timers = {}
+        self.speed_charges = {}
+        self.ghost_charges = {}
         self.ammo = {}
         self.shoot_cooldowns = {}
         self.powerups = {}
@@ -150,6 +156,8 @@ class RuntimeAntiCheat:
         self.portal_cooldowns = self._estado["portal_cooldowns"]
         self.speed_timers = self._estado["speed_timers"]
         self.ghost_timers = self._estado["ghost_timers"]
+        self.speed_charges = self._estado["speed_charges"]
+        self.ghost_charges = self._estado["ghost_charges"]
         self.ammo = self._estado["ammo"]
         self.shoot_cooldowns = self._estado["shoot_cooldowns"]
         self.powerups = self._estado["powerups"]
@@ -364,6 +372,24 @@ class RuntimeAntiCheat:
                     return None, AuditResult(False, "POWERUP_INVALIDO", f"Powerup inválido para jogador {pid} em ({px},{py}) no ciclo {n}", tick=n, player_id=pid)
                 vistos_pu.add((px, py))
 
+        if "speed_activated" in rec:
+            raw_sa = rec["speed_activated"]
+            if not isinstance(raw_sa, list):
+                return None, AuditResult(False, "POWERUP_INVALIDO", f"Campo speed_activated inválido no ciclo {n}", tick=n)
+            vistos_sa = set()
+            for pid in raw_sa:
+                if not _is_int(pid):
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"ID de speed_activated inválido no ciclo {n}", tick=n)
+                if pid not in self.alive:
+                    return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"speed_activated para jogador inexistente {pid}", tick=n, player_id=pid)
+                if (
+                    pid in vistos_sa
+                    or pid not in vivos_antes
+                    or self.speed_charges.get(pid, 0) <= 0
+                    or self.speed_timers.get(pid, 0) > 0
+                ):
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"Ativação ilegal de SPEED para jogador {pid} no ciclo {n}", tick=n, player_id=pid)
+                vistos_sa.add(pid)
         if "bullets_fired" in rec:
             raw_fired = rec["bullets_fired"]
             if not isinstance(raw_fired, list):
