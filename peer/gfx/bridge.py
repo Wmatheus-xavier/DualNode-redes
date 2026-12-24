@@ -48,6 +48,10 @@ def make_record(rec: dict) -> dict:
         copia["boosts_activated"] = [int(pid) for pid in rec["boosts_activated"]]
     if "powerups_picked" in rec:
         copia["powerups_picked"] = [list(p) for p in rec["powerups_picked"]]
+    if "speed_activated" in rec:
+        copia["speed_activated"] = [int(pid) for pid in rec["speed_activated"]]
+    if "ghost_activated" in rec:
+        copia["ghost_activated"] = [int(pid) for pid in rec["ghost_activated"]]
     if "bullets_fired" in rec:
         copia["bullets_fired"] = [int(pid) for pid in rec["bullets_fired"]]
     if "bullets" in rec:

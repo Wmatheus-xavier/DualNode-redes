@@ -132,10 +132,53 @@ def controls_hint_text(phase: str, camera_mode: str, my_alive: bool = True) -> s
         return "Qualquer tecla continua  |  F3: depuração  |  Q/Esc: sair"
     cam = str(camera_mode or "OVERVIEW").upper()
     if not my_alive or cam == "SPECTATE":
-        return "TAB: trocar moto  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
+        return "TAB: trocar moto  |  Mouse: olhar  |  Roda: zoom  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
+    if cam == "FIRST_PERSON":
+        return "WASD (A/D): mover  |  Mouse: olhar  |  Espaço/F: balas  |  E: veloc  |  R: fant  |  V: Chase  |  C: mapa  |  Q: sair"
     if cam == "CHASE":
-        return "A/D ou Esq/Dir: girar  |  Espaço/F: metralhadora  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
-    return "WASD / Setas: mover  |  Espaço/F: metralhadora  |  C: Chase  |  F3: debug  |  Q/Esc: sair"
+        return "WASD (A/D): mover  |  Mouse: olhar  |  Roda: zoom  |  Espaço/F: balas  |  E: veloc  |  R: fant  |  V: 1ª pess  |  C: mapa  |  Q: sair"
+    return "WASD/Setas: mover  |  Espaço/F: balas  |  E: veloc  |  R: fant  |  V: 1ª pess  |  C: Chase  |  Q: sair"
+
+
+def format_powerup_buttons(frame: FrameState) -> list[dict]:
+    """Descreve os 3 botões de superpoderes do jogador local para renderização no HUD."""
+    pid = frame.my_pid
+    tick_s = max(1, int(getattr(frame, "tick_ms", 100) or 100)) / 1000.0
+    ammo = int(getattr(frame, "ammo", {}).get(pid, 0)) if pid is not None else 0
+    speed_charges = int(getattr(frame, "speed_charges", {}).get(pid, 0)) if pid is not None else 0
+    ghost_charges = int(getattr(frame, "ghost_charges", {}).get(pid, 0)) if pid is not None else 0
+    speed_ticks = int(getattr(frame, "speed_timers", {}).get(pid, 0)) if pid is not None else 0
+    ghost_ticks = int(getattr(frame, "ghost_timers", {}).get(pid, 0)) if pid is not None else 0
+
+    def _entry(kind: str, key: str, label: str, count: int, active_ticks: int) -> dict:
+        active = active_ticks > 0
+        ready = (count > 0) and not active
+        if kind == "BULLET":
+            state_txt = f"x{count}" if count > 0 else "VAZIO"
+            ready = count > 0
+        elif active:
+            state_txt = f"ATIVO {active_ticks * tick_s:.1f}s"
+        elif count > 0:
+            state_txt = f"PRONTO x{count}"
+        else:
+            state_txt = "VAZIO"
+        return {
+            "kind": kind,
+            "key": key,
+            "label": label,
+            "count": count,
+            "active_ticks": active_ticks,
+            "state_text": state_txt,
+            "ready": ready,
+            "active": active,
+            "color": POWERUP_COLORS.get(kind, (1.0, 1.0, 1.0)),
+        }
+
+    return [
+        _entry("BULLET", "F", "BALAS", ammo, 0),
+        _entry("SPEED", "E", "VELOC 3X", speed_charges, speed_ticks),
+        _entry("GHOST", "R", "FANTASMA", ghost_charges, ghost_ticks),
+    ]
 
 
 def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
@@ -197,6 +240,16 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
     status_pill_half_w = min(asp - margin_x, 1.35)
     controls_pos = (0.0, -0.955)
 
+    # 3 botões dedicados de superpoderes centralizados estritamente abaixo de -0.82
+    btn_w = min(0.42, max(0.32, (2.0 * asp - 0.16) / 3.2))
+    btn_gap = 0.03
+    total_bw = 3.0 * btn_w + 2.0 * btn_gap
+    bx_start = -0.5 * total_bw
+    power_buttons = [
+        (bx_start + i * (btn_w + btn_gap), bx_start + i * (btn_w + btn_gap) + btn_w, -0.914, -0.826)
+        for i in range(3)
+    ]
+
     # Sobreposições centrais (contagem e tela final)
     end_half_w = min(0.82, asp * 0.62)
     end_box = (-end_half_w, end_half_w, -0.24, 0.28)
@@ -212,6 +265,7 @@ def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
         "status_pos": status_pos,
         "status_pill_half_w": status_pill_half_w,
         "controls_pos": controls_pos,
+        "power_buttons": power_buttons,
         "countdown_pos": (0.0, 0.02),
         "end_box": end_box,
     }
@@ -526,10 +580,12 @@ class Hud:
         self.quality = quality
         self.debug_visible = False
         self.camera_mode = "OVERVIEW"
+        self.camera_distance: float | None = None
 
         self._feed = EventFeed()
         self._fps = FpsTracker()
         self._go_timer = 0.0
+        self._anim_t = 0.0
         self._prev_phase = PHASE_WAITING
         self._prev_countdown_digit: str = ""
         self._countdown_pop_timer = 0.0
@@ -543,6 +599,7 @@ class Hud:
         self._debug_group: dict = {}
         self._status_group: dict = {}
         self._controls_group: dict = {}
+        self._power_buttons: list[dict] = []
         self._controls_tn = None
         self._controls_np = None
         self._last_controls_txt: str = ""
@@ -563,10 +620,12 @@ class Hud:
         self.debug_visible = not self.debug_visible
         return self.debug_visible
 
-    def set_camera_mode(self, mode: str) -> None:
-        """Atualiza o modo de câmera exibido no badge e na barra de controles."""
+    def set_camera_mode(self, mode: str, distance: float | None = None) -> None:
+        """Atualiza o modo de câmera exibido no badge, no F3 e na barra de controles."""
         if mode:
             self.camera_mode = str(mode).upper()
+        if distance is not None:
+            self.camera_distance = float(distance)
 
     def _get_aspect_ratio(self) -> float:
         try:
@@ -690,10 +749,34 @@ class Hud:
         c_bg = _make_card_np(c_grp, "ctrl_bg", (-1.0, 1.0, -0.022, 0.022), (0.006, 0.014, 0.028, 0.34), 10)
         c_bd = _make_border_np(c_grp, "ctrl_bd", (-1.0, 1.0, -0.022, 0.022), (0.14, 0.60, 0.96, 0.18), 1.0, 11)
         self._controls_tn, self._controls_np = _make_text_node(
-            c_grp, "hud_controls", "center", 0.029, 12, font=hud_font
+            c_grp, "hud_controls", "center", 0.025, 12, font=hud_font
         )
         self._controls_tn.setTextColor(0.76, 0.88, 0.96, 0.78)
         self._controls_group = {"root": c_grp, "bg": c_bg, "border": c_bd}
+
+        # 3 botões dedicados de superpoderes (Balas, Super Velocidade, Fantasma)
+        self._power_buttons = []
+        for i in range(3):
+            p_grp = self._root.attachNewNode(f"hud_power_btn_{i}")
+            p_bg = _make_card_np(p_grp, f"pbtn_bg_{i}", (0.0, 1.0, 0.0, 1.0), (0.008, 0.016, 0.032, 0.52), 10)
+            p_bd = _make_border_np(p_grp, f"pbtn_bd_{i}", (0.0, 1.0, 0.0, 1.0), (0.35, 0.50, 0.68, 0.45), 1.6, 11)
+            k_bg = _make_card_np(p_grp, f"pbtn_keybg_{i}", (0.0, 1.0, 0.0, 1.0), (0.12, 0.18, 0.28, 0.85), 11)
+            k_tn, k_np = _make_text_node(p_grp, f"pbtn_key_{i}", "center", 0.036, 12, font=hud_font)
+            n_tn, n_np = _make_text_node(p_grp, f"pbtn_name_{i}", "left", 0.027, 12, font=hud_font)
+            s_tn, s_np = _make_text_node(p_grp, f"pbtn_state_{i}", "left", 0.025, 12, font=hud_font)
+            p_grp.hide()
+            self._power_buttons.append({
+                "root": p_grp,
+                "bg": p_bg,
+                "border": p_bd,
+                "key_bg": k_bg,
+                "key_tn": k_tn,
+                "key_np": k_np,
+                "name_tn": n_tn,
+                "name_np": n_np,
+                "state_tn": s_tn,
+                "state_np": s_np,
+            })
 
         # Contagem regressiva grande central
         self._countdown_tn, self._countdown_np = _make_text_node(
@@ -795,8 +878,25 @@ class Hud:
 
         cx, cz = lay["controls_pos"]
         self._controls_group["root"].setPos(cx, 0.0, cz + 0.010)
-        self._controls_np.setPos(0.0, 0.0, -0.010)
+        self._controls_np.setPos(0.0, 0.0, -0.009)
         self._sync_controls_pill_width(lay["aspect"])
+        for i, rect in enumerate(lay["power_buttons"]):
+            if i >= len(self._power_buttons):
+                break
+            pb = self._power_buttons[i]
+            bx0, bx1, bz0, bz1 = rect
+            bw, bh = bx1 - bx0, bz1 - bz0
+            pb["root"].setPos(bx0, 0.0, bz0)
+            pb["bg"].setScale(bw, 1.0, bh)
+            pb["border"].setScale(bw, 1.0, bh)
+            pad = 0.010
+            kw = min(0.088, bw * 0.24)
+            kh = max(0.030, bh - 2.0 * pad)
+            pb["key_bg"].setPos(pad, 0.0, pad)
+            pb["key_bg"].setScale(kw, 1.0, kh)
+            pb["key_np"].setPos(pad + 0.5 * kw, 0.0, 0.5 * bh - 0.012)
+            pb["name_np"].setPos(pad + kw + 0.020, 0.0, bh - 0.033)
+            pb["state_np"].setPos(pad + kw + 0.020, 0.0, 0.018)
         self._countdown_np.setPos(lay["countdown_pos"][0], 0.0, lay["countdown_pos"][1])
 
         ex0, ex1, ez0, ez1 = lay["end_box"]
@@ -830,7 +930,21 @@ class Hud:
                 label = _POWERUP_FEED_LABELS.get(kind, str(kind))
                 pr, pg, pb = POWERUP_COLORS.get(kind, (0.9, 0.95, 1.0))
                 cor_p = (0.30 + 0.70 * pr, 0.30 + 0.70 * pg, 0.30 + 0.70 * pb)
-                self._feed.push(f"{nome}: {label}", cor_p)
+                if kind == "SPEED":
+                    self._feed.push(f"{nome}: guardou {label} [E]", cor_p)
+                elif kind == "GHOST":
+                    self._feed.push(f"{nome}: guardou {label} [R]", cor_p)
+                else:
+                    self._feed.push(f"{nome}: {label}", cor_p)
+
+        for spid in getattr(frame, "speed_activated", ()):
+            nome = frame.names.get(int(spid), f"J{spid}")
+            pr, pg, pb = POWERUP_COLORS["SPEED"]
+            self._feed.push(f"{nome}: ativou VELOCIDADE 3X", (0.30 + 0.70 * pr, 0.30 + 0.70 * pg, 0.30 + 0.70 * pb))
+        for gpid in getattr(frame, "ghost_activated", ()):
+            nome = frame.names.get(int(gpid), f"J{gpid}")
+            pr, pg, pb = POWERUP_COLORS["GHOST"]
+            self._feed.push(f"{nome}: ativou SEM COLISÃO", (0.30 + 0.70 * pr, 0.30 + 0.70 * pg, 0.30 + 0.70 * pb))
 
         if self._prev_phase == PHASE_COUNTDOWN and frame.phase == PHASE_PLAYING:
             self._go_timer = GO_FLASH_S
@@ -861,12 +975,18 @@ class Hud:
             if vivo:
                 card["name_tn"].setTextColor(0.95, 0.98, 1.0, 1.0)
                 ammo_val = getattr(frame, "ammo", {}).get(pid)
+                sc = getattr(frame, "speed_charges", {}).get(pid, 0)
+                gc = getattr(frame, "ghost_charges", {}).get(pid, 0)
                 st = getattr(frame, "speed_timers", {}).get(pid, 0)
                 gt = getattr(frame, "ghost_timers", {}).get(pid, 0)
-                if ammo_val is not None or st > 0 or gt > 0:
+                if ammo_val is not None or sc > 0 or gc > 0 or st > 0 or gt > 0:
                     tags = []
                     if ammo_val is not None:
                         tags.append(f"B:{ammo_val}")
+                    if sc > 0:
+                        tags.append(f"V:{sc}")
+                    if gc > 0:
+                        tags.append(f"G:{gc}")
                     if st > 0:
                         tags.append(f"3X:{st}")
                     if gt > 0:
@@ -909,9 +1029,13 @@ class Hud:
 
         cam_display = self.camera_mode
         if frame.my_pid is not None and frame.my_pid in frame.bikes and not frame.bikes[frame.my_pid].alive:
-            if cam_display == "CHASE":
+            if cam_display in ("CHASE", "FIRST_PERSON"):
                 cam_display = "SPECTATE"
-        self._badge["cam_tn"].setText(f"CAM: {cam_display}")
+        if cam_display == "FIRST_PERSON":
+            cam_label = "1ª PESSOA"
+        else:
+            cam_label = cam_display
+        self._badge["cam_tn"].setText(f"CAM: {cam_label}")
         self._badge["cam_tn"].setTextColor(0.35, 0.88, 1.0, 0.95)
 
     def _update_feed_nodes(self) -> None:
@@ -935,8 +1059,13 @@ class Hud:
             self._debug_group["root"].hide()
             return
         self._debug_group["root"].show()
+        dist_txt = (
+            f" {self.camera_distance:.1f}m"
+            if self.camera_distance is not None and self.camera_mode in ("CHASE", "SPECTATE")
+            else ""
+        )
         self._debug_group["tn"].setText(
-            f"FPS {self._fps.fps:5.1f} | {self._fps.frame_ms:4.1f} ms | {self.camera_mode} | {frame.phase}"
+            f"FPS {self._fps.fps:5.1f} | {self._fps.frame_ms:4.1f} ms | {self.camera_mode}{dist_txt} | {frame.phase}"
         )
         self._debug_group["tn"].setTextColor(0.42, 1.0, 0.72, 0.96)
 
@@ -973,11 +1102,54 @@ class Hud:
         max_hw = max(0.42, float(aspect) - 0.06)
         txt_w = max(0.0, float(self._controls_tn.getRight()) - float(self._controls_tn.getLeft()))
         if txt_w > 0.01:
-            half_w = min(max_hw, max(0.32, 0.5 * txt_w * 0.030 + 0.055))
+            half_w = min(max_hw, max(0.36, 0.5 * txt_w * 0.026 + 0.055))
         else:
             half_w = min(max_hw, 0.56)
         self._controls_group["bg"].setScale(half_w, 1.0, 1.0)
         self._controls_group["border"].setScale(half_w, 1.0, 1.0)
+
+    def _update_powerup_buttons(self, frame: FrameState) -> None:
+        if not self._power_buttons:
+            return
+        status_txt = (frame.status or "").strip()
+        my_alive = (
+            frame.my_pid is not None
+            and frame.my_pid in frame.bikes
+            and bool(frame.bikes[frame.my_pid].alive)
+        )
+        if frame.phase != PHASE_PLAYING or not my_alive or bool(status_txt):
+            for pb in self._power_buttons:
+                pb["root"].hide()
+            return
+        buttons = format_powerup_buttons(frame)
+        pulse = 0.72 + 0.28 * math.sin(self._anim_t * 10.0)
+        for pb, info in zip(self._power_buttons, buttons):
+            r, g, b = info["color"]
+            pb["root"].show()
+            pb["key_tn"].setText(info["key"])
+            pb["name_tn"].setText(info["label"])
+            pb["state_tn"].setText(info["state_text"])
+            if info["active"]:
+                pb["bg"].setColor(0.03 + 0.14 * r, 0.04 + 0.14 * g, 0.06 + 0.14 * b, 0.72)
+                pb["border"].setColorScale(r, g, b, min(1.0, 0.75 + 0.25 * pulse))
+                pb["key_bg"].setColor(r, g, b, 0.92)
+                pb["key_tn"].setTextColor(0.04, 0.06, 0.10, 1.0)
+                pb["name_tn"].setTextColor(1.0, 1.0, 1.0, 1.0)
+                pb["state_tn"].setTextColor(0.35 + 0.65 * r, 0.35 + 0.65 * g, 0.35 + 0.65 * b, 1.0)
+            elif info["ready"]:
+                pb["bg"].setColor(0.012 + 0.06 * r, 0.020 + 0.06 * g, 0.040 + 0.06 * b, 0.58)
+                pb["border"].setColorScale(r, g, b, 0.85)
+                pb["key_bg"].setColor(0.08 + 0.36 * r, 0.10 + 0.36 * g, 0.14 + 0.36 * b, 0.92)
+                pb["key_tn"].setTextColor(0.96, 0.98, 1.0, 1.0)
+                pb["name_tn"].setTextColor(0.94, 0.97, 1.0, 0.98)
+                pb["state_tn"].setTextColor(0.32 + 0.68 * r, 0.32 + 0.68 * g, 0.32 + 0.68 * b, 0.98)
+            else:
+                pb["bg"].setColor(0.008, 0.014, 0.028, 0.36)
+                pb["border"].setColorScale(0.32, 0.42, 0.54, 0.32)
+                pb["key_bg"].setColor(0.09, 0.13, 0.19, 0.65)
+                pb["key_tn"].setTextColor(0.56, 0.64, 0.74, 0.72)
+                pb["name_tn"].setTextColor(0.58, 0.66, 0.76, 0.68)
+                pb["state_tn"].setTextColor(0.48, 0.54, 0.62, 0.62)
 
     def _update_countdown(self, frame: FrameState, dt: float) -> None:
         txt = format_countdown_text(frame.phase, frame.countdown_s, self._go_timer)
@@ -1049,6 +1221,7 @@ class Hud:
             self.set_camera_mode(camera_mode)
 
         step_dt = max(0.0, float(dt))
+        self._anim_t += step_dt
         self._fps.update(step_dt)
         self._process_events(frame, step_dt)
 
@@ -1069,6 +1242,7 @@ class Hud:
         self._update_feed_nodes()
         self._update_debug_panel(frame)
         self._update_status_and_controls(frame)
+        self._update_powerup_buttons(frame)
         self._update_countdown(frame, step_dt)
         self._update_end_overlay(frame)
         self._update_minimap(frame)
@@ -1124,6 +1298,7 @@ class Hud:
         self._feed_nodes.clear()
         self._debug_group.clear()
         self._status_group.clear()
+        self._power_buttons.clear()
         self._end_group.clear()
         self._minimap.clear()
 
@@ -1139,6 +1314,7 @@ __all__ = [
     "compute_hud_layout",
     "controls_hint_text",
     "format_countdown_text",
+    "format_powerup_buttons",
     "format_reason_text",
     "format_result_texts",
     "format_short_reason",

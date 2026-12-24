@@ -88,6 +88,10 @@ def _registros_equivalentes(sim, rec, mv_map, el_map):
     rec_pu = sorted((int(x[0]), int(x[1]), int(x[2]), str(x[3])) for x in rec.get("powerups_picked", ()))
     if sim_pu != rec_pu:
         return False
+    if sorted(int(x) for x in sim.get("speed_activated", ())) != sorted(int(x) for x in rec.get("speed_activated", ())):
+        return False
+    if sorted(int(x) for x in sim.get("ghost_activated", ())) != sorted(int(x) for x in rec.get("ghost_activated", ())):
+        return False
     if sorted(int(x) for x in sim.get("bullets_fired", ())) != sorted(int(x) for x in rec.get("bullets_fired", ())):
         return False
     if _norm_bullets(sim.get("bullets", ())) != _norm_bullets(rec.get("bullets", ())):
@@ -129,6 +133,8 @@ class RuntimeAntiCheat:
         self.portal_cooldowns = {}
         self.speed_timers = {}
         self.ghost_timers = {}
+        self.speed_charges = {}
+        self.ghost_charges = {}
         self.ammo = {}
         self.shoot_cooldowns = {}
         self.powerups = {}
@@ -150,6 +156,8 @@ class RuntimeAntiCheat:
         self.portal_cooldowns = self._estado["portal_cooldowns"]
         self.speed_timers = self._estado["speed_timers"]
         self.ghost_timers = self._estado["ghost_timers"]
+        self.speed_charges = self._estado["speed_charges"]
+        self.ghost_charges = self._estado["ghost_charges"]
         self.ammo = self._estado["ammo"]
         self.shoot_cooldowns = self._estado["shoot_cooldowns"]
         self.powerups = self._estado["powerups"]
@@ -364,6 +372,44 @@ class RuntimeAntiCheat:
                     return None, AuditResult(False, "POWERUP_INVALIDO", f"Powerup inválido para jogador {pid} em ({px},{py}) no ciclo {n}", tick=n, player_id=pid)
                 vistos_pu.add((px, py))
 
+        if "speed_activated" in rec:
+            raw_sa = rec["speed_activated"]
+            if not isinstance(raw_sa, list):
+                return None, AuditResult(False, "POWERUP_INVALIDO", f"Campo speed_activated inválido no ciclo {n}", tick=n)
+            vistos_sa = set()
+            for pid in raw_sa:
+                if not _is_int(pid):
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"ID de speed_activated inválido no ciclo {n}", tick=n)
+                if pid not in self.alive:
+                    return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"speed_activated para jogador inexistente {pid}", tick=n, player_id=pid)
+                if (
+                    pid in vistos_sa
+                    or pid not in vivos_antes
+                    or self.speed_charges.get(pid, 0) <= 0
+                    or self.speed_timers.get(pid, 0) > 0
+                ):
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"Ativação ilegal de SPEED para jogador {pid} no ciclo {n}", tick=n, player_id=pid)
+                vistos_sa.add(pid)
+
+        if "ghost_activated" in rec:
+            raw_ga = rec["ghost_activated"]
+            if not isinstance(raw_ga, list):
+                return None, AuditResult(False, "POWERUP_INVALIDO", f"Campo ghost_activated inválido no ciclo {n}", tick=n)
+            vistos_ga = set()
+            for pid in raw_ga:
+                if not _is_int(pid):
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"ID de ghost_activated inválido no ciclo {n}", tick=n)
+                if pid not in self.alive:
+                    return None, AuditResult(False, "JOGADOR_DESCONHECIDO", f"ghost_activated para jogador inexistente {pid}", tick=n, player_id=pid)
+                if (
+                    pid in vistos_ga
+                    or pid not in vivos_antes
+                    or self.ghost_charges.get(pid, 0) <= 0
+                    or self.ghost_timers.get(pid, 0) > 0
+                ):
+                    return None, AuditResult(False, "POWERUP_INVALIDO", f"Ativação ilegal de GHOST para jogador {pid} no ciclo {n}", tick=n, player_id=pid)
+                vistos_ga.add(pid)
+
         if "bullets_fired" in rec:
             raw_fired = rec["bullets_fired"]
             if not isinstance(raw_fired, list):
@@ -418,8 +464,12 @@ class RuntimeAntiCheat:
 
         return portal_teleports, None
 
-    def _is_ghost(self, pid):
-        return (self.ghost_timers.get(pid, 0) > 0) or (self.heads[pid] in self.obstacles)
+    def _is_ghost(self, pid, ghost_activated=()):
+        return (
+            (self.ghost_timers.get(pid, 0) > 0)
+            or (pid in ghost_activated)
+            or (self.heads[pid] in self.obstacles)
+        )
 
     def _checar_celula_movimento(self, pid, pos, caudas_livres, n, msg_prefixo):
         motivo = avaliar_celula_estatica(
@@ -443,15 +493,23 @@ class RuntimeAntiCheat:
             )
         return None
 
-    def _diagnosticar_movimentos(self, n, mv_map, portal_teleports, caudas_livres):
+    def _diagnosticar_movimentos(
+        self,
+        n,
+        mv_map,
+        portal_teleports,
+        caudas_livres,
+        speed_activated=(),
+        ghost_activated=(),
+    ):
         """Valida movimentos individuais e infere a direção efetiva de cada moto em `mv`."""
         mv_dirs = {}
         alvos_mv_corporeos = {}
         for pid, (nx, ny) in mv_map.items():
             ox, oy = self.heads[pid]
             boost_ativo = self.boost_timers.get(pid, 0) > 0
-            speed_ativo = self.speed_timers.get(pid, 0) > 0
-            ghost_ativo = self._is_ghost(pid)
+            speed_ativo = (self.speed_timers.get(pid, 0) > 0) or (pid in speed_activated)
+            ghost_ativo = self._is_ghost(pid, ghost_activated)
             passo_esperado = SUPER_SPEED_STEPS if speed_ativo else (2 if boost_ativo else 1)
 
             if pid in portal_teleports:
@@ -546,13 +604,20 @@ class RuntimeAntiCheat:
 
         return mv_dirs, alvos_mv_corporeos, None
 
-    def _simular_direcao_individual(self, pid, direcao, caudas_livres):
+    def _simular_direcao_individual(
+        self,
+        pid,
+        direcao,
+        caudas_livres,
+        speed_activated=(),
+        ghost_activated=(),
+    ):
         """Avalia o desfecho físico de `pid` escolhendo `direcao`: `'WALL'`, `'TRAIL'` ou alvo livre."""
         ox, oy = self.heads[pid]
         ux, uy = DELTA[direcao]
         boost_ativo = self.boost_timers.get(pid, 0) > 0
-        speed_ativo = self.speed_timers.get(pid, 0) > 0
-        ghost_ativo = self._is_ghost(pid)
+        speed_ativo = (self.speed_timers.get(pid, 0) > 0) or (pid in speed_activated)
+        ghost_ativo = self._is_ghost(pid, ghost_activated)
         n_passos = SUPER_SPEED_STEPS if speed_ativo else (2 if boost_ativo else 1)
 
         cx, cy = ox, oy
@@ -578,21 +643,30 @@ class RuntimeAntiCheat:
                 return "OK", (tx, ty)
         return "OK", (fx, fy)
 
-    def _can_form_head_collisions(self, head_pids, occupied_by_movers, caudas_livres):
+    def _can_form_head_collisions(
+        self,
+        head_pids,
+        occupied_by_movers,
+        caudas_livres,
+        speed_activated=(),
+        ghost_activated=(),
+    ):
         """Verifica se `head_pids` podem colidir frontalmente em células livres (>= 2 motos/célula)."""
         if len(head_pids) < 2 or len(head_pids) > MAX_AUDIT_PLAYERS:
             return False
 
         opcoes = {}
         for pid in head_pids:
-            if self._is_ghost(pid):
+            if self._is_ghost(pid, ghost_activated):
                 return False
             oposto = OPOSTO[self.dirs[pid]]
             livres = []
             for d in DELTA:
                 if d == oposto:
                     continue
-                status, alvo = self._simular_direcao_individual(pid, d, caudas_livres)
+                status, alvo = self._simular_direcao_individual(
+                    pid, d, caudas_livres, speed_activated, ghost_activated
+                )
                 if status == "OK" and alvo not in occupied_by_movers:
                     livres.append(alvo)
             if not livres:
@@ -616,18 +690,29 @@ class RuntimeAntiCheat:
 
         return _buscar(0)
 
-    def _diagnosticar_eliminacoes(self, n, el_map, alvos_mv, caudas_livres, rec=None):
+    def _diagnosticar_eliminacoes(
+        self,
+        n,
+        el_map,
+        alvos_mv,
+        caudas_livres,
+        rec=None,
+        speed_activated=(),
+        ghost_activated=(),
+    ):
         """Verifica plausibilidade física das eliminações reportadas para código de erro específico."""
         head_pids = []
         tem_balas = bool(self.bullets) or bool((rec or {}).get("bullets_fired"))
         for pid, motivo in el_map.items():
             if motivo in ("WALL", "TRAIL"):
-                if self._is_ghost(pid):
+                if self._is_ghost(pid, ghost_activated):
                     desfechos = []
                 else:
                     oposto = OPOSTO[self.dirs[pid]]
                     desfechos = [
-                        self._simular_direcao_individual(pid, d, caudas_livres)[0]
+                        self._simular_direcao_individual(
+                            pid, d, caudas_livres, speed_activated, ghost_activated
+                        )[0]
                         for d in DELTA
                         if d != oposto
                     ]
@@ -646,14 +731,16 @@ class RuntimeAntiCheat:
             elif motivo == "HEAD":
                 head_pids.append(pid)
             elif motivo == "BULLET":
-                if self._is_ghost(pid) or not tem_balas:
+                if self._is_ghost(pid, ghost_activated) or not tem_balas:
                     return AuditResult(
                         False, "ELIMINACAO_FALSA_BULLET",
                         f"Eliminação BULLET impossível para jogador {pid} no ciclo {n}",
                         tick=n, player_id=pid,
                     )
 
-        if head_pids and not self._can_form_head_collisions(head_pids, set(alvos_mv), caudas_livres):
+        if head_pids and not self._can_form_head_collisions(
+            head_pids, set(alvos_mv), caudas_livres, speed_activated, ghost_activated
+        ):
             return AuditResult(
                 False, "ELIMINACAO_FALSA_HEAD",
                 f"Colisão HEAD impossível para jogador(es) {sorted(head_pids)} no ciclo {n}",
@@ -672,6 +759,8 @@ class RuntimeAntiCheat:
             )
 
         disparos = tuple(rec.get("bullets_fired", ()))
+        ativar_speed = tuple(rec.get("speed_activated", ()))
+        ativar_ghost = tuple(rec.get("ghost_activated", ()))
         opcoes_el = [
             [d for d in DELTA if d != OPOSTO[self.dirs[pid]]]
             for pid in el_nao_disc
@@ -681,7 +770,15 @@ class RuntimeAntiCheat:
             direcoes = dict(mv_dirs)
             for pid, d in zip(el_nao_disc, escolha):
                 direcoes[pid] = d
-            sim = game_logic.step(self._estado, direcoes, desconectados, n, disparos=disparos)
+            sim = game_logic.step(
+                self._estado,
+                direcoes,
+                desconectados,
+                n,
+                disparos=disparos,
+                ativar_speed=ativar_speed,
+                ativar_ghost=ativar_ghost,
+            )
             ultimo_sim = sim
             if _registros_equivalentes(sim, rec, mv_map, el_map):
                 return None
@@ -738,13 +835,28 @@ class RuntimeAntiCheat:
             excluir_pids=desconectados,
         )
 
+        speed_activated = set(rec.get("speed_activated", ()))
+        ghost_activated = set(rec.get("ghost_activated", ()))
         mv_dirs, alvos_mv, erro_mv = self._diagnosticar_movimentos(
-            n, mv_map, portal_teleports, caudas_livres
+            n,
+            mv_map,
+            portal_teleports,
+            caudas_livres,
+            speed_activated=speed_activated,
+            ghost_activated=ghost_activated,
         )
         if erro_mv is not None:
             return erro_mv
 
-        erro_el = self._diagnosticar_eliminacoes(n, el_map, alvos_mv, caudas_livres, rec=rec)
+        erro_el = self._diagnosticar_eliminacoes(
+            n,
+            el_map,
+            alvos_mv,
+            caudas_livres,
+            rec=rec,
+            speed_activated=speed_activated,
+            ghost_activated=ghost_activated,
+        )
         if erro_el is not None:
             return erro_el
 

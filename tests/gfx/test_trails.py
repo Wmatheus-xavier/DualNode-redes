@@ -7,9 +7,10 @@ import sys
 import time
 import unittest
 
-from peer.gfx.palette import TAIL_OFFSET
+from peer.gfx.motion import MotionModel
+from peer.gfx.palette import DIR_DELTA, DIR_HEADING, TAIL_OFFSET
 from peer.gfx.scene import ArenaScene, grid_to_world
-from peer.gfx.state import PHASE_PLAYING, BikeState, FrameState, Pose
+from peer.gfx.state import PHASE_PLAYING, PHASE_WAITING, BikeState, FrameState, Pose
 from peer.gfx.trails import (
     INDICES_PER_SEGMENT,
     TRAIL_HEIGHT,
@@ -114,6 +115,179 @@ def _worker_trail_offscreen(q) -> None:
         trails.destroy()
         scene.destroy()
         q.put(("ok", pts0, elim1, inten1, rebuilt_pts))
+    except Exception as exc:
+        q.put(("err", repr(exc)))
+    finally:
+        base.destroy()
+
+
+def _max_segment_turn_deg(pts: list[tuple[float, float]]) -> float:
+    max_ang = 0.0
+    for i in range(1, len(pts) - 1):
+        v1x = pts[i][0] - pts[i - 1][0]
+        v1y = pts[i][1] - pts[i - 1][1]
+        v2x = pts[i + 1][0] - pts[i][0]
+        v2y = pts[i + 1][1] - pts[i][1]
+        m1 = math.hypot(v1x, v1y)
+        m2 = math.hypot(v2x, v2y)
+        if m1 > 1e-6 and m2 > 1e-6:
+            dot = max(-1.0, min(1.0, (v1x * v2x + v1y * v2y) / (m1 * m2)))
+            max_ang = max(max_ang, math.degrees(math.acos(dot)))
+    return max_ang
+
+
+def _worker_trail_cinematica_offscreen(q) -> None:
+    """Valida TrailManager acoplado a MotionModel a 60 fps em spawn, curvas, zigue-zague, boost 2x e portal."""
+    import builtins
+    from direct.showbase.ShowBase import ShowBase
+    from panda3d.core import loadPrcFileData
+
+    loadPrcFileData(
+        "test-trails-kin-off",
+        "window-type offscreen\naudio-library-name null\nnotify-level fatal\nload-display p3headlessgl",
+    )
+    try:
+        base = ShowBase()
+    except Exception:
+        base_ant = getattr(builtins, "base", None)
+        if base_ant is not None:
+            try:
+                base_ant.destroy()
+            except Exception:
+                pass
+        loadPrcFileData("test-trails-kin-off-fb", "load-display p3tinydisplay")
+        base = ShowBase()
+
+    try:
+        scene = ArenaScene(base, 40, 20, quality="low")
+        trails = TrailManager(base, scene, quality="medium")
+        dt = 1.0 / 60.0
+
+        def _mf(tick, alpha, bikes, phase=PHASE_PLAYING, portals=None):
+            return FrameState(
+                width=40,
+                height=20,
+                tick_ms=100,
+                tick=tick,
+                alpha=alpha,
+                phase=phase,
+                countdown_s=0.0,
+                bikes=bikes,
+                events=[],
+                my_pid=0,
+                names={pid: f"P{pid}" for pid in bikes},
+                status="",
+                result=None,
+                confirming=False,
+                portals_used=portals or [],
+            )
+
+        # 1) Spawn nas 4 direções: sem dobra para trás e ponta sempre colada na traseira
+        for d_dir in ("U", "D", "L", "R"):
+            dx, dy = DIR_DELTA[d_dir]
+            trails.reset(40, 20)
+            mm = MotionModel(100)
+            f0 = _mf(0, 0.0, {0: BikeState(0, (15, 10), (15, 10), d_dir, True)}, phase=PHASE_WAITING)
+            mm.reset(f0)
+            p0 = mm.update(f0, 0.0)
+            trails.update(p0, f0)
+            for k in range(1, 7):
+                f = _mf(1, k / 6.0, {0: BikeState(0, (15, 10), (15 + dx, 10 + dy), d_dir, True)})
+                poses = mm.update(f, dt)
+                trails.update(poses, f)
+                tip_exp = scene.grid_to_world(*emission_point_grid(poses[0]))
+                tip_act = trails._tracks[0].builder.last_point
+                assert tip_act is not None
+                assert math.hypot(tip_act[0] - tip_exp[0], tip_act[1] - tip_exp[1]) < 1e-4
+
+            pts = trails._tracks[0].builder.points
+            assert len(pts) >= 2
+            rad = math.radians(float(DIR_HEADING[d_dir]))
+            fwd_w = (-math.sin(rad), math.cos(rad))
+            for a_pt, b_pt in zip(pts, pts[1:]):
+                assert (b_pt[0] - a_pt[0]) * fwd_w[0] + (b_pt[1] - a_pt[1]) * fwd_w[1] > 0.0
+
+        # 2) Curva simples, zigue-zague e boost 2x a 60 fps
+        cenarios = [
+            (
+                "curva",
+                [(1, (8, 10), (9, 10), "R"), (2, (9, 10), (9, 11), "D")]
+                + [(3 + i, (9, 11 + i), (9, 12 + i), "D") for i in range(4)],
+            ),
+            (
+                "zigzag",
+                [
+                    (1, (4, 5), (5, 5), "R"),
+                    (2, (5, 5), (5, 6), "D"),
+                    (3, (5, 6), (6, 6), "R"),
+                    (4, (6, 6), (6, 7), "D"),
+                    (5, (6, 7), (5, 7), "L"),
+                    (6, (5, 7), (5, 6), "U"),
+                ],
+            ),
+            (
+                "boost2x",
+                [(1, (10, 8), (12, 8), "R"), (2, (12, 8), (12, 10), "D")]
+                + [(3 + i, (12, 10 + 2 * i), (12, 12 + 2 * i), "D") for i in range(3)],
+            ),
+        ]
+        for cname, steps in cenarios:
+            trails.reset(40, 20)
+            mm = MotionModel(100)
+            c_ini = steps[0][1]
+            d_ini = steps[0][3]
+            mm.reset(_mf(0, 0.0, {0: BikeState(0, c_ini, c_ini, d_ini, True)}, phase=PHASE_WAITING))
+            for tick, cp, cc, d in steps:
+                for k in range(1, 7):
+                    f = _mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)})
+                    poses = mm.update(f, dt)
+                    trails.update(poses, f)
+                    tip_exp = scene.grid_to_world(*emission_point_grid(poses[0]))
+                    tip_act = trails._tracks[0].builder.last_point
+                    assert math.hypot(tip_act[0] - tip_exp[0], tip_act[1] - tip_exp[1]) < 1e-4, cname
+            max_ang = _max_segment_turn_deg(trails._tracks[0].builder.points)
+            assert max_ang < 24.0, f"{cname} quina abrupta: {max_ang}"
+
+        # 3) Portal (pose.discontinuous = True): corte limpo sem triângulo cruzando a arena
+        trails.reset(40, 20)
+        mm = MotionModel(100)
+        mm.reset(_mf(0, 0.0, {0: BikeState(0, (5, 5), (5, 5), "R", True)}, phase=PHASE_WAITING))
+        for k in range(1, 7):
+            f = _mf(1, k / 6.0, {0: BikeState(0, (5, 5), (6, 5), "R", True)})
+            trails.update(mm.update(f, dt), f)
+        pts_antes = trails._tracks[0].builder.point_count
+        assert pts_antes >= 2
+
+        for k in range(1, 7):
+            f_port = _mf(
+                2,
+                k / 6.0,
+                {0: BikeState(0, (6, 5), (34, 15), "L", True)},
+                portals=[(0, 6.0, 5.0, 34.0, 15.0)],
+            )
+            poses_p = mm.update(f_port, dt)
+            trails.update(poses_p, f_port)
+            tip_exp = scene.grid_to_world(*emission_point_grid(poses_p[0]))
+            tip_act = trails._tracks[0].builder.last_point
+            assert math.hypot(tip_act[0] - tip_exp[0], tip_act[1] - tip_exp[1]) < 1e-4
+
+        for k in range(1, 7):
+            f_post = _mf(3, k / 6.0, {0: BikeState(0, (34, 15), (33, 15), "L", True)})
+            poses_post = mm.update(f_post, dt)
+            trails.update(poses_post, f_post)
+
+        b = trails._tracks[0].builder
+        assert len(b._polylines) == 2
+        split_pt = b._polylines[1]
+        for k in range(0, len(b.indices), 3):
+            tri = b.indices[k : k + 3]
+            pt_indices = [idx // VERTS_PER_POINT for idx in tri]
+            lados = {0 if pi < split_pt else 1 for pi in pt_indices}
+            assert len(lados) == 1, f"Triângulo ligou antes/depois do portal: {pt_indices}"
+
+        trails.destroy()
+        scene.destroy()
+        q.put(("ok",))
     except Exception as exc:
         q.put(("err", repr(exc)))
     finally:
@@ -255,6 +429,100 @@ class TestRibbonBuilderPuro(unittest.TestCase):
                 self.assertAlmostEqual(wx - cx_w, esp_world_delta[0], places=6)
                 self.assertAlmostEqual(wy - cy_w, esp_world_delta[1], places=6)
 
+    def test_ribbon_motion_model_60fps_curva_zigue_zague_boost_e_portal(self):
+        """Alimenta RibbonBuilder.push_arc_point com MotionModel a 60 fps em curva, zigue-zague, boost e portal."""
+        dt = 1.0 / 60.0
+
+        def _mf(tick, alpha, bikes, phase=PHASE_PLAYING, portals=None):
+            return FrameState(
+                width=40,
+                height=20,
+                tick_ms=100,
+                tick=tick,
+                alpha=alpha,
+                phase=phase,
+                countdown_s=0.0,
+                bikes=bikes,
+                events=[],
+                my_pid=0,
+                names={0: "A"},
+                status="",
+                result=None,
+                confirming=False,
+                portals_used=portals or [],
+            )
+
+        cenarios = [
+            (
+                "curva",
+                [(1, (10, 10), (11, 10), "R"), (2, (11, 10), (11, 11), "D")]
+                + [(3 + i, (11, 11 + i), (11, 12 + i), "D") for i in range(4)],
+            ),
+            (
+                "zigzag",
+                [
+                    (1, (4, 5), (5, 5), "R"),
+                    (2, (5, 5), (5, 6), "D"),
+                    (3, (5, 6), (6, 6), "R"),
+                    (4, (6, 6), (6, 7), "D"),
+                    (5, (6, 7), (5, 7), "L"),
+                    (6, (5, 7), (5, 6), "U"),
+                ],
+            ),
+            (
+                "boost2x",
+                [(1, (10, 8), (12, 8), "R"), (2, (12, 8), (12, 10), "D")]
+                + [(3 + i, (12, 10 + 2 * i), (12, 12 + 2 * i), "D") for i in range(3)],
+            ),
+        ]
+        for cname, steps in cenarios:
+            with self.subTest(cenario=cname):
+                mm = MotionModel(100)
+                c0 = steps[0][1]
+                d0 = steps[0][3]
+                mm.reset(_mf(0, 0.0, {0: BikeState(0, c0, c0, d0, True)}, phase=PHASE_WAITING))
+                rb = RibbonBuilder()
+                for tick, cp, cc, d in steps:
+                    for k in range(1, 7):
+                        p = mm.update(_mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)}), dt)[0]
+                        tx, ty = emission_point_grid(p)
+                        wx, wy = grid_to_world(tx, ty, 40, 20)
+                        rad = math.radians(p.heading_deg)
+                        rb.push_arc_point(wx, wy, dir_xy=(-math.sin(rad), math.cos(rad)))
+                        self.assertIsNotNone(rb.last_point)
+                        self.assertLess(math.hypot(rb.last_point[0] - wx, rb.last_point[1] - wy), 1e-4)
+                self.assertLess(_max_segment_turn_deg(rb.points), 24.0)
+
+        # Portal com pose.discontinuous=True: corta polilinha sem triângulos cruzando o salto
+        mm = MotionModel(100)
+        mm.reset(_mf(0, 0.0, {0: BikeState(0, (5, 5), (5, 5), "R", True)}, phase=PHASE_WAITING))
+        rb = RibbonBuilder()
+        for k in range(1, 7):
+            p = mm.update(_mf(1, k / 6.0, {0: BikeState(0, (5, 5), (6, 5), "R", True)}), dt)[0]
+            wx, wy = grid_to_world(*emission_point_grid(p), 40, 20)
+            rad = math.radians(p.heading_deg)
+            rb.push_arc_point(wx, wy, dir_xy=(-math.sin(rad), math.cos(rad)))
+
+        for tick, cp, cc, d, ports in (
+            (2, (6, 5), (35, 14), "L", [(0, 6.0, 5.0, 35.0, 14.0)]),
+            (3, (35, 14), (34, 14), "L", []),
+        ):
+            for k in range(1, 7):
+                p = mm.update(_mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)}, portals=ports), dt)[0]
+                if p.discontinuous:
+                    rb.start_polyline()
+                wx, wy = grid_to_world(*emission_point_grid(p), 40, 20)
+                rad = math.radians(p.heading_deg)
+                rb.push_arc_point(wx, wy, dir_xy=(-math.sin(rad), math.cos(rad)))
+                self.assertLess(math.hypot(rb.last_point[0] - wx, rb.last_point[1] - wy), 1e-4)
+
+        self.assertEqual(len(rb._polylines), 2)
+        split_pt = rb._polylines[1]
+        for k in range(0, len(rb.indices), 3):
+            tri = rb.indices[k : k + 3]
+            lados = {0 if (idx // VERTS_PER_POINT) < split_pt else 1 for idx in tri}
+            self.assertEqual(len(lados), 1)
+
 
 class TestReconstructCellChains(unittest.TestCase):
     def test_caminho_em_l_com_head_conhecido(self):
@@ -310,6 +578,16 @@ class TestTrailManagerOffscreen(unittest.TestCase):
         self.assertTrue(elim1)
         self.assertAlmostEqual(inten1, 0.50, places=2)
         self.assertEqual(rebuilt_pts, 2)
+
+    def test_trail_manager_curva_zigue_zague_boost_spawn_e_portal(self):
+        ctx = multiprocessing.get_context("spawn")
+        q = ctx.Queue()
+        proc = ctx.Process(target=_worker_trail_cinematica_offscreen, args=(q,))
+        proc.start()
+        proc.join(timeout=20.0)
+        self.assertEqual(proc.exitcode, 0)
+        res = q.get(timeout=5.0)
+        self.assertEqual(res[0], "ok", msg=str(res))
 
 
 if __name__ == "__main__":

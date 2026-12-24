@@ -1,6 +1,7 @@
 """Testes do gerenciador visual `BikeManager` em Panda3D offscreen isolado (Agente 3)."""
 
 import builtins
+import math
 import multiprocessing
 import os
 import subprocess
@@ -202,6 +203,22 @@ def _worker_bikes_offscreen(q) -> None:
         bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="CHASE")
         assert rv0.name_np is not None and rv0.name_np.isHidden()
         assert rv1.name_np is not None and not rv1.name_np.isHidden()
+        # Em FIRST_PERSON oculta piloto e rótulo local apenas em MAIN_CAM_BIT (mantendo reflexo)
+        from panda3d.core import BitMask32
+        from peer.gfx.palette import MAIN_CAM_BIT
+        main_mask = BitMask32.bit(MAIN_CAM_BIT)
+        bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="FIRST_PERSON")
+        assert rv0.name_np is not None and rv0.name_np.isHidden()
+        assert rv0.pilot.root.isHidden(main_mask)
+        assert not rv0.pilot.root.isHidden(scene.refl_mask)
+        assert not rv1.pilot.root.isHidden(main_mask)
+        # Ao sair para CHASE ou kill(), piloto volta a ser visível na câmera principal
+        bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="CHASE")
+        assert not rv0.pilot.root.isHidden(main_mask)
+        bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="FIRST_PERSON")
+        assert rv0.pilot.root.isHidden(main_mask)
+        bm_real.kill(0, "WALL")
+        assert not rv0.pilot.root.isHidden(main_mask)
         bm_real.apply(poses_chase, frame=frame_chase, dt=0.016, camera_mode="OVERVIEW")
         assert not rv0.name_np.isHidden()
         bm_real.destroy()
@@ -210,6 +227,119 @@ def _worker_bikes_offscreen(q) -> None:
         bm_fb.spawn(0, player_color(0))
         assert bm_fb._bikes[0].is_real_asset is False
         bm_fb.destroy()
+
+        q.put(("ok",))
+    except Exception as exc:
+        q.put(("err", repr(exc)))
+    finally:
+        if scene is not None:
+            scene.destroy()
+        base.destroy()
+
+
+def _worker_lean_pivot_e_piloto_offscreen(q) -> None:
+    """Valida contato no piso com `GeomVertexReader` em asset real e fallback, piloto e `kill()`."""
+    base = _abrir_showbase_teste()
+    scene = None
+    try:
+        from panda3d.core import GeomVertexReader
+        from peer.gfx.bikes import BikeManager
+
+        scene = ArenaScene(base, 40, 20, quality="low")
+        rolls = (-42.0, -38.0, -20.0, 0.0, 20.0, 38.0, 42.0)
+
+        for use_real in (True, False):
+            bm = BikeManager(base, scene, quality="medium", use_real_asset=use_real)
+            bm.spawn(0, player_color(0))
+            v = bm._bikes[0]
+            assert v.is_real_asset is use_real
+
+            # 1) Nenhum vértice (moto nem piloto) atravessa z=0 para roll em [-42°, +42°]
+            for roll in rolls:
+                bm.apply(
+                    {
+                        0: Pose(
+                            x=10.0,
+                            y=10.0,
+                            heading_deg=270.0,
+                            roll_deg=roll,
+                            speed=10.0,
+                            alive=True,
+                            turn_rate_deg_s=roll * 4.0,
+                        )
+                    },
+                    dt=0.016,
+                )
+                bp_mat = v.body_pivot.getMat(v.root)
+                min_z_world = float("inf")
+                checked_verts = 0
+                for gn_np in v.body_pivot.findAllMatches("**/+GeomNode"):
+                    mat_to_root = gn_np.getMat(v.root)
+                    mat_to_bp = gn_np.getMat(v.body_pivot)
+                    gn = gn_np.node()
+                    for i in range(gn.getNumGeoms()):
+                        reader = GeomVertexReader(gn.getGeom(i).getVertexData(), "vertex")
+                        while not reader.isAtEnd():
+                            p_local = reader.getData3()
+                            p_bp = mat_to_bp.xformPoint(p_local)
+                            p_root_via_bp = bp_mat.xformPoint(p_bp)
+                            p_root = mat_to_root.xformPoint(p_local)
+                            assert abs(p_root_via_bp.z - p_root.z) < 1e-4
+                            min_z_world = min(min_z_world, float(p_root.z))
+                            checked_verts += 1
+                assert checked_verts > 100
+                assert min_z_world >= -1e-4, f"use_real={use_real} roll={roll} min_z={min_z_world}"
+                assert min_z_world <= 0.01, f"use_real={use_real} roll={roll} flutuou={min_z_world}"
+
+                # Piloto acompanha tronco e cabeça conforme roll e turn_rate_deg_s
+                if abs(roll) > 10.0:
+                    tr = v.pilot.torso_pivot.getR()
+                    hr = v.pilot.head_pivot.getR()
+                    hh = v.pilot.head_pivot.getH()
+                    assert tr * roll > 0.0 and abs(tr) > 1.0
+                    assert hr * roll < 0.0 and abs(hr) > 5.0
+                    assert hh * roll < 0.0 and abs(hh) > 5.0
+
+            # Verifica influência explícita de turn_rate_deg_s no olhar da cabeça
+            bm.apply(
+                {0: Pose(10.0, 10.0, 270.0, 20.0, 10.0, True, turn_rate_deg_s=0.0)},
+                dt=0.016,
+            )
+            h_zero_rate = v.pilot.head_pivot.getH()
+            bm.apply(
+                {0: Pose(10.0, 10.0, 270.0, 20.0, 10.0, True, turn_rate_deg_s=300.0)},
+                dt=0.016,
+            )
+            h_high_rate = v.pilot.head_pivot.getH()
+            assert h_high_rate < h_zero_rate - 2.0
+
+            # 2) kill() reseta pivôs do piloto e apply() não sobrescreve posição pós-kill
+            bm.kill(0, "WALL")
+            assert tuple(abs(c) for c in v.pilot.torso_pivot.getHpr()) < (1e-4, 1e-4, 1e-4)
+            assert tuple(abs(c) for c in v.pilot.head_pivot.getHpr()) < (1e-4, 1e-4, 1e-4)
+            wreck_pos = tuple(float(c) for c in v.body_pivot.getPos())
+            wreck_hpr = tuple(float(c) for c in v.body_pivot.getHpr())
+
+            for _ in range(5):
+                bm.apply(
+                    {
+                        0: Pose(
+                            x=10.5,
+                            y=10.0,
+                            heading_deg=270.0,
+                            roll_deg=35.0,
+                            speed=0.0,
+                            alive=False,
+                            turn_rate_deg_s=120.0,
+                        )
+                    },
+                    dt=0.03,
+                )
+            for a, b in zip(v.body_pivot.getPos(), wreck_pos):
+                assert abs(float(a) - b) < 1e-5
+            for a, b in zip(v.body_pivot.getHpr(), wreck_hpr):
+                assert abs(float(a) - b) < 1e-5
+            bm.destroy()
 
         q.put(("ok",))
     except Exception as exc:
@@ -260,6 +390,55 @@ class TestMeshBuilderEPilotPuros(unittest.TestCase):
 
 
 @unittest.skipUnless(gfx_mod.panda3d_disponivel(), "Panda3D indisponivel")
+class TestLeanPivotPuro(unittest.TestCase):
+    def test_compute_lower_envelope_xz_casco_inferior_e_fallback(self):
+        from peer.gfx.bikes import compute_lower_envelope_xz
+
+        pts = [
+            (-0.15, 0.20),
+            (-0.10, 0.00),
+            (0.00, 0.05),  # côncavo acima da linha de contato: deve ser descartado do casco
+            (0.00, 0.30),
+            (0.10, 0.00),
+            (0.15, 0.20),
+        ]
+        hull = compute_lower_envelope_xz(pts)
+        self.assertEqual(hull, ((-0.15, 0.20), (-0.10, 0.00), (0.10, 0.00), (0.15, 0.20)))
+        self.assertTrue(all(hull[i][0] < hull[i + 1][0] for i in range(len(hull) - 1)))
+
+        fallback = compute_lower_envelope_xz([])
+        self.assertGreaterEqual(len(fallback), 3)
+
+    def test_compute_lean_pivot_transform_continuo_e_contato_piso(self):
+        from peer.gfx.bikes import compute_lean_pivot_transform, compute_lower_envelope_xz
+
+        env = compute_lower_envelope_xz([(-0.10, 0.0), (0.10, 0.0), (-0.16, 0.03), (0.16, 0.03)])
+        hw = 0.08
+        ox0, oz0 = compute_lean_pivot_transform(0.0, env, hw)
+        self.assertEqual((ox0, oz0), (0.0, 0.0))
+
+        # Continuidade em torno de roll = 0° (sem degrau na transição direita <-> esquerda)
+        ox_pos, oz_pos = compute_lean_pivot_transform(0.1, env, hw)
+        ox_neg, oz_neg = compute_lean_pivot_transform(-0.1, env, hw)
+        self.assertLess(abs(ox_pos - ox0), 1e-4)
+        self.assertLess(abs(oz_pos - oz0), 1e-3)
+        self.assertAlmostEqual(ox_pos, -ox_neg, places=9)
+        self.assertAlmostEqual(oz_pos, oz_neg, places=9)
+
+        # Em [-45°, +45°], desloca para dentro da curva e mantém min_z >= 0.0 rente ao piso
+        for r_deg in range(-45, 46, 5):
+            ox, oz = compute_lean_pivot_transform(float(r_deg), env, hw)
+            if r_deg > 0:
+                self.assertGreater(ox, 0.0)
+            elif r_deg < 0:
+                self.assertLess(ox, 0.0)
+            rad = math.radians(float(r_deg))
+            min_z = min(oz - x * math.sin(rad) + z * math.cos(rad) for (x, z) in env)
+            self.assertGreaterEqual(min_z, 0.0)
+            self.assertLessEqual(min_z, 0.005)
+
+
+@unittest.skipUnless(gfx_mod.panda3d_disponivel(), "Panda3D indisponivel")
 class TestBikeManagerOffscreen(unittest.TestCase):
     def test_suite_offscreen_em_processo_isolado(self):
         ctx = multiprocessing.get_context("spawn")
@@ -271,6 +450,21 @@ class TestBikeManagerOffscreen(unittest.TestCase):
             proc.terminate()
             proc.join(timeout=2.0)
             self.fail("Worker offscreen de BikeManager travou")
+        self.assertEqual(proc.exitcode, 0)
+        self.assertFalse(q.empty())
+        res = q.get_nowait()
+        self.assertEqual(res[0], "ok", msg=str(res))
+
+    def test_lean_pivot_contato_piso_piloto_e_kill_offscreen(self):
+        ctx = multiprocessing.get_context("spawn")
+        q = ctx.Queue()
+        proc = ctx.Process(target=_worker_lean_pivot_e_piloto_offscreen, args=(q,), daemon=True)
+        proc.start()
+        proc.join(timeout=25.0)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(timeout=2.0)
+            self.fail("Worker offscreen de lean pivot travou")
         self.assertEqual(proc.exitcode, 0)
         self.assertFalse(q.empty())
         res = q.get_nowait()

@@ -59,6 +59,8 @@ KEYMAP = {
     curses.KEY_RIGHT: "R", ord("d"): "R", ord("D"): "R",
 }
 FIRE_KEYS = (ord(" "), ord("f"), ord("F"))
+SPEED_KEYS = (ord("e"), ord("E"))
+GHOST_KEYS = (ord("r"), ord("R"))
 QUIT_KEYS = (ord("q"), ord("Q"))
 
 REASON_TEXT = {
@@ -124,6 +126,8 @@ class GameView:
         self.powerup_respawns = {} # (x, y) -> (ticks_restantes, next_kind)
         self.speed_timers = {}     # pid -> ticks restantes de super velocidade 3x
         self.ghost_timers = {}     # pid -> ticks restantes de modo sem colisao
+        self.speed_charges = {}    # pid -> cargas guardadas de super velocidade
+        self.ghost_charges = {}    # pid -> cargas guardadas de modo sem colisao
         self.ammo = {}             # pid -> municao atual
         self.shoot_cooldowns = {}  # pid -> cooldown entre disparos
         self.bullets = []          # [[owner, x, y, dir, ttl], ...]
@@ -168,6 +172,8 @@ class GameView:
             ],
             "speed_timers": dict(self.speed_timers),
             "ghost_timers": dict(self.ghost_timers),
+            "speed_charges": dict(self.speed_charges),
+            "ghost_charges": dict(self.ghost_charges),
             "ammo": dict(self.ammo),
             "shoot_cooldowns": dict(self.shoot_cooldowns),
             "bullets": [[int(b[0]), int(b[1]), int(b[2]), str(b[3]), int(b[4])] for b in self.bullets],
@@ -239,6 +245,12 @@ class GameView:
         self.ghost_timers = {pid: 0 for pid in self.heads}
         if "ghost_timers" in state:
             self.ghost_timers.update({int(k): int(v) for k, v in state["ghost_timers"].items()})
+        self.speed_charges = {pid: 0 for pid in self.heads}
+        if "speed_charges" in state:
+            self.speed_charges.update({int(k): int(v) for k, v in state["speed_charges"].items()})
+        self.ghost_charges = {pid: 0 for pid in self.heads}
+        if "ghost_charges" in state:
+            self.ghost_charges.update({int(k): int(v) for k, v in state["ghost_charges"].items()})
         self.ammo = {pid: INITIAL_AMMO for pid in self.heads}
         if "ammo" in state:
             self.ammo.update({int(k): int(v) for k, v in state["ammo"].items()})
@@ -320,6 +332,12 @@ class GameView:
         self.ghost_timers = {pid: 0 for pid in self.heads}
         if "ghost_timers" in estado:
             self.ghost_timers.update({int(k): int(v) for k, v in estado["ghost_timers"].items()})
+        self.speed_charges = {pid: 0 for pid in self.heads}
+        if "speed_charges" in estado:
+            self.speed_charges.update({int(k): int(v) for k, v in estado["speed_charges"].items()})
+        self.ghost_charges = {pid: 0 for pid in self.heads}
+        if "ghost_charges" in estado:
+            self.ghost_charges.update({int(k): int(v) for k, v in estado["ghost_charges"].items()})
         self.ammo = {pid: INITIAL_AMMO for pid in self.heads}
         if "ammo" in estado:
             self.ammo.update({int(k): int(v) for k, v in estado["ammo"].items()})
@@ -343,10 +361,13 @@ class GameView:
         """
         self.tick = rec["n"]
         portais_usados = {item[0] for item in rec.get("portals_used", ())}
+        ghost_act = set(rec.get("ghost_activated", ()))
         for pid, x, y in rec["mv"]:
             antigo = self.heads.get(pid)
-            ghost_ativo = (self.ghost_timers.get(pid, 0) > 0) or (
-                antigo is not None and antigo in self.obstacles
+            ghost_ativo = (
+                (self.ghost_timers.get(pid, 0) > 0)
+                or (pid in ghost_act)
+                or (antigo is not None and antigo in self.obstacles)
             )
             if antigo is not None:
                 d = aplicar_movimento_rastro(
@@ -378,7 +399,17 @@ class GameView:
         for item in rec.get("powerups_picked", ()):
             pid_pu, _px, _py, kind = item[0], item[1], item[2], item[3]
             label = POWERUP_LABELS.get(kind, kind)
-            self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} pegou {label}")
+            if kind == "SPEED":
+                self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} guardou {label} [E]")
+            elif kind == "GHOST":
+                self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} guardou {label} [R]")
+            else:
+                self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} pegou {label}")
+
+        for pid_s in rec.get("speed_activated", ()):
+            self.events.append(f"ciclo {rec['n']}: {self.name(pid_s)} ativou SUPER VELOCIDADE")
+        for pid_g in rec.get("ghost_activated", ()):
+            self.events.append(f"ciclo {rec['n']}: {self.name(pid_g)} ativou SEM COLISAO")
 
         for pid, reason in rec["el"]:
             self.alive[pid] = False
@@ -399,6 +430,8 @@ class GameView:
             self.ammo,
             self.shoot_cooldowns,
             rec,
+            speed_charges=self.speed_charges,
+            ghost_charges=self.ghost_charges,
         )
         self.bullets = [
             [int(b[0]), int(b[1]), int(b[2]), str(b[3]), int(b[4])]
@@ -430,10 +463,14 @@ class TerminalUI:
 
     def __init__(self):
         self._fire_pending = False
+        self._speed_pending = False
+        self._ghost_pending = False
         self._has_extra_colors = False
 
     def __enter__(self):
         self._fire_pending = False
+        self._speed_pending = False
+        self._ghost_pending = False
         self._has_extra_colors = False
         self.scr = curses.initscr()
         try:
@@ -500,11 +537,26 @@ class TerminalUI:
             return True
         return False
 
+    def consume_speed(self):
+        """Retorna True uma vez se a tecla de super velocidade (E) foi pressionada."""
+        if self._speed_pending:
+            self._speed_pending = False
+            return True
+        return False
+
+    def consume_ghost(self):
+        """Retorna True uma vez se a tecla de modo sem colisao (R) foi pressionada."""
+        if self._ghost_pending:
+            self._ghost_pending = False
+            return True
+        return False
+
     def poll_input(self):
         """Le o teclado SEM bloquear.
 
         Retorna 'U', 'D', 'L', 'R', 'QUIT' ou None (nenhuma tecla relevante).
-        Disparos (Espaco/F) sao acumulados para leitura via consume_fire().
+        Disparos (Espaco/F) e superpoderes (E/R) sao acumulados para leitura
+        via consume_fire(), consume_speed() e consume_ghost().
         Se varias teclas foram apertadas desde a ultima chamada, vale a ultima.
         """
         direcao = None
@@ -516,6 +568,10 @@ class TerminalUI:
                 return "QUIT"
             if k in FIRE_KEYS:
                 self._fire_pending = True
+            elif k in SPEED_KEYS:
+                self._speed_pending = True
+            elif k in GHOST_KEYS:
+                self._ghost_pending = True
             elif k in KEYMAP:
                 direcao = KEYMAP[k]
         return direcao
@@ -666,10 +722,16 @@ class TerminalUI:
             voce = "*" if pid == view.my_pid else ""
             estado = "vivo" if view.alive[pid] else "elim"
             tags = [f"B:{view.ammo.get(pid, 0)}"]
+            sc = view.speed_charges.get(pid, 0)
+            gc = view.ghost_charges.get(pid, 0)
             st = view.speed_timers.get(pid, 0)
             gt = view.ghost_timers.get(pid, 0)
             bt = view.boost_timers.get(pid, 0)
             pcd = view.portal_cooldowns.get(pid, 0)
+            if sc > 0:
+                tags.append(f"V:x{sc}")
+            if gc > 0:
+                tags.append(f"G:x{gc}")
             if st > 0:
                 tags.append(f"VEL:{st}")
             if gt > 0:
@@ -684,7 +746,7 @@ class TerminalUI:
             linha += 1
         linha += 1
         self._put(linha, px, "W/A/S/D ou setas: virar"[:PANEL_WIDTH])
-        self._put(linha + 1, px, "Espaco/F: metralhadora | Q: sair"[:PANEL_WIDTH])
+        self._put(linha + 1, px, "Espaco/F:bala E:vel R:fant Q:sair"[:PANEL_WIDTH])
         linha += 3
         for ev in view.events:
             self._put(linha, px, ev[:PANEL_WIDTH])
@@ -827,20 +889,53 @@ def demo(ui=None):
                         return True
         return False
 
+    def _bot_reta_livre(pid, d, passos=6):
+        x, y = view.heads[pid]
+        dx, dy = DELTA[d]
+        caudas_livres = celulas_cauda_liberadas(
+            view.alive, view.trails, view.max_trail_length, view.cells
+        )
+        cx, cy = x, y
+        for _ in range(passos):
+            cx += dx
+            cy += dy
+            if not (0 <= cx < W and 0 <= cy < H):
+                return False
+            if (cx, cy) in view.obstacles:
+                return False
+            if (cx, cy) in view.cells and (cx, cy) not in caudas_livres:
+                return False
+        return True
+
     def _processar_entrada_demo(ui_ctx, permitir_disparo=True):
         tecla = ui_ctx.poll_input()
         if tecla == "QUIT":
-            return True, False
+            return True, False, False, False
         disparou = False
+        usou_speed = False
+        usou_ghost = False
+        vivo = bool(view.alive.get(0))
         if tecla == "FIRE":
-            if permitir_disparo and view.alive.get(0):
+            if permitir_disparo and vivo:
                 disparou = True
+        elif tecla == "USE_SPEED":
+            if permitir_disparo and vivo:
+                usou_speed = True
+        elif tecla == "USE_GHOST":
+            if permitir_disparo and vivo:
+                usou_ghost = True
         elif tecla in DELTA and tecla != OPOSTO[direcao[0]]:
             direcao[0] = tecla
         if hasattr(ui_ctx, "consume_fire") and ui_ctx.consume_fire():
-            if permitir_disparo and view.alive.get(0):
+            if permitir_disparo and vivo:
                 disparou = True
-        return False, disparou
+        if hasattr(ui_ctx, "consume_speed") and ui_ctx.consume_speed():
+            if permitir_disparo and vivo:
+                usou_speed = True
+        if hasattr(ui_ctx, "consume_ghost") and ui_ctx.consume_ghost():
+            if permitir_disparo and vivo:
+                usou_ghost = True
+        return False, disparou, usou_speed, usou_ghost
 
     with (ui if ui is not None else TerminalUI()) as ui_ctx:
         tick_s = 0.1
@@ -851,7 +946,7 @@ def demo(ui=None):
             ui_ctx.draw(view)
             fim_passo = time.monotonic() + tick_s
             while time.monotonic() < fim_passo:
-                sair, _ = _processar_entrada_demo(ui_ctx, permitir_disparo=False)
+                sair, _, _, _ = _processar_entrada_demo(ui_ctx, permitir_disparo=False)
                 if sair:
                     return
                 time.sleep(min(0.02, max(0.0, fim_passo - time.monotonic())))
@@ -860,16 +955,22 @@ def demo(ui=None):
         n = 0
         ui_ctx.draw(view)
         while view.result is None:
-            sair, disparou = _processar_entrada_demo(ui_ctx, permitir_disparo=True)
+            sair, disparou, usou_speed, usou_ghost = _processar_entrada_demo(
+                ui_ctx, permitir_disparo=True
+            )
             if sair:
                 return
             disparos = [0] if disparou else []
+            ativar_speed = [0] if usou_speed else []
+            ativar_ghost = [0] if usou_ghost else []
 
             for bot in (1, 2, 3):
                 if not view.alive.get(bot):
                     continue
                 opcoes = [d for d in "UDLR" if d != OPOSTO[direcao[bot]] and _livre(bot, d)]
-                if not _livre(bot, direcao[bot]) or (opcoes and random.random() < 0.06):
+                if not opcoes and view.ghost_charges.get(bot, 0) > 0 and view.ghost_timers.get(bot, 0) == 0:
+                    ativar_ghost.append(bot)
+                elif not _livre(bot, direcao[bot]) or (opcoes and random.random() < 0.06):
                     if opcoes:
                         # Atrai suavemente para powerup visivel em frente/lados
                         bx, by = view.heads[bot]
@@ -883,11 +984,26 @@ def demo(ui=None):
                                     melhor_dist = manh
                                     melhor_dir = d
                         direcao[bot] = melhor_dir or random.choice(opcoes)
+                if (
+                    view.speed_charges.get(bot, 0) > 0
+                    and view.speed_timers.get(bot, 0) == 0
+                    and _bot_reta_livre(bot, direcao[bot], passos=6)
+                    and random.random() < 0.15
+                ):
+                    ativar_speed.append(bot)
                 if _bot_deve_atirar(bot):
                     disparos.append(bot)
 
             n += 1
-            rec = step(estado, direcao, set(), n, disparos=disparos)
+            rec = step(
+                estado,
+                direcao,
+                set(),
+                n,
+                disparos=disparos,
+                ativar_speed=ativar_speed,
+                ativar_ghost=ativar_ghost,
+            )
             estado = aplicar_registro(estado, rec)
             view.apply_record(rec)
             ui_ctx.draw(view)

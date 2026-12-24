@@ -25,10 +25,10 @@ from peer.gfx.bridge import (
     make_key,
     make_ready,
 )
-from peer.gfx.camera import CameraRig
+from peer.gfx.camera import CameraRig, MOUSE_LOOK_SENSITIVITY_DEG_PER_PX
 from peer.gfx.fx import FxManager
 from peer.gfx.hud import Hud
-from peer.gfx.inputmap import InputFilter, fire_key_base
+from peer.gfx.inputmap import InputFilter, fire_key_base, map_mouse_action
 from peer.gfx.motion import MotionModel
 from peer.gfx.palette import BG_COLOR, POWERUP_COLORS, WALL_COLOR, player_color
 from peer.gfx.scene import ArenaScene
@@ -258,6 +258,52 @@ def run_renderer(conn, options: dict | None = None) -> None:
         parent_pid = os.getppid()
         fire_keys_held: set[str] = set()
         last_fire_sent_t = 0.0
+        mouse_look_captured = False
+        mouse_look_paused = False
+        mouse_abs_fallback = False
+        mouse_prev_xy: tuple[int, int] | None = None
+        win_has_focus = True
+
+        def set_mouse_capture(want: bool) -> None:
+            nonlocal mouse_look_captured, mouse_abs_fallback, mouse_prev_xy
+            if offscreen or base.win is None:
+                mouse_look_captured = False
+                mouse_prev_xy = None
+                return
+            want_eff = bool(want) and win_has_focus
+            if want_eff == mouse_look_captured:
+                return
+            try:
+                from panda3d.core import WindowProperties
+
+                wp = WindowProperties()
+                if want_eff:
+                    wp.setCursorHidden(True)
+                    wp.setMouseMode(WindowProperties.M_relative)
+                    base.win.requestProperties(wp)
+                    actual = base.win.getProperties()
+                    mode_ok = (
+                        actual is not None
+                        and actual.hasMouseMode()
+                        and actual.getMouseMode() == WindowProperties.M_relative
+                    )
+                    mouse_abs_fallback = not mode_ok
+                    if mouse_abs_fallback:
+                        cx = max(1, int(base.win.getXSize()) // 2)
+                        cy = max(1, int(base.win.getYSize()) // 2)
+                        base.win.movePointer(0, cx, cy)
+                    mouse_prev_xy = None
+                else:
+                    wp.setCursorHidden(False)
+                    wp.setMouseMode(WindowProperties.M_absolute)
+                    base.win.requestProperties(wp)
+                    mouse_abs_fallback = False
+                    mouse_prev_xy = None
+                mouse_look_captured = want_eff
+            except Exception as exc:
+                logger.debug("Falha ao alternar captura de mouse: %s", exc)
+                mouse_look_captured = False
+                mouse_prev_xy = None
 
         def on_close_request(*_args) -> None:
             nonlocal running
@@ -269,8 +315,27 @@ def run_renderer(conn, options: dict | None = None) -> None:
             base.accept("dualnode-win-close", on_close_request)
 
         def on_button_down(btn_name: str) -> None:
-            nonlocal running, last_fire_sent_t
+            nonlocal running, last_fire_sent_t, mouse_look_paused
             btn_norm = str(btn_name or "").strip().lower()
+            if btn_norm in ("lalt", "ralt", "alt"):
+                if not offscreen and input_filter.accept_event(btn_name):
+                    mouse_look_paused = not mouse_look_paused
+                    if mouse_look_paused:
+                        set_mouse_capture(False)
+                return
+
+            m_action = map_mouse_action(btn_name)
+            if m_action is not None:
+                if m_action == "ZOOM_IN":
+                    camera.adjust_zoom(1.0)
+                elif m_action == "ZOOM_OUT":
+                    camera.adjust_zoom(-1.0)
+                elif m_action == "RESET_LOOK":
+                    camera.reset_mouse_look()
+                elif m_action == "FOCUS_LOOK":
+                    mouse_look_paused = False
+                return
+
             if btn_norm in ("f2", "f3", "f4"):
                 if not input_filter.accept_event(btn_name):
                     return
@@ -300,9 +365,13 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 btn_name,
                 my_dir=my_dir,
                 camera_mode=camera.mode,
+                view_yaw_offset_deg=(camera.look_yaw_deg if camera.mode == "CHASE" else 0.0),
             )
             if ui_action == "TOGGLE_CAMERA":
                 camera.cycle_mode()
+                return
+            if ui_action == "TOGGLE_FIRST_PERSON":
+                camera.toggle_first_person()
                 return
             if ui_action == "SPECTATE_NEXT":
                 camera.next_spectate_target(ultimo_frame)
@@ -314,10 +383,10 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 return
 
             if cmd is not None:
-                if cmd == "FIRE":
+                if cmd in ("FIRE", "USE_SPEED", "USE_GHOST"):
                     if ultimo_frame is not None and ultimo_frame.phase == PHASE_ENDED:
                         cmd = "ANY"
-                    else:
+                    elif cmd == "FIRE":
                         last_fire_sent_t = time.monotonic()
                 enviar_seguro(make_key(cmd))
                 if cmd == "QUIT":
@@ -330,13 +399,17 @@ def run_renderer(conn, options: dict | None = None) -> None:
             input_filter.on_button_up(btn_name)
 
         def on_window_event(win) -> None:
+            nonlocal win_has_focus
             if win is None or win != base.win:
                 return
             try:
                 props = win.getProperties()
-                if props is not None and not props.getForeground():
-                    input_filter.reset()
-                    fire_keys_held.clear()
+                if props is not None:
+                    win_has_focus = bool(props.getForeground())
+                    if not win_has_focus:
+                        input_filter.reset()
+                        fire_keys_held.clear()
+                        set_mouse_capture(False)
                 if ascii_post is not None and hasattr(win, "getXSize") and hasattr(win, "getYSize"):
                     w, h = int(win.getXSize()), int(win.getYSize())
                     if w > 0 and h > 0:
@@ -395,6 +468,8 @@ def run_renderer(conn, options: dict | None = None) -> None:
                         powerup_respawns=msg.get("powerup_respawns"),
                         speed_timers=msg.get("speed_timers"),
                         ghost_timers=msg.get("ghost_timers"),
+                        speed_charges=msg.get("speed_charges"),
+                        ghost_charges=msg.get("ghost_charges"),
                         ammo=msg.get("ammo"),
                         shoot_cooldowns=msg.get("shoot_cooldowns"),
                         bullets=msg.get("bullets"),
@@ -445,7 +520,7 @@ def run_renderer(conn, options: dict | None = None) -> None:
                             bikes.kill(pid, bike.reason)
                             trails.on_eliminated(pid)
                     camera.update(0.0, sample_inicial, {})
-                    hud.set_camera_mode(camera.mode)
+                    hud.set_camera_mode(camera.mode, distance=camera.chase_distance)
                     hud.update(sample_inicial, 0.0)
                 elif tipo == MSG_RECORD:
                     timeline.push_record(msg["rec"])
@@ -507,6 +582,17 @@ def run_renderer(conn, options: dict | None = None) -> None:
                 fx.emit_powerup_pickup((wx, wy), col)
                 scene.flash((wx, wy), col, strength=0.75)
 
+            for spid in getattr(frame, "speed_activated", ()):
+                pose_s = poses.get(int(spid))
+                if pose_s is not None:
+                    wx, wy = scene.grid_to_world(pose_s.x, pose_s.y)
+                    scene.flash((wx, wy), POWERUP_COLORS["SPEED"], strength=0.85)
+            for gpid in getattr(frame, "ghost_activated", ()):
+                pose_g = poses.get(int(gpid))
+                if pose_g is not None:
+                    wx, wy = scene.grid_to_world(pose_g.x, pose_g.y)
+                    scene.flash((wx, wy), POWERUP_COLORS["GHOST"], strength=0.85)
+
             # Celebração de fim de partida
             for ev in frame.events:
                 if ev.kind == EVENT_END and ev.result is not None:
@@ -545,13 +631,49 @@ def run_renderer(conn, options: dict | None = None) -> None:
                     if bike_st is not None and bike_st.reason != "DISC":
                         fx.emit_wreck_sparks(pid, (wx, wy), player_color(pid))
 
+            want_capture = (
+                not offscreen
+                and not mouse_look_paused
+                and win_has_focus
+                and frame.phase != PHASE_ENDED
+                and camera.mode in ("CHASE", "FIRST_PERSON", "SPECTATE")
+            )
+            set_mouse_capture(want_capture)
+            if mouse_look_captured and base.win is not None:
+                try:
+                    ptr = base.win.getPointer(0)
+                    if ptr is not None and ptr.getInWindow():
+                        px, py = int(ptr.getX()), int(ptr.getY())
+                        if mouse_abs_fallback:
+                            cx = max(1, int(base.win.getXSize()) // 2)
+                            cy = max(1, int(base.win.getYSize()) // 2)
+                            dx, dy = px - cx, py - cy
+                            if dx != 0 or dy != 0:
+                                base.win.movePointer(0, cx, cy)
+                                if abs(dx) <= 400 and abs(dy) <= 400:
+                                    camera.apply_mouse_look(
+                                        -dx * MOUSE_LOOK_SENSITIVITY_DEG_PER_PX,
+                                        -dy * MOUSE_LOOK_SENSITIVITY_DEG_PER_PX,
+                                    )
+                        else:
+                            if mouse_prev_xy is not None:
+                                dx, dy = px - mouse_prev_xy[0], py - mouse_prev_xy[1]
+                                if (dx != 0 or dy != 0) and abs(dx) <= 400 and abs(dy) <= 400:
+                                    camera.apply_mouse_look(
+                                        -dx * MOUSE_LOOK_SENSITIVITY_DEG_PER_PX,
+                                        -dy * MOUSE_LOOK_SENSITIVITY_DEG_PER_PX,
+                                    )
+                            mouse_prev_xy = (px, py)
+                except Exception as exc:
+                    logger.debug("Leitura de mouse-look falhou: %s", exc)
+
+            fx.update(dt)
+            camera.update(dt, frame, poses)
             bikes.apply(poses, frame=frame, dt=dt, camera_mode=camera.mode)
             scene.set_bike_lights(bikes.active_bike_lights(frame))
             scene.update(dt, frame)
             trails.update(poses, frame)
-            fx.update(dt)
-            camera.update(dt, frame, poses)
-            hud.set_camera_mode(camera.mode)
+            hud.set_camera_mode(camera.mode, distance=camera.chase_distance)
             hud.update(frame, dt)
 
             base.taskMgr.step()
@@ -581,6 +703,16 @@ def run_renderer(conn, options: dict | None = None) -> None:
         logger.exception("Erro fatal no loop do renderizador 3D")
         closed_sent = enviar_seguro(make_closed("renderer_error"))
     finally:
+        if not offscreen and base is not None and getattr(base, "win", None) is not None:
+            try:
+                from panda3d.core import WindowProperties
+
+                wp_rel = WindowProperties()
+                wp_rel.setCursorHidden(False)
+                wp_rel.setMouseMode(WindowProperties.M_absolute)
+                base.win.requestProperties(wp_rel)
+            except Exception:
+                pass
         for obj in (ascii_post, hud, fx, trails, bikes, camera, scene):
             if obj is not None:
                 try:

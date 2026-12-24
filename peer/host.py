@@ -132,9 +132,11 @@ class Host:
         self.novo_host_externo = None
         # Quantos ciclos ainda reanunciar NEW_HOST para peers sem INPUT após migração
         self._anuncios_restantes = 5 if self.migrado else 0
-        # Última direção apertada pelo teclado do host e pedido de disparo
+        # Última direção apertada pelo teclado do host e pedidos de disparo/poderes
         self.dir_host = dir_inicial
         self.fire_host = False
+        self.speed_host = False
+        self.ghost_host = False
         self.quer_sair = False
 
         if self.migrado:
@@ -250,10 +252,14 @@ class Host:
         # contagem poderia contar como silêncio e gerar timeout injusto
         agora = time.monotonic()
         self.fire_host = False
+        self.speed_host = False
+        self.ghost_host = False
         for j in self.jog.values():
             if j["conectado"]:
                 j["visto"] = agora
             j["fire_pending"] = False
+            j["speed_pending"] = False
+            j["ghost_pending"] = False
         return proximo
 
     def _descartar(self, addr, motivo):
@@ -483,12 +489,15 @@ class Host:
         # em Python True/False também contam como int e não queremos isso.
         iseq, d, ack = msg.get("iseq"), msg.get("dir"), msg.get("ack")
         fseq = msg.get("fseq")
+        sseq = msg.get("sseq")
+        gseq = msg.get("gseq")
         if any(isinstance(v, bool) or not isinstance(v, int) for v in (iseq, ack)) or ack < 0:
             log.debug("INPUT de pid %s com iseq/ack inválido: %s", pid, msg)
             return
-        if fseq is not None and (isinstance(fseq, bool) or not isinstance(fseq, int) or fseq < 0):
-            log.debug("INPUT de pid %s com fseq inválido: %s", pid, msg)
-            return
+        for nome_seq, val_seq in (("fseq", fseq), ("sseq", sseq), ("gseq", gseq)):
+            if val_seq is not None and (isinstance(val_seq, bool) or not isinstance(val_seq, int) or val_seq < 0):
+                log.debug("INPUT de pid %s com %s inválido: %s", pid, nome_seq, msg)
+                return
         if d not in ("U", "D", "L", "R"):
             log.debug("INPUT de pid %s com direção inválida: %r", pid, d)
             return
@@ -504,6 +513,12 @@ class Host:
         if fseq is not None and fseq > j["fseq"]:
             j["fseq"] = fseq
             j["fire_pending"] = True
+        if sseq is not None and sseq > j["sseq"]:
+            j["sseq"] = sseq
+            j["speed_pending"] = True
+        if gseq is not None and gseq > j["gseq"]:
+            j["gseq"] = gseq
+            j["ghost_pending"] = True
         # O ack só pode crescer, e nunca passar do que o host realmente já gerou.
         # Isso protege contra um peer mandando ack absurdo.
         j["ack"] = max(j["ack"], min(ack, len(self.historico)))
@@ -609,11 +624,21 @@ class Host:
             self.quer_sair = True
         elif tecla == "FIRE":
             self.fire_host = True
+        elif tecla == "USE_SPEED":
+            self.speed_host = True
+        elif tecla == "USE_GHOST":
+            self.ghost_host = True
         elif tecla is not None:
             self.dir_host = tecla
         consume_fire = getattr(self.ui, "consume_fire", None)
         if callable(consume_fire) and consume_fire():
             self.fire_host = True
+        consume_speed = getattr(self.ui, "consume_speed", None)
+        if callable(consume_speed) and consume_speed():
+            self.speed_host = True
+        consume_ghost = getattr(self.ui, "consume_ghost", None)
+        if callable(consume_ghost) and consume_ghost():
+            self.ghost_host = True
 
     def _executar_ciclo(self):
         # Um ciclo completo do jogo. Devolve o "end" do registro (None se a
@@ -627,15 +652,37 @@ class Host:
         if self.dir_host is not None:
             desejadas[self.meu_pid] = self.dir_host
         disparos = set()
+        ativar_speed = set()
+        ativar_ghost = set()
         for pid, j in self.jog.items():
             if j.get("fire_pending"):
                 disparos.add(pid)
                 j["fire_pending"] = False
+            if j.get("speed_pending"):
+                ativar_speed.add(pid)
+                j["speed_pending"] = False
+            if j.get("ghost_pending"):
+                ativar_ghost.add(pid)
+                j["ghost_pending"] = False
         if self.fire_host:
             disparos.add(self.meu_pid)
             self.fire_host = False
+        if self.speed_host:
+            ativar_speed.add(self.meu_pid)
+            self.speed_host = False
+        if self.ghost_host:
+            ativar_ghost.add(self.meu_pid)
+            self.ghost_host = False
         # Aqui o jogo realmente anda um passo
-        registro = step(self.jogo, desejadas, self.a_eliminar, n, disparos=disparos)
+        registro = step(
+            self.jogo,
+            desejadas,
+            self.a_eliminar,
+            n,
+            disparos=disparos,
+            ativar_speed=ativar_speed,
+            ativar_ghost=ativar_ghost,
+        )
         self.jogo = aplicar_registro(self.jogo, registro)
         # Os desconectados já foram tratados neste ciclo, então limpa a lista
         self.a_eliminar = set()
@@ -713,6 +760,10 @@ class Host:
                 "visto": None,
                 "fseq": 0,
                 "fire_pending": False,
+                "sseq": 0,
+                "speed_pending": False,
+                "gseq": 0,
+                "ghost_pending": False,
             }
             self.addr_para_pid[addr] = pid
         log.info("Jogadores: %s", self.jog)

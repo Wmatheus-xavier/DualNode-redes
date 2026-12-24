@@ -79,8 +79,8 @@ void main() {
     float lead_alpha = 1.0;
     if (u_head_u > 0.05) {
         float dist_tip = max(0.0, u_head_u - v_uv.x);
-        lead_s = smoothstep(0.0, 1.0, clamp(dist_tip / 0.48, 0.0, 1.0));
-        lead_alpha = smoothstep(0.0, 0.15, dist_tip);
+        lead_s = smoothstep(0.0, 1.0, clamp(dist_tip / 0.32, 0.0, 1.0));
+        lead_alpha = smoothstep(0.0, 0.06, dist_tip);
     }
 
     if (is_floor > 0.5) {
@@ -158,7 +158,14 @@ def emission_point_grid(pose: Pose, tail_offset: float = TAIL_OFFSET) -> tuple[f
     Panda3D em graus anti-horários visto de cima, com `0°` apontando para `U`
     `(0, -1)` na grade. Logo o vetor à frente na grade é `(-sin(H), -cos(H))`.
     O ponto de emissão fica `tail_offset` células atrás do centro da moto.
+    Quando `tail_offset == TAIL_OFFSET` e `pose.tail_x`/`pose.tail_y` estão
+    preenchidos, usa diretamente essas coordenadas.
     """
+    if tail_offset == TAIL_OFFSET:
+        tail_x = getattr(pose, "tail_x", None)
+        tail_y = getattr(pose, "tail_y", None)
+        if tail_x is not None and tail_y is not None:
+            return (float(tail_x), float(tail_y))
     rad = math.radians(pose.heading_deg)
     fwd_gx = -math.sin(rad)
     fwd_gy = -math.cos(rad)
@@ -299,6 +306,7 @@ class RibbonBuilder:
         self._cum_dist: list[float] = []
         self._verts: list[tuple[float, float, float, float, float, float, float, float, float]] = []
         self._indices: list[int] = []
+        self._last_dir_xy: tuple[float, float] | None = None
 
         self._dirty_pt_start = 0
         self._dirty_pt_end = 0
@@ -351,6 +359,7 @@ class RibbonBuilder:
         self._cum_dist.clear()
         self._verts.clear()
         self._indices.clear()
+        self._last_dir_xy = None
         self._dirty_pt_start = 0
         self._dirty_pt_end = 0
         self._dirty_idx_start = 0
@@ -367,6 +376,7 @@ class RibbonBuilder:
 
     def start_polyline(self) -> None:
         """Inicia uma nova polilinha separada no mesmo buffer (sem ligar à anterior)."""
+        self._last_dir_xy = None
         if len(self._points) > self._polylines[-1]:
             self._polylines.append(len(self._points))
 
@@ -413,6 +423,7 @@ class RibbonBuilder:
             self._cum_dist[i] = acc
         for i in range(start, end):
             self._update_point_vertices(i)
+        self._last_dir_xy = None
         self._mark_dirty_points(start, end)
 
     def snap_tip_to_tail(self, wx: float, wy: float) -> None:
@@ -515,6 +526,67 @@ class RibbonBuilder:
         self._mark_dirty_points(idx_b, idx_c + 1)
         return True
 
+    def push_arc_point(
+        self,
+        wx: float,
+        wy: float,
+        dir_xy: tuple[float, float] | None = None,
+    ) -> bool:
+        """Adiciona `(wx, wy)` com subdivisão Hermite cúbica C1 opcional em curvas amplas."""
+        wx = float(wx)
+        wy = float(wy)
+
+        cur_dir: tuple[float, float] | None = None
+        if dir_xy is not None:
+            dx_d = float(dir_xy[0])
+            dy_d = float(dir_xy[1])
+            mag_d = math.hypot(dx_d, dy_d)
+            if mag_d > 1e-8:
+                cur_dir = (dx_d / mag_d, dy_d / mag_d)
+
+        prev_pt = self.last_point
+        prev_dir = self._last_dir_xy
+        if prev_pt is not None and prev_dir is not None and cur_dir is not None:
+            ax, ay = prev_pt
+            dist = math.hypot(wx - ax, wy - ay)
+            if dist > 0.12:
+                dot = max(-1.0, min(1.0, prev_dir[0] * cur_dir[0] + prev_dir[1] * cur_dir[1]))
+                ang_rad = math.acos(dot)
+                if ang_rad > math.radians(8.0):
+                    tangent_len = min(
+                        dist * 0.55,
+                        dist / max(1.0, 2.0 * math.cos(ang_rad * 0.25)),
+                    )
+                    m0x = prev_dir[0] * tangent_len
+                    m0y = prev_dir[1] * tangent_len
+                    m1x = cur_dir[0] * tangent_len
+                    m1y = cur_dir[1] * tangent_len
+                    n_sub = min(5, max(2, int(math.ceil(math.degrees(ang_rad) / 7.5))))
+                    changed = False
+                    for k in range(1, n_sub + 1):
+                        if k == n_sub:
+                            px, py = wx, wy
+                        else:
+                            t = k / float(n_sub)
+                            t2 = t * t
+                            t3 = t2 * t
+                            h00 = 2.0 * t3 - 3.0 * t2 + 1.0
+                            h10 = t3 - 2.0 * t2 + t
+                            h01 = -2.0 * t3 + 3.0 * t2
+                            h11 = t3 - t2
+                            px = h00 * ax + h10 * m0x + h01 * wx + h11 * m1x
+                            py = h00 * ay + h10 * m0y + h01 * wy + h11 * m1y
+                        if self.push_point(px, py):
+                            changed = True
+                    if changed:
+                        self._last_dir_xy = cur_dir
+                    return changed
+
+        changed = self.push_point(wx, wy)
+        if changed:
+            self._last_dir_xy = cur_dir
+        return changed
+
     def trim_to_length(self, max_length: float) -> bool:
         """Encurta a cauda (pontos mais antigos) para manter comprimento total <= `max_length`."""
         if max_length <= 0.0 or len(self._points) < 2:
@@ -583,6 +655,7 @@ class RibbonBuilder:
 
         if not new_polylines_pts:
             self._polylines = [0]
+            self._last_dir_xy = None
         else:
             for pts, u0 in zip(new_polylines_pts, new_polylines_u0):
                 p_start = len(self._points)
@@ -1136,36 +1209,57 @@ class TrailManager:
                     track.builder.snap_tip_to_tail(twx, twy)
                     track.sync_gpu()
 
-            # Mapa 2.0: se usou portal/wrap neste tick, inicia nova polilinha uma única vez (corte limpo)
-            if pid in portal_pids and (frame is None or track.last_cut_tick != frame.tick):
+            # Mapa 2.0: corte limpo em portais/wraps ou descontinuidades de Pose (reset/teleporte)
+            is_discontinuous = bool(getattr(pose, "discontinuous", False))
+            already_cut_tick = frame is not None and track.last_cut_tick == frame.tick
+            if pid in portal_pids and not already_cut_tick:
                 track.builder.start_polyline()
+                track.pending_single_cell = None
+                if frame is not None:
+                    track.last_cut_tick = frame.tick
+                already_cut_tick = True
+            elif (
+                is_discontinuous
+                and track.builder.last_point is not None
+                and not already_cut_tick
+            ):
+                track.builder.start_polyline()
+                track.pending_single_cell = None
                 if frame is not None:
                     track.last_cut_tick = frame.tick
 
             if pose.alive:
                 tail_gx, tail_gy = emission_point_grid(pose, TAIL_OFFSET)
                 twx, twy = self._grid_to_world(tail_gx, tail_gy)
+                rad = math.radians(pose.heading_deg)
+                fwd_gx = -math.sin(rad)
+                fwd_gy = -math.cos(rad)
+                world_fwd = (fwd_gx, math.cos(rad))
 
                 prev_pt = track.builder.last_point
                 if prev_pt is not None and math.hypot(twx - prev_pt[0], twy - prev_pt[1]) > 5.0 * CELL_SIZE:
                     track.builder.start_polyline()
 
-                # Se é o primeiro frame após célula inicial única, ancora da borda traseira
-                # da célula inicial até a traseira da moto para cobrir a célula de spawn.
+                # Se é o primeiro frame após célula inicial única, ancora atrás da traseira
+                # da moto para cobrir a célula de spawn sem dobra para trás.
                 if track.builder.point_count == 0:
-                    rad = math.radians(pose.heading_deg)
-                    fwd_gx = -math.sin(rad)
-                    fwd_gy = -math.cos(rad)
                     anchor_cell = track.pending_single_cell or (
                         bike.prev_cell if bike is not None else (pose.x, pose.y)
                     )
                     track.pending_single_cell = None
-                    anc_gx = float(anchor_cell[0]) - fwd_gx * 0.48
-                    anc_gy = float(anchor_cell[1]) - fwd_gy * 0.48
-                    awx, awy = self._grid_to_world(anc_gx, anc_gy)
-                    track.builder.push_point(awx, awy)
+                    if pid in portal_pids or (
+                        is_discontinuous
+                        and math.hypot(float(anchor_cell[0]) - pose.x, float(anchor_cell[1]) - pose.y) > 1.5
+                    ):
+                        anchor_cell = (pose.x, pose.y)
+                    anc_dist = max(0.48, TAIL_OFFSET + 0.04)
+                    anc_gx = float(anchor_cell[0]) - fwd_gx * anc_dist
+                    anc_gy = float(anchor_cell[1]) - fwd_gy * anc_dist
+                    if (tail_gx - anc_gx) * fwd_gx + (tail_gy - anc_gy) * fwd_gy > 0.02:
+                        awx, awy = self._grid_to_world(anc_gx, anc_gy)
+                        track.builder.push_arc_point(awx, awy, dir_xy=world_fwd)
 
-                pushed = track.builder.push_point(twx, twy)
+                pushed = track.builder.push_arc_point(twx, twy, dir_xy=world_fwd)
                 trimmed = False
                 tail_map = getattr(frame, "trail_tails", None) if frame is not None else None
                 if tail_map and pid in tail_map:

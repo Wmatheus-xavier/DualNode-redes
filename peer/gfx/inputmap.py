@@ -24,32 +24,33 @@ _KEY_DIRS: dict[str, str] = {
     "d": "R",
 }
 
-# Conversão de giro relativo (usada no modo de câmera CHASE)
-_TURN_LEFT: dict[str, str] = {
-    "U": "L",
-    "L": "D",
-    "D": "R",
-    "R": "U",
-}
-_TURN_RIGHT: dict[str, str] = {
-    "U": "R",
-    "R": "D",
-    "D": "L",
-    "L": "U",
-}
+# Conversão de giro relativo (usada nos modos CHASE e FIRST_PERSON)
+_CCW_RING: tuple[str, ...] = ("U", "L", "D", "R")
+_REL_OFFSET: dict[str, int] = {"U": 0, "L": 1, "D": 2, "R": 3}
 
 # Teclas de saída da partida
 _QUIT_KEYS = frozenset({"q", "escape"})
 
-# Teclas de disparo de bala
+# Teclas de disparo de bala e ativação de superpoderes guardados
 _FIRE_KEYS = frozenset({"space", "f"})
+_SPEED_KEYS = frozenset({"e"})
+_GHOST_KEYS = frozenset({"r"})
 
 # Ações locais tratadas dentro do processo do renderizador (não vão para a rede)
 UI_ACTION_KEYS: dict[str, str] = {
     "c": "TOGGLE_CAMERA",
+    "v": "TOGGLE_FIRST_PERSON",
     "tab": "SPECTATE_NEXT",
     "f3": "TOGGLE_DEBUG",
     "m": "TOGGLE_MUTE",
+}
+
+# Ações de mouse tratadas localmente pela câmera (sem gerar tecla de jogo)
+_MOUSE_ACTIONS: dict[str, str] = {
+    "wheel_up": "ZOOM_IN",
+    "wheel_down": "ZOOM_OUT",
+    "mouse3": "RESET_LOOK",
+    "mouse1": "FOCUS_LOOK",
 }
 
 # Teclas modificadoras/sistema que nunca devem gerar direção ou ANY acidental
@@ -120,9 +121,9 @@ def fire_key_base(event_name: str | None) -> str | None:
 
 
 def map_ui_action(event_name: str | None) -> str | None:
-    """Mapeia atalhos locais do renderizador (`C`, `TAB`, `F3`, `M`).
+    """Mapeia atalhos locais do renderizador (`C`, `V`, `TAB`, `F3`, `M`).
 
-    Retorna `'TOGGLE_CAMERA' | 'SPECTATE_NEXT' | 'TOGGLE_DEBUG' | 'TOGGLE_MUTE' | None`.
+    Retorna `'TOGGLE_CAMERA' | 'TOGGLE_FIRST_PERSON' | 'SPECTATE_NEXT' | 'TOGGLE_DEBUG' | 'TOGGLE_MUTE' | None`.
     Ignora eventos de soltura (`*-up`) e repetição automática (`*-repeat`).
     """
     base, kind = _normalize_event(event_name)
@@ -131,23 +132,44 @@ def map_ui_action(event_name: str | None) -> str | None:
     return UI_ACTION_KEYS.get(base)
 
 
+def map_mouse_action(event_name: str | None) -> str | None:
+    """Mapeia eventos de roda/botões do mouse em ações locais da câmera.
+
+    Retorna `'ZOOM_IN' | 'ZOOM_OUT' | 'RESET_LOOK' | 'FOCUS_LOOK' | None`.
+    Ignora eventos de soltura (`*-up`) e repetição (`*-repeat`).
+    """
+    if not event_name:
+        return None
+    nome = str(event_name).strip().lower()
+    if not nome or nome.endswith("-up") or nome.endswith("-repeat"):
+        return None
+    mudou = True
+    while mudou:
+        mudou = False
+        for pref in _MODIFIER_PREFIXES:
+            if nome.startswith(pref):
+                nome = nome[len(pref):]
+                mudou = True
+    return _MOUSE_ACTIONS.get(nome)
+
+
 def map_key(
     event_name: str,
     my_dir: str | None = None,
     camera_mode: str = "OVERVIEW",
+    view_yaw_offset_deg: float = 0.0,
 ) -> str | None:
     """Converte um evento de tecla do Panda3D em `'U'|'D'|'L'|'R'|'QUIT'|'ANY'|None`.
 
     Regras principais:
     - Ignora soltura (`*-up`), repetição automática (`*-repeat`), cliques/roda do
       mouse, modificadores puros (Shift/Ctrl/Alt) e atalhos locais da UI (`C`,
-      `TAB`, `F3`, `M` — tratados por `map_ui_action`, evitando `ANY` indevido).
+      `V`, `TAB`, `F3`, `M` — tratados por `map_ui_action`, evitando `ANY` indevido).
     - `Q` e `Esc` devolvem `'QUIT'`.
-    - `Espaço` e `F` devolvem `'FIRE'`.
-    - No modo `CHASE`, com `my_dir` conhecido, esquerda/direita (`A`/`D` ou setas)
-      viram giros relativos de 90 graus em relação à moto; cima (`W`/seta cima)
-      mantém `my_dir` e baixo (`S`/seta baixo) é ignorado (`None`) por ser
-      inversão de 180 graus.
+    - `Espaço`/`F` devolvem `'FIRE'`, `E` devolve `'USE_SPEED'`, `R` devolve `'USE_GHOST'`.
+    - No modo `CHASE` (considerando `view_yaw_offset_deg` do mouse-look) e em
+      `FIRST_PERSON` (relativo ao guidão), `WASD`/setas giram em relação à
+      orientação atual da visão, bloqueando inversão de 180 graus (`None`).
     - Em qualquer modo, se `my_dir` for conhecido, nunca solicita inversão de
       180 graus (devolve `None`).
     - Qualquer outra tecla comum devolve `'ANY'` (usado por `wait_key()`).
@@ -161,6 +183,10 @@ def map_key(
         return "QUIT"
     if base in _FIRE_KEYS:
         return "FIRE"
+    if base in _SPEED_KEYS:
+        return "USE_SPEED"
+    if base in _GHOST_KEYS:
+        return "USE_GHOST"
 
     raw_dir = _KEY_DIRS.get(base)
     if raw_dir is not None:
@@ -169,15 +195,13 @@ def map_key(
         if cur_dir not in OPPOSITE_DIR:
             cur_dir = None
 
-        if cam == "CHASE" and cur_dir is not None:
-            if raw_dir == "L":
-                return _TURN_LEFT[cur_dir]
-            if raw_dir == "R":
-                return _TURN_RIGHT[cur_dir]
-            if raw_dir == "U":
-                return cur_dir
-            # raw_dir == "D" em CHASE equivale a dar ré (180 graus) -> inválido
-            return None
+        if cam in ("CHASE", "FIRST_PERSON") and cur_dir is not None:
+            quad = int(round(float(view_yaw_offset_deg) / 90.0)) % 4 if cam == "CHASE" else 0
+            base_idx = _CCW_RING.index(cur_dir)
+            desired = _CCW_RING[(base_idx + quad + _REL_OFFSET[raw_dir]) % 4]
+            if desired == OPPOSITE_DIR[cur_dir]:
+                return None
+            return desired
 
         if cur_dir is not None and raw_dir == OPPOSITE_DIR[cur_dir]:
             return None
@@ -263,6 +287,7 @@ class InputFilter:
         my_dir: str | None = None,
         camera_mode: str = "OVERVIEW",
         now: float | None = None,
+        view_yaw_offset_deg: float = 0.0,
     ) -> tuple[str | None, str | None]:
         """Processa um evento retornando `(comando_jogo, acao_ui)` já filtrados."""
         if not self.accept_event(event_name, now=now):
@@ -270,7 +295,12 @@ class InputFilter:
         ui_action = map_ui_action(event_name)
         if ui_action is not None:
             return (None, ui_action)
-        cmd = map_key(event_name, my_dir=my_dir, camera_mode=camera_mode)
+        cmd = map_key(
+            event_name,
+            my_dir=my_dir,
+            camera_mode=camera_mode,
+            view_yaw_offset_deg=view_yaw_offset_deg,
+        )
         return (cmd, None)
 
 
@@ -279,5 +309,6 @@ __all__ = [
     "UI_ACTION_KEYS",
     "fire_key_base",
     "map_key",
+    "map_mouse_action",
     "map_ui_action",
 ]

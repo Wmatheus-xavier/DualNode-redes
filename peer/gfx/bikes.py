@@ -31,6 +31,7 @@ from panda3d.core import (
     GeomTriangles,
     GeomVertexData,
     GeomVertexFormat,
+    GeomVertexReader,
     GeomVertexWriter,
     Material,
     NodePath,
@@ -56,7 +57,7 @@ from peer.gfx.mesh_builder import (
     make_emissive_material,
     make_metallic_material,
 )
-from peer.gfx.palette import QUALITY_LEVELS, REFL_CAM_BIT, player_color
+from peer.gfx.palette import MAIN_CAM_BIT, QUALITY_LEVELS, REFL_CAM_BIT, player_color
 from peer.gfx.pilot import (
     PilotVisual,
     build_pilot,
@@ -82,6 +83,87 @@ _WHEEL_FRONT_IN = 0.108
 
 _DISC_GLITCH_DURATION = 0.55
 _UNSET = object()
+_REAL_CONTACT_HALF_WIDTH = 0.095
+_PROC_CONTACT_HALF_WIDTH = 0.068
+_DEFAULT_ENVELOPE_XZ: tuple[tuple[float, float], ...] = (
+    (-0.11, 0.0),
+    (0.0, 0.0),
+    (0.11, 0.0),
+    (-0.165, 0.02),
+    (0.165, 0.02),
+)
+
+
+def compute_lower_envelope_xz(
+    points_xz: list[tuple[float, float]],
+) -> tuple[tuple[float, float], ...]:
+    """Extrai o casco convexo inferior no plano XZ para cálculo exato de contato no solo."""
+    by_x: dict[float, float] = {}
+    for x, z in points_xz:
+        fx = float(x)
+        fz = float(z)
+        prev = by_x.get(fx)
+        if prev is None or fz < prev:
+            by_x[fx] = fz
+    if not by_x:
+        return _DEFAULT_ENVELOPE_XZ
+
+    hull: list[tuple[float, float]] = []
+    for p in sorted(by_x.items()):
+        while len(hull) >= 2:
+            o = hull[-2]
+            a = hull[-1]
+            if (a[0] - o[0]) * (p[1] - o[1]) - (a[1] - o[1]) * (p[0] - o[0]) <= 0.0:
+                hull.pop()
+            else:
+                break
+        hull.append(p)
+    return tuple(hull)
+
+
+def compute_lean_pivot_transform(
+    roll_deg: float,
+    envelope_xz: tuple[tuple[float, float], ...],
+    contact_half_width: float,
+    clearance_eps: float = 0.002,
+) -> tuple[float, float]:
+    """Calcula `(offset_x, offset_z)` de `body_pivot` para girar sem atravessar `z=0`."""
+    pts = envelope_xz if envelope_xz else _DEFAULT_ENVELOPE_XZ
+    r_deg = float(roll_deg)
+    rad = math.radians(r_deg)
+    sr = math.sin(rad)
+    cr = math.cos(rad)
+    min_z = min(-x * sr + z * cr for (x, z) in pts)
+    eps = float(clearance_eps) * min(1.0, abs(r_deg) / 5.0)
+    offset_z = max(0.0, -min_z) + eps
+    offset_x = (
+        math.copysign(float(contact_half_width) * (1.0 - math.cos(abs(rad))), r_deg)
+        if abs(r_deg) > 1e-6
+        else 0.0
+    )
+    return (offset_x, offset_z)
+
+
+def _extract_node_xz_points(root_np: NodePath, relative_to: NodePath) -> list[tuple[float, float]]:
+    """Extrai vértices `(x, z)` dos `GeomNode` sob `root_np` no espaço local de `relative_to`."""
+    if root_np is None or root_np.isEmpty():
+        return []
+    geom_nodes: list[NodePath] = []
+    if isinstance(root_np.node(), GeomNode):
+        geom_nodes.append(root_np)
+    geom_nodes.extend(root_np.findAllMatches("**/+GeomNode"))
+
+    points_xz: list[tuple[float, float]] = []
+    for gn_np in geom_nodes:
+        mat = gn_np.getMat(relative_to)
+        gn = gn_np.node()
+        for i in range(gn.getNumGeoms()):
+            geom = gn.getGeom(i)
+            reader = GeomVertexReader(geom.getVertexData(), "vertex")
+            while not reader.isAtEnd():
+                pt = mat.xformPoint(reader.getData3())
+                points_xz.append((float(pt.x), float(pt.z)))
+    return points_xz
 
 _WHEEL_SEGS_BY_QUALITY = {
     "low": 20,
@@ -873,6 +955,8 @@ class _BikeVisual:
     is_real_asset: bool = False
     real_chassis_nodes: tuple[NodePath, ...] = ()
     real_neon_nodes: tuple[NodePath, ...] = ()
+    envelope_xz: tuple[tuple[float, float], ...] = _DEFAULT_ENVELOPE_XZ
+    contact_half_width: float = _PROC_CONTACT_HALF_WIDTH
 
 
 class BikeManager:
@@ -908,6 +992,14 @@ class BikeManager:
             if use_real_asset
             else None
         )
+        self._real_envelope_xz: tuple[tuple[float, float], ...] | None = None
+        self._proc_envelope_xz: tuple[tuple[float, float], ...] | None = None
+        if self._real_template is not None:
+            hero_lod = self._real_template.find("**/hero_lod")
+            env_src = hero_lod if not hero_lod.isEmpty() else self._real_template
+            self._real_envelope_xz = compute_lower_envelope_xz(
+                _extract_node_xz_points(env_src, self._real_template)
+            )
 
         self._bike_shader = None
         self._glitch_emissive_shader = None
@@ -1081,6 +1173,12 @@ class BikeManager:
                 0.84,
             )
             is_real_asset = True
+            envelope_xz = (
+                self._real_envelope_xz
+                if self._real_envelope_xz is not None
+                else _DEFAULT_ENVELOPE_XZ
+            )
+            contact_half_width = _REAL_CONTACT_HALF_WIDTH
         else:
             real_chassis_nodes = ()
             real_neon_nodes = ()
@@ -1182,6 +1280,15 @@ class BikeManager:
             front_rim.setLightOff()
             front_rim.setMaterial(_make_emissive_material(rgb, 1.28), 1)
             front_rim.setColor(rgb[0], rgb[1], rgb[2], 1.0)
+            if self._proc_envelope_xz is None:
+                proc_pts = (
+                    _extract_node_xz_points(chassis, body_pivot)
+                    + _extract_node_xz_points(rear_wheel, body_pivot)
+                    + _extract_node_xz_points(front_wheel, body_pivot)
+                )
+                self._proc_envelope_xz = compute_lower_envelope_xz(proc_pts)
+            envelope_xz = self._proc_envelope_xz
+            contact_half_width = _PROC_CONTACT_HALF_WIDTH
 
         underglow = _build_textured_quad(
             f"bike_{pid}_underglow", -0.44, 0.44, -0.46, 0.78, self._tex_glow
@@ -1275,6 +1382,8 @@ class BikeManager:
             is_real_asset=is_real_asset,
             real_chassis_nodes=real_chassis_nodes,
             real_neon_nodes=real_neon_nodes,
+            envelope_xz=envelope_xz,
+            contact_half_width=contact_half_width,
         )
         self._bikes[pid] = vis
         self._atualizar_etiqueta(vis)
@@ -1329,12 +1438,18 @@ class BikeManager:
                 self.spawn(pid, player_color(pid))
                 vis = self._bikes[pid]
                 self._sync_label_visibility(vis)
+                self._sync_pilot_visibility(vis)
 
             wx, wy = self.scene.grid_to_world(pose.x, pose.y)
             vis.root.setPos(wx, wy, 0.0)
             vis.root.setH(pose.heading_deg)
             if vis.alive:
+                ox, oz = compute_lean_pivot_transform(
+                    pose.roll_deg, vis.envelope_xz, vis.contact_half_width
+                )
+                vis.body_pivot.setPos(ox, 0.0, oz)
                 vis.body_pivot.setR(pose.roll_deg)
+                vis.body_pivot.setP(0.0)
 
             if not pose.alive and vis.alive:
                 reason = None
@@ -1358,6 +1473,8 @@ class BikeManager:
                     pose.roll_deg,
                     self._anim_t,
                     has_shader=(self._bike_shader is not None),
+                    turn_rate_deg_s=getattr(pose, "turn_rate_deg_s", 0.0),
+                    speed=pose.speed,
                 )
                 if pose.speed > 1e-4 and eff_dt > 0.0:
                     d_rad = (pose.speed * eff_dt) / _WHEEL_REAR_R
@@ -1456,6 +1573,7 @@ class BikeManager:
 
         vis.alive = False
         vis.dead_reason = reason
+        self._sync_pilot_visibility(vis)
 
         if reason == "DISC":
             vis.glitch_t = 0.0
@@ -1532,6 +1650,7 @@ class BikeManager:
 
         # Postura inequívoca de destroço tombado sobre o piso (sem atravessar z=0)
         tilt = 58.0 if (pid % 2 == 0) else -58.0
+        vis.body_pivot.setX(0.0)
         vis.body_pivot.setR(tilt)
         vis.body_pivot.setP(-7.0)
         vis.body_pivot.setZ(0.095)
@@ -1620,16 +1739,26 @@ class BikeManager:
         if vis.name_np is None or vis.name_np.isEmpty():
             return
         is_me = self._my_pid is not None and vis.pid == self._my_pid
-        if self._last_camera_mode == "CHASE" and is_me:
+        if self._last_camera_mode in ("CHASE", "FIRST_PERSON") and is_me:
             vis.name_np.hide()
         else:
             vis.name_np.show()
+
+    def _sync_pilot_visibility(self, vis: _BikeVisual) -> None:
+        if vis.pilot is None or vis.pilot.root is None or vis.pilot.root.isEmpty():
+            return
+        is_me = self._my_pid is not None and vis.pid == self._my_pid
+        if self._last_camera_mode == "FIRST_PERSON" and is_me and vis.alive:
+            vis.pilot.root.hide(BitMask32.bit(MAIN_CAM_BIT))
+        else:
+            vis.pilot.root.show(BitMask32.bit(MAIN_CAM_BIT))
 
     def _sync_meta_visuals(self) -> None:
         for vis in self._bikes.values():
             self._atualizar_etiqueta(vis)
             self._atualizar_destaque(vis)
             self._sync_label_visibility(vis)
+            self._sync_pilot_visibility(vis)
 
     def _atualizar_destaque(self, vis: _BikeVisual) -> None:
         if vis.alive and self._my_pid is not None and vis.pid == self._my_pid:
@@ -1751,3 +1880,10 @@ class BikeManager:
         self._tex_cone = None
         self.base = None
         self.scene = None
+
+
+__all__ = [
+    "BikeManager",
+    "compute_lower_envelope_xz",
+    "compute_lean_pivot_transform",
+]

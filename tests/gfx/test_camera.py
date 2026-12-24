@@ -1,28 +1,46 @@
 """Testes puros de enquadramento, modos e shake de `peer/gfx/camera.py`."""
 
+import math
 import subprocess
 import sys
 import unittest
 
 from peer.gfx.camera import (
+    CHASE_DEFAULT_BACK,
+    CHASE_MAX_BACK,
+    CHASE_MAX_PITCH_DEG,
+    CHASE_MAX_ROLL_DEG,
+    CHASE_MIN_BACK,
+    CHASE_MIN_PITCH_DEG,
+    FP_EYE_FWD,
+    FP_EYE_Z,
+    FP_MAX_PITCH_DEG,
+    FP_MAX_ROLL_DEG,
+    FP_MAX_YAW_DEG,
+    FP_MIN_PITCH_DEG,
+    FP_NEAR_CLIP,
     HUD_SAFE_NDC,
     MAX_SHAKE_OFFSET,
     MAX_SHAKE_ROLL_DEG,
     CameraRig,
     compute_chase_pose,
+    compute_chase_zoom_height,
     compute_cinematic_pose,
+    compute_first_person_pose,
     compute_overview_framing,
     compute_parallax_offset,
     compute_shake_offset,
     heading_to_forward_xy,
     project_point_ndc,
 )
+from peer.gfx.motion import MotionModel
 from peer.gfx.scene import grid_to_world
 from peer.gfx.state import (
     EVENT_RESET,
     PHASE_COUNTDOWN,
     PHASE_ENDED,
     PHASE_PLAYING,
+    PHASE_WAITING,
     BikeState,
     FrameState,
     GfxEvent,
@@ -34,6 +52,7 @@ class _FakeCamLens:
     def __init__(self, aspect: float = 16.0 / 9.0):
         self.aspect = aspect
         self.min_fov = 42.0
+        self.near = 1.0
 
     def getAspectRatio(self):
         return self.aspect
@@ -43,6 +62,12 @@ class _FakeCamLens:
 
     def setMinFov(self, fov: float):
         self.min_fov = fov
+
+    def getNear(self):
+        return self.near
+
+    def setNear(self, near: float):
+        self.near = float(near)
 
 
 class _FakeCameraNode:
@@ -320,6 +345,196 @@ class TestCameraRigStateMachine(unittest.TestCase):
         for _ in range(30):
             rig.update(0.02, f, {})
         self.assertLess(rig._shake_trauma, 0.02)
+
+
+class TestCameraChaseMotionIntegration(unittest.TestCase):
+    @staticmethod
+    def _angle_diff(a: float, b: float) -> float:
+        return ((a - b + 180.0) % 360.0) - 180.0
+
+    def test_chase_segue_motion_model_com_atraso_suave_roll_anti_enjoo_e_snap_portal(self):
+        base = _FakeBase(16.0 / 9.0)
+        scene = _FakeScene()
+        rig = CameraRig(base, scene)
+        mm = MotionModel(100)
+        dt = 1.0 / 60.0
+
+        def _mf(tick, alpha, bikes, phase=PHASE_PLAYING, portals=None):
+            return FrameState(
+                width=40,
+                height=20,
+                tick_ms=100,
+                tick=tick,
+                alpha=alpha,
+                phase=phase,
+                countdown_s=0.0,
+                bikes=bikes,
+                events=[],
+                my_pid=0,
+                names={0: "Alice"},
+                status="",
+                result=None,
+                confirming=False,
+                cells={},
+                portals_used=portals or [],
+            )
+
+        f0 = _mf(0, 0.0, {0: BikeState(0, (5, 10), (5, 10), "R", True)}, phase=PHASE_WAITING)
+        mm.reset(f0)
+
+        # 1) Curva simples R -> D + 6 ciclos retos na saída a 60 fps
+        steps_curva = [
+            (1, (5, 10), (6, 10), "R"),
+            (2, (6, 10), (7, 10), "R"),
+            (3, (7, 10), (7, 11), "D"),
+        ] + [(4 + i, (7, 11 + i), (7, 12 + i), "D") for i in range(6)]
+
+        lags = []
+        rolls = []
+        for tick, cp, cc, d in steps_curva:
+            for k in range(1, 7):
+                f = _mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)})
+                poses = mm.update(f, dt)
+                rig.update(dt, f, poses)
+                p = poses[0]
+                lag = abs(self._angle_diff(p.heading_deg, rig._smooth_heading))
+                lags.append(lag)
+                rolls.append(base.camera.roll)
+                self.assertLessEqual(abs(base.camera.roll), CHASE_MAX_ROLL_DEG + 1e-6)
+
+        # Acompanha com leve atraso angular na curva e alcança na reta de saída
+        self.assertGreater(max(lags), 10.0)
+        self.assertLess(lags[-1], 3.0)
+        # Rolagem anti-enjoo presente, porém suave e limitada a <= CHASE_MAX_ROLL_DEG
+        self.assertGreater(max(abs(r) for r in rolls), 1.5)
+        for ra, rb in zip(rolls, rolls[1:]):
+            self.assertLessEqual(abs(rb - ra), 0.6)
+
+        # 2) Zigue-zague R -> D -> R -> D: rolagem suave sem oscilações bruscas
+        steps_zz = [
+            (10, (7, 17), (8, 17), "R"),
+            (11, (8, 17), (8, 18), "D"),
+            (12, (8, 18), (9, 18), "R"),
+            (13, (9, 18), (9, 19), "D"),
+        ]
+        prev_r = rolls[-1]
+        zz_rolls = []
+        for tick, cp, cc, d in steps_zz:
+            for k in range(1, 7):
+                f = _mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)})
+                poses = mm.update(f, dt)
+                rig.update(dt, f, poses)
+                self.assertLessEqual(abs(base.camera.roll), CHASE_MAX_ROLL_DEG + 1e-6)
+                self.assertLessEqual(abs(base.camera.roll - prev_r), 0.6)
+                zz_rolls.append(base.camera.roll)
+                prev_r = base.camera.roll
+        self.assertGreater(max(abs(r) for r in zz_rolls), 0.3)
+
+        # 3) Portal (pose.discontinuous=True): snap imediato (< 1e-4) sem interpolar através da arena
+        f_port = _mf(
+            14,
+            1.0 / 6.0,
+            {0: BikeState(0, (9, 19), (35, 3), "L", True)},
+            portals=[(0, 9.0, 19.0, 35.0, 3.0)],
+        )
+        poses_port = mm.update(f_port, dt)
+        self.assertTrue(poses_port[0].discontinuous)
+        rig.update(dt, f_port, poses_port)
+
+        exp_pos, exp_tgt = compute_chase_pose(
+            scene.grid_to_world(poses_port[0].x, poses_port[0].y),
+            poses_port[0].heading_deg,
+            scene.bounds(),
+        )
+        for a, b in zip(base.camera.pos, exp_pos):
+            self.assertLess(abs(a - b), 1e-4)
+        for a, b in zip(base.camera.look_at, exp_tgt):
+            self.assertLess(abs(a - b), 1e-4)
+        self.assertLess(abs(base.camera.roll), 1e-4)
+
+
+class TestFirstPersonZoomEMouseLook(unittest.TestCase):
+    def test_first_person_toggle_near_clip_olho_inclinado_e_morte(self):
+        base = _FakeBase(16.0 / 9.0)
+        scene = _FakeScene()
+        rig = CameraRig(base, scene)
+
+        self.assertEqual(rig.toggle_first_person(), "FIRST_PERSON")
+        f_play = _make_frame(tick=2, phase=PHASE_PLAYING)
+        wx, wy = scene.grid_to_world(6.0, 5.0)
+        poses = {0: Pose(6.0, 5.0, 270.0, 38.0, 12.0, True)}
+        rig.update(0.016, f_play, poses)
+
+        self.assertAlmostEqual(base.camLens.near, FP_NEAR_CLIP, places=4)
+        self.assertGreater(base.camera.pos[0], wx + FP_EYE_FWD - 0.05)
+        self.assertGreater(base.camera.pos[2], FP_EYE_Z - 0.15)
+        self.assertLessEqual(abs(base.camera.roll), FP_MAX_ROLL_DEG + 1e-6)
+
+        # Sair para CHASE restaura near plane padrão
+        self.assertEqual(rig.toggle_first_person(), "CHASE")
+        rig.update(0.016, f_play, poses)
+        self.assertAlmostEqual(base.camLens.near, 1.0, places=4)
+
+        # Morte em FIRST_PERSON transiciona para SPECTATE
+        rig.toggle_first_person()
+        f_dead = _make_frame(
+            tick=3,
+            phase=PHASE_PLAYING,
+            bikes={
+                0: BikeState(0, (6, 5), (6, 5), "R", False, "WALL"),
+                1: BikeState(1, (34, 14), (33, 14), "L", True),
+            },
+        )
+        rig.update(0.016, f_dead, poses)
+        self.assertEqual(rig.mode, "SPECTATE")
+
+    def test_first_person_pose_limita_yaw_e_pitch(self):
+        pos0, tgt0 = compute_first_person_pose((0.0, 0.0), 0.0, 0.0, 0.0, 0.0)
+        self.assertAlmostEqual(pos0[1], FP_EYE_FWD, places=5)
+        self.assertAlmostEqual(pos0[2], FP_EYE_Z, places=5)
+        self.assertGreater(tgt0[1], pos0[1] + 5.0)
+
+        _, tgt_yaw = compute_first_person_pose((0.0, 0.0), 0.0, 0.0, 220.0, 90.0)
+        self.assertLessEqual(tgt_yaw[2] - pos0[2], 8.0 * math.sin(math.radians(FP_MAX_PITCH_DEG)) + 1e-4)
+
+    def test_zoom_roda_mouse_clamp_e_altura_proporcional(self):
+        base = _FakeBase(16.0 / 9.0)
+        scene = _FakeScene()
+        rig = CameraRig(base, scene)
+
+        self.assertAlmostEqual(rig.chase_distance, CHASE_DEFAULT_BACK, places=4)
+        self.assertLess(rig.adjust_zoom(20.0), CHASE_DEFAULT_BACK)
+        self.assertAlmostEqual(rig.chase_distance, CHASE_MIN_BACK, places=4)
+        self.assertAlmostEqual(rig.adjust_zoom(-40.0), CHASE_MAX_BACK, places=4)
+        self.assertGreater(
+            compute_chase_zoom_height(CHASE_MAX_BACK),
+            compute_chase_zoom_height(CHASE_MIN_BACK),
+        )
+
+    def test_mouse_look_chase_orbita_360_e_first_person_clampa_pescoco(self):
+        base = _FakeBase(16.0 / 9.0)
+        scene = _FakeScene()
+        rig = CameraRig(base, scene)
+        bounds = (-20.0, 20.0, -10.0, 10.0, 1.5)
+
+        yaw, pitch = rig.apply_mouse_look(180.0, -90.0)
+        self.assertAlmostEqual(abs(yaw), 180.0, places=3)
+        self.assertAlmostEqual(pitch, CHASE_MIN_PITCH_DEG, places=3)
+        cam_pos, _ = compute_chase_pose(
+            (0.0, 0.0), 270.0, bounds, yaw_offset_deg=yaw, pitch_offset_deg=pitch
+        )
+        self.assertGreater(cam_pos[0], 0.0)  # olhando de frente
+        self.assertGreaterEqual(cam_pos[2], 0.35)
+
+        _, pitch_hi = rig.apply_mouse_look(0.0, 200.0)
+        self.assertAlmostEqual(pitch_hi, CHASE_MAX_PITCH_DEG, places=3)
+        rig.reset_mouse_look()
+        self.assertEqual((rig._look_yaw_deg, rig._look_pitch_deg), (0.0, 0.0))
+
+        rig.set_mode("FIRST_PERSON")
+        fp_yaw, fp_pitch = rig.apply_mouse_look(250.0, -90.0)
+        self.assertAlmostEqual(fp_yaw, FP_MAX_YAW_DEG, places=3)
+        self.assertAlmostEqual(fp_pitch, FP_MIN_PITCH_DEG, places=3)
 
 
 if __name__ == "__main__":

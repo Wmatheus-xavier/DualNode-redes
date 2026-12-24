@@ -237,6 +237,14 @@ def validar_registro(rec):
             if not (isinstance(item, (list, tuple)) and len(item) == 4
                     and all(_inteiro(v) for v in item[:3]) and item[3] in POWERUP_TIPOS):
                 return False
+    if "speed_activated" in rec:
+        sa = rec["speed_activated"]
+        if not isinstance(sa, list) or not all(_inteiro(v) for v in sa):
+            return False
+    if "ghost_activated" in rec:
+        ga = rec["ghost_activated"]
+        if not isinstance(ga, list) or not all(_inteiro(v) for v in ga):
+            return False
     if "bullets_fired" in rec:
         bf = rec["bullets_fired"]
         if not isinstance(bf, list) or not all(_inteiro(v) for v in bf):
@@ -359,6 +367,8 @@ class Client:
         # Parte 5
         self.iseq = 0                  # numero do ultimo INPUT enviado (o 1o sera 1; o host rejeita iseq <= 0)
         self.fseq = 0                  # contador monotono de disparos de bala pedidos
+        self.sseq = 0                  # contador monotono de ativacoes de super velocidade
+        self.gseq = 0                  # contador monotono de ativacoes de modo fantasma
         self.ack = 0                   # ultimo ciclo (n) aplicado; a Parte 6 atualiza. 0 = nenhum
         self._prox_input = None        # instante previsto do proximo INPUT (time.monotonic)
         # Parte 6
@@ -840,11 +850,23 @@ class Client:
         if tecla == "FIRE":
             if pode_atirar:
                 self.fseq += 1
+        elif tecla == "USE_SPEED":
+            if pode_atirar:
+                self.sseq += 1
+        elif tecla == "USE_GHOST":
+            if pode_atirar:
+                self.gseq += 1
         elif tecla in DIRECOES:
             self.dir_desejada = tecla
         consume_fire = getattr(self.ui, "consume_fire", None)
         if callable(consume_fire) and consume_fire() and pode_atirar:
             self.fseq += 1
+        consume_speed = getattr(self.ui, "consume_speed", None)
+        if callable(consume_speed) and consume_speed() and pode_atirar:
+            self.sseq += 1
+        consume_ghost = getattr(self.ui, "consume_ghost", None)
+        if callable(consume_ghost) and consume_ghost() and pode_atirar:
+            self.gseq += 1
         return None
 
     def enviar_input(self):
@@ -867,6 +889,8 @@ class Client:
             self.dir_desejada,
             self.ack,
             fseq=self.fseq if self.fseq > 0 else None,
+            sseq=self.sseq if self.sseq > 0 else None,
+            gseq=self.gseq if self.gseq > 0 else None,
         ))
 
     def enviar_input_se_for_hora(self, agora=None):
@@ -933,6 +957,8 @@ class Client:
         self._prox_input = None
         self._fila_eleicao.clear()
         self.fseq = 0
+        self.sseq = 0
+        self.gseq = 0
         log.info("peer %s migrou para novo host pid=%s (epoch=%d, addr=%s)",
                  self.meu_pid, novo_host_pid, novo_epoch, self.host_addr)
 
