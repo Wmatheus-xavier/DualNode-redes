@@ -505,6 +505,24 @@ class TestRibbonBuilderPuro(unittest.TestCase):
 
         for tick, cp, cc, d, ports in (
             (2, (6, 5), (35, 14), "L", [(0, 6.0, 5.0, 35.0, 14.0)]),
+            (3, (35, 14), (34, 14), "L", []),
+        ):
+            for k in range(1, 7):
+                p = mm.update(_mf(tick, k / 6.0, {0: BikeState(0, cp, cc, d, True)}, portals=ports), dt)[0]
+                if p.discontinuous:
+                    rb.start_polyline()
+                wx, wy = grid_to_world(*emission_point_grid(p), 40, 20)
+                rad = math.radians(p.heading_deg)
+                rb.push_arc_point(wx, wy, dir_xy=(-math.sin(rad), math.cos(rad)))
+                self.assertLess(math.hypot(rb.last_point[0] - wx, rb.last_point[1] - wy), 1e-4)
+
+        self.assertEqual(len(rb._polylines), 2)
+        split_pt = rb._polylines[1]
+        for k in range(0, len(rb.indices), 3):
+            tri = rb.indices[k : k + 3]
+            lados = {0 if (idx // VERTS_PER_POINT) < split_pt else 1 for idx in tri}
+            self.assertEqual(len(lados), 1)
+
 
 class TestReconstructCellChains(unittest.TestCase):
     def test_caminho_em_l_com_head_conhecido(self):
@@ -560,6 +578,16 @@ class TestTrailManagerOffscreen(unittest.TestCase):
         self.assertTrue(elim1)
         self.assertAlmostEqual(inten1, 0.50, places=2)
         self.assertEqual(rebuilt_pts, 2)
+
+    def test_trail_manager_curva_zigue_zague_boost_spawn_e_portal(self):
+        ctx = multiprocessing.get_context("spawn")
+        q = ctx.Queue()
+        proc = ctx.Process(target=_worker_trail_cinematica_offscreen, args=(q,))
+        proc.start()
+        proc.join(timeout=20.0)
+        self.assertEqual(proc.exitcode, 0)
+        res = q.get(timeout=5.0)
+        self.assertEqual(res[0], "ok", msg=str(res))
 
 
 if __name__ == "__main__":
