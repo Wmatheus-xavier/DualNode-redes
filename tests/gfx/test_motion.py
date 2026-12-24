@@ -714,6 +714,36 @@ class TestMotionPuro(unittest.TestCase):
 
         # Pico de roll entre 35° e 42° e retorno sem oscilação negativa
         peak_idx, (_, peak_p) = max(enumerate(traj), key=lambda it: abs(it[1][1].roll_deg))
+        self.assertGreaterEqual(peak_p.roll_deg, 35.0)
+        self.assertLessEqual(peak_p.roll_deg, 42.0)
+        for _, q in traj:
+            self.assertGreaterEqual(q.roll_deg, -0.25)
+
+        t_done = next(
+            (
+                t_ms
+                for t_ms, q in traj[peak_idx:]
+                if abs(_angle_diff(q.heading_deg, 180.0)) <= 3.5 and abs(q.roll_deg) <= 0.50 * peak_p.roll_deg
+            ),
+            None,
+        )
+        self.assertIsNotNone(t_done)
+        self.assertGreaterEqual(t_done, 250.0)
+        self.assertLessEqual(t_done, 350.0)
+
+    def test_desacoplamento_tail_offset(self):
+        """Prova que a trajetória da moto independe de TAIL_OFFSET (usado só em tail_x/tail_y)."""
+        dt = 1.0 / 60.0
+        resultados = {}
+        for offset in (0.35, 0.74, 1.10):
+            with mock.patch.object(motion_mod, "TAIL_OFFSET", offset):
+                mm = MotionModel(100)
+                mm.reset(
+                    _make_frame(
+                        tick=0,
+                        alpha=0.0,
+                        phase=PHASE_WAITING,
+                        bikes={0: BikeState(0, (10, 10), (10, 10), "R", True)},
 
 if __name__ == "__main__":
     unittest.main()
