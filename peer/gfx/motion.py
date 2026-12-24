@@ -860,36 +860,28 @@ class MotionModel:
         frame: FrameState,
         cur_lx: float,
         cur_ly: float,
-        """Determina a direção com que a moto entrou no ciclo atual."""
-        # Se houve vários EVENT_MOVE em rajada no mesmo frame, o penúltimo movimento
-        # revela a direção de entrada no ciclo final.
-        if len(pid_moves) >= 2:
-            c_prev = pid_moves[-2][1]
-            c_last = pid_moves[-1][1]
-            if c_last == bike.cell:
-                # Direção anterior a c_prev -> bike.prev_cell
-                if len(pid_moves) >= 3:
-                    d_in = DELTA_TO_DIR.get(
-                        (bike.prev_cell[0] - pid_moves[-3][1][0],
-                         bike.prev_cell[1] - pid_moves[-3][1][1])
-                    )
-                    if d_in is not None:
-                        return d_in
-                # Sem terceiro ponto, compara com cycle_end anterior se adjacente
-                if c_prev == bike.prev_cell and track.cycle_end != bike.prev_cell:
-                    d_in = DELTA_TO_DIR.get(
-                        (bike.prev_cell[0] - track.cycle_end[0],
-                         bike.prev_cell[1] - track.cycle_end[1])
-                    )
-                    if d_in is not None:
-                        return d_in
-                return track.exit_dir
-        # Caso normal (1 ciclo por passo): a entrada deste ciclo é a saída do ciclo anterior
-        if track.cycle_end == bike.prev_cell or track.last_tick >= 0:
-            return track.exit_dir
-        return bike.dir
-
-    def _avaliar_trajetoria(
+        dir_theta: float,
+        dt_s: float,
+    ) -> Pose:
+        if frame.phase == PHASE_ENDED:
+            track.speed = 0.0
+            if dt_s <= 1e-6:
+                track.roll_deg = 0.0
+                track.roll_rate_deg_s = 0.0
+        track.heading_deg = _theta_to_heading_deg(track.theta_rad)
+        pos_err = math.hypot(track.x - cur_lx, track.y - cur_ly)
+        err_th = abs(_shortest_angle_rad(dir_theta, track.theta_rad))
+        turn_progress = self._calcular_turn_progress(track, pos_err, err_th)
+        return _make_pose(
+            x=track.x,
+            y=track.y,
+            heading_deg=track.heading_deg,
+            roll_deg=track.roll_deg,
+            speed=track.speed,
+            alive=True,
+            turn_rate_deg_s=math.degrees(track.omega_rad_s),
+            turn_progress=turn_progress,
+            discontinuous=False,
         self,
         start: tuple[int, int],
         end: tuple[int, int],
