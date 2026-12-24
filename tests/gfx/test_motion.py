@@ -683,6 +683,37 @@ class TestMotionPuro(unittest.TestCase):
                     _make_frame(tick=tick, alpha=alpha, bikes={0: BikeState(0, cp, cc, "D", True)}),
                     dt,
                 )[0]
+                t_ms = (tick_off * 6 + k) * (1000.0 / 60.0)
+                traj.append((t_ms, p))
+
+                step_dist = math.hypot(p.x - prev_p.x, p.y - prev_p.y)
+                self.assertGreaterEqual(step_dist, 0.12)
+                self.assertLessEqual(step_dist, 0.22)
+                # Sem recuo: avanço sempre tem componente positiva na direção instantânea
+                rad = math.radians(p.heading_deg)
+                fwd_x, fwd_y = -math.sin(rad), -math.cos(rad)
+                self.assertGreater((p.x - prev_p.x) * fwd_x + (p.y - prev_p.y) * fwd_y, 0.0)
+
+                # Velocidade visual estável sem picos nem quedas bruscas
+                self.assertGreaterEqual(p.speed, 8.0)
+                self.assertLessEqual(p.speed, 11.5)
+                if prev_p.speed > 0.0:
+                    self.assertLessEqual(abs(p.speed - prev_p.speed), 1.5)
+
+                # Pose.tail_x/tail_y consistentes com TAIL_OFFSET em 100% dos frames
+                tx_exp, ty_exp = _tail_from_pose(p)
+                self.assertIsNotNone(p.tail_x)
+                self.assertIsNotNone(p.tail_y)
+                self.assertAlmostEqual(p.tail_x, tx_exp, places=6)
+                self.assertAlmostEqual(p.tail_y, ty_exp, places=6)
+                prev_p = p
+
+        # Resposta imediata já no primeiro frame do tick da curva (16.7 ms)
+        self.assertGreater(traj[0][1].roll_deg, 1.0)
+        self.assertLess(traj[0][1].heading_deg, 270.0)
+
+        # Pico de roll entre 35° e 42° e retorno sem oscilação negativa
+        peak_idx, (_, peak_p) = max(enumerate(traj), key=lambda it: abs(it[1][1].roll_deg))
 
 if __name__ == "__main__":
     unittest.main()
