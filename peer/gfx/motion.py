@@ -517,31 +517,35 @@ class MotionModel:
         )
 
         dist_to_cur = math.hypot(cur_lx - track.x, cur_ly - track.y)
-        prev_x, prev_y = track.x, track.y
-        dx_to_target = tx - prev_x
-        dy_to_target = ty - prev_y
-        dist_to_target = math.hypot(dx_to_target, dy_to_target)
+        catchup_thresh = max(0.75, _CATCHUP_SPEED_MULT * v_nom * dt_s)
 
-        if dt_s > 1e-6 and dist_to_target > 1e-6:
+        if dist_to_cur > catchup_thresh:
+            # Anti-teleporte em rajadas diretas: limita o avanço por frame mantendo curvas/roll contínuos
+            if turn_sign_new is not None:
+                track.active_turn_sign = turn_sign_new
+            track.last_logic_dir = bike.dir
             max_step = max(0.25, _CATCHUP_SPEED_MULT * v_nom * dt_s)
-            if dist_to_target > max_step:
-                fator = max_step / dist_to_target
-                nx = prev_x + dx_to_target * fator
-                ny = prev_y + dy_to_target * fator
-                # Evita retorno espúrio: acompanha direção de aproximação suavizada
-                move_hdg = _wrap_angle_deg(math.degrees(math.atan2(-dx_to_target, -dy_to_target)))
-                dh = _shortest_angle_diff(move_hdg, track.heading_deg)
-                max_turn = 720.0 * dt_s
-                if abs(dh) > max_turn:
-                    dh = math.copysign(max_turn, dh)
-                nhdg = _wrap_angle_deg(track.heading_deg + dh)
-                inst_speed = max_step / dt_s
-                new_roll = self._amortecer_roll(track.roll_deg, target_roll, dt_s)
-                track.x, track.y = nx, ny
-                track.heading_deg = nhdg
-                track.roll_deg = new_roll
-                track.speed = inst_speed
-                return Pose(nx, ny, nhdg, new_roll, inst_speed, True)
+            dt_eff = dt_s if dt_s > 1e-9 else (max_step / max(v_nom, 1e-6))
+            ux = (cur_lx - track.x) / dist_to_cur
+            uy = (cur_ly - track.y) / dist_to_cur
+            p0x, p0y = track.x, track.y
+            p1x, p1y = p0x + ux * max_step, p0y + uy * max_step
+            last_v_logic = max_step / dt_eff
+            self._integrar_segmento(
+                track=track,
+                p0=(p0x, p0y),
+                p1=(p1x, p1y),
+                seg_dt=dt_eff,
+                seg_dir_theta=dir_theta,
+                v_seg=max(v_seg, last_v_logic),
+                phase_ended=(frame.phase == PHASE_ENDED),
+            )
+            moved = math.hypot(track.x - p0x, track.y - p0y)
+            if moved > max_step:
+                sc_step = max_step / moved
+                track.x = p0x + (track.x - p0x) * sc_step
+                track.y = p0y + (track.y - p0y) * sc_step
+            track.prev_lx = cur_lx
 
         # Passo normal (ou conclusão de rajada dentro do limite)
         moved = math.hypot(tx - prev_x, ty - prev_y)
