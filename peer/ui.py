@@ -402,6 +402,14 @@ class GameView:
             if kind == "SPEED":
                 self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} guardou {label} [E]")
             elif kind == "GHOST":
+                self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} guardou {label} [R]")
+            else:
+                self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} pegou {label}")
+
+        for pid_s in rec.get("speed_activated", ()):
+            self.events.append(f"ciclo {rec['n']}: {self.name(pid_s)} ativou SUPER VELOCIDADE")
+        for pid_g in rec.get("ghost_activated", ()):
+            self.events.append(f"ciclo {rec['n']}: {self.name(pid_g)} ativou SEM COLISAO")
 
         for pid, reason in rec["el"]:
             self.alive[pid] = False
@@ -422,6 +430,8 @@ class GameView:
             self.ammo,
             self.shoot_cooldowns,
             rec,
+            speed_charges=self.speed_charges,
+            ghost_charges=self.ghost_charges,
         )
         self.bullets = [
             [int(b[0]), int(b[1]), int(b[2]), str(b[3]), int(b[4])]
@@ -453,10 +463,14 @@ class TerminalUI:
 
     def __init__(self):
         self._fire_pending = False
+        self._speed_pending = False
+        self._ghost_pending = False
         self._has_extra_colors = False
 
     def __enter__(self):
         self._fire_pending = False
+        self._speed_pending = False
+        self._ghost_pending = False
         self._has_extra_colors = False
         self.scr = curses.initscr()
         try:
@@ -523,6 +537,18 @@ class TerminalUI:
             return True
         return False
 
+    def consume_speed(self):
+        """Retorna True uma vez se a tecla de super velocidade (E) foi pressionada."""
+        if self._speed_pending:
+            self._speed_pending = False
+            return True
+        return False
+
+    def consume_ghost(self):
+        """Retorna True uma vez se a tecla de modo sem colisao (R) foi pressionada."""
+        if self._ghost_pending:
+            self._ghost_pending = False
+            return True
     def poll_input(self):
         """Le o teclado SEM bloquear.
 
