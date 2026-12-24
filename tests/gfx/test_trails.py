@@ -168,6 +168,34 @@ def _worker_trail_cinematica_offscreen(q) -> None:
                 width=40,
                 height=20,
                 tick_ms=100,
+                tick=tick,
+                alpha=alpha,
+                phase=phase,
+                countdown_s=0.0,
+                bikes=bikes,
+                events=[],
+                my_pid=0,
+                names={pid: f"P{pid}" for pid in bikes},
+                status="",
+                result=None,
+                confirming=False,
+                portals_used=portals or [],
+            )
+
+        # 1) Spawn nas 4 direções: sem dobra para trás e ponta sempre colada na traseira
+        for d_dir in ("U", "D", "L", "R"):
+            dx, dy = DIR_DELTA[d_dir]
+            trails.reset(40, 20)
+            mm = MotionModel(100)
+            f0 = _mf(0, 0.0, {0: BikeState(0, (15, 10), (15, 10), d_dir, True)}, phase=PHASE_WAITING)
+            mm.reset(f0)
+            p0 = mm.update(f0, 0.0)
+            trails.update(p0, f0)
+            for k in range(1, 7):
+                f = _mf(1, k / 6.0, {0: BikeState(0, (15, 10), (15 + dx, 10 + dy), d_dir, True)})
+                poses = mm.update(f, dt)
+                trails.update(poses, f)
+                tip_exp = scene.grid_to_world(*emission_point_grid(poses[0]))
     except Exception as exc:
         q.put(("err", repr(exc)))
     finally:
