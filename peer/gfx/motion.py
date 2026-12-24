@@ -1,4 +1,4 @@
-"""Modelo de movimento contínuo das motos em coordenadas de grade (Agente 3).
+"""Modelo de movimento contínuo das motos em coordenadas de grade.
 
 Este módulo é puro (não importa Panda3D) e é a fonte única de `Pose` para
 moto, rastro, câmera e efeitos.
@@ -6,14 +6,17 @@ moto, rastro, câmera e efeitos.
 Convenções:
 - Coordenadas de grade em float: o centro da célula `(x, y)` fica em `(x, y)`,
   com `x` crescendo para a direita e `y` crescendo para baixo.
-- Heading em graus (eixo H do Panda3D, anti-horário visto de cima):
+- Orientação contínua interna `theta_rad` em radianos de grade
+  (`R: 0`, `D: +pi/2`, `L: pi`, `U: -pi/2`), convertida para Panda3D via
+  `heading_deg = _wrap_angle_deg(270.0 - math.degrees(theta_rad))`:
   `U: 0`, `L: 90`, `D: 180`, `R: 270`.
 - Roll em graus: positivo inclina o topo da moto para a direita (curva à direita),
   negativo inclina para a esquerda (curva à esquerda).
-- Curvas de 90°: o emissor traseiro do rastro (a `TAIL_OFFSET = 0.35` célula atrás
-  do centro da moto) descreve um arco circular de raio `R = TAIL_OFFSET <= 0.5`
-  que começa antes do canto e termina depois dele, garantindo continuidade C1 do
-  rastro e chegada exata do centro da moto ao centro da célula no fim do ciclo.
+- Curvas suaves multi-ciclo: posição criticamente amortecida com limite rígido
+  `MAX_LOGICAL_DEVIATION`, direção não-holonômica (`wb` derivado de
+  `TURN_DURATION_S`, desacoplado de `TAIL_OFFSET`) e inclinação superamortecida
+  (`ROLL_DAMPING > 1.0`), com `TAIL_OFFSET` usado apenas para calcular
+  `(tail_x, tail_y)` a partir de `(x, y, heading_deg)`.
 """
 
 from dataclasses import dataclass
@@ -22,7 +25,6 @@ import math
 
 from peer.gfx.palette import (
     DEFAULT_TICK_MS,
-    DELTA_TO_DIR,
     DIR_DELTA,
     DIR_HEADING,
     OPPOSITE_DIR,
@@ -40,16 +42,30 @@ from peer.gfx.state import (
     Pose,
 )
 
-__all__ = ["Pose", "MotionModel"]
+__all__ = [
+    "Pose",
+    "MotionModel",
+    "TURN_DURATION_S",
+    "TURN_RADIUS_CELLS",
+    "MAX_LOGICAL_DEVIATION",
+    "MAX_ROLL_DEG",
+    "ROLL_TAU_IN_S",
+    "ROLL_TAU_OUT_S",
+    "ROLL_TAU_REV_S",
+    "ROLL_DAMPING",
+]
 
 _log = logging.getLogger("dualnode.gfx.motion")
 
-# Parâmetros cinemáticos das curvas e amortecimento
-_TURN_RADIUS = float(TAIL_OFFSET)  # 0.35 célula (<= 0.5 célula)
-_BIKE_ARC_LEN = 0.5 * math.pi * _TURN_RADIUS * math.sqrt(2.0)
-_STRAIGHT_TAIL_LEN = max(0.0, 1.0 - 2.0 * _TURN_RADIUS)
-_TURN_TOTAL_LEN = _BIKE_ARC_LEN + _STRAIGHT_TAIL_LEN
-_TURN_ARC_FRAC = _BIKE_ARC_LEN / _TURN_TOTAL_LEN if _TURN_TOTAL_LEN > 0.0 else 1.0
+# Constantes ajustáveis públicas da cinemática de curvas (desacopladas de TAIL_OFFSET)
+TURN_DURATION_S = 0.30
+TURN_RADIUS_CELLS = 0.42
+MAX_LOGICAL_DEVIATION = 0.56
+MAX_ROLL_DEG = 41.0
+ROLL_TAU_IN_S = 0.028
+ROLL_TAU_OUT_S = 0.044
+ROLL_TAU_REV_S = 0.024
+ROLL_DAMPING = 1.05
 
 _MAX_ROLL_DEG = 26.0
 _ROLL_TAU_S = 0.045
