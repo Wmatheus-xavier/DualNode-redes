@@ -492,6 +492,25 @@ class GraphicalUI:
             return False
         if self._bridge is not None:
             self._drain_incoming()
+        if self._speed_pending:
+            self._speed_pending = False
+            return True
+        return False
+
+    def consume_ghost(self) -> bool:
+        """Retorna True uma vez se a tecla de sem colisão (R) foi pressionada na janela 3D."""
+        if self._fallback_ui is not None:
+            fn = getattr(self._fallback_ui, "consume_ghost", None)
+            return bool(fn()) if callable(fn) else False
+        if self._dead:
+            return False
+        if self._bridge is not None:
+            self._drain_incoming()
+        if self._ghost_pending:
+            self._ghost_pending = False
+            return True
+        return False
+
     def wait_key(self) -> None:
         """Aguarda o jogador pressionar qualquer tecla na janela 3D ou fechá-la."""
         if self._fallback_ui is not None:
@@ -507,6 +526,8 @@ class GraphicalUI:
         self._any_key_seen = False
         self._pending_dir = None
         self._fire_pending = False
+        self._speed_pending = False
+        self._ghost_pending = False
         self._quit_pending = False
 
         while not self._dead:
