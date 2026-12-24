@@ -121,9 +121,9 @@ def fire_key_base(event_name: str | None) -> str | None:
 
 
 def map_ui_action(event_name: str | None) -> str | None:
-    """Mapeia atalhos locais do renderizador (`C`, `TAB`, `F3`, `M`).
+    """Mapeia atalhos locais do renderizador (`C`, `V`, `TAB`, `F3`, `M`).
 
-    Retorna `'TOGGLE_CAMERA' | 'SPECTATE_NEXT' | 'TOGGLE_DEBUG' | 'TOGGLE_MUTE' | None`.
+    Retorna `'TOGGLE_CAMERA' | 'TOGGLE_FIRST_PERSON' | 'SPECTATE_NEXT' | 'TOGGLE_DEBUG' | 'TOGGLE_MUTE' | None`.
     Ignora eventos de soltura (`*-up`) e repetição automática (`*-repeat`).
     """
     base, kind = _normalize_event(event_name)
@@ -132,19 +132,41 @@ def map_ui_action(event_name: str | None) -> str | None:
     return UI_ACTION_KEYS.get(base)
 
 
+def map_mouse_action(event_name: str | None) -> str | None:
+    """Mapeia eventos de roda/botões do mouse em ações locais da câmera.
+
+    Retorna `'ZOOM_IN' | 'ZOOM_OUT' | 'RESET_LOOK' | 'FOCUS_LOOK' | None`.
+    Ignora eventos de soltura (`*-up`) e repetição (`*-repeat`).
+    """
+    if not event_name:
+        return None
+    nome = str(event_name).strip().lower()
+    if not nome or nome.endswith("-up") or nome.endswith("-repeat"):
+        return None
+    mudou = True
+    while mudou:
+        mudou = False
+        for pref in _MODIFIER_PREFIXES:
+            if nome.startswith(pref):
+                nome = nome[len(pref):]
+                mudou = True
+    return _MOUSE_ACTIONS.get(nome)
+
+
 def map_key(
     event_name: str,
     my_dir: str | None = None,
     camera_mode: str = "OVERVIEW",
+    view_yaw_offset_deg: float = 0.0,
 ) -> str | None:
     """Converte um evento de tecla do Panda3D em `'U'|'D'|'L'|'R'|'QUIT'|'ANY'|None`.
 
     Regras principais:
     - Ignora soltura (`*-up`), repetição automática (`*-repeat`), cliques/roda do
       mouse, modificadores puros (Shift/Ctrl/Alt) e atalhos locais da UI (`C`,
-      `TAB`, `F3`, `M` — tratados por `map_ui_action`, evitando `ANY` indevido).
+      `V`, `TAB`, `F3`, `M` — tratados por `map_ui_action`, evitando `ANY` indevido).
     - `Q` e `Esc` devolvem `'QUIT'`.
-    - `Espaço` e `F` devolvem `'FIRE'`.
+    - `Espaço`/`F` devolvem `'FIRE'`, `E` devolve `'USE_SPEED'`, `R` devolve `'USE_GHOST'`.
     - No modo `CHASE`, com `my_dir` conhecido, esquerda/direita (`A`/`D` ou setas)
       viram giros relativos de 90 graus em relação à moto; cima (`W`/seta cima)
       mantém `my_dir` e baixo (`S`/seta baixo) é ignorado (`None`) por ser
