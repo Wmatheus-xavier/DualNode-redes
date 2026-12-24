@@ -132,10 +132,36 @@ class TestMotionPuro(unittest.TestCase):
             (11, (7, 11), (7, 10), "U"),
         ] + [(12 + i, (7, 10 - i), (7, 9 - i), "U") for i in range(38)]
 
-                pose = mm.update(f, 0.1 / 6.0)[0]
-            self.assertAlmostEqual(pose.x, float(cur_c[0]), places=7)
-            self.assertAlmostEqual(pose.y, float(cur_c[1]), places=7)
-            self.assertAlmostEqual(pose.heading_deg, float(DIR_HEADING[d]), places=7)
+        def _executar(passos):
+            ult = None
+            for tick, prev_c, cur_c, d in passos:
+                for i in range(1, 7):
+                    alpha = i / 6.0
+                    lx = prev_c[0] + (cur_c[0] - prev_c[0]) * alpha
+                    ly = prev_c[1] + (cur_c[1] - prev_c[1]) * alpha
+                    f = _make_frame(
+                        tick=tick,
+                        alpha=alpha,
+                        bikes={0: BikeState(0, prev_c, cur_c, d, True)},
+                    )
+                    ult = mm.update(f, dt)[0]
+                    dev = math.hypot(ult.x - lx, ult.y - ly)
+                    self.assertLessEqual(
+                        dev,
+                        0.6,
+                        f"Desvio lógico excedeu 0.6 no tick {tick} alpha={alpha:.2f}: {dev}",
+                    )
+            return ult
+
+        pose_r = _executar(passos_reta_ini)
+        self.assertAlmostEqual(pose_r.x, 8.0, places=7)
+        self.assertAlmostEqual(pose_r.y, 5.0, places=7)
+        self.assertAlmostEqual(pose_r.heading_deg, float(DIR_HEADING["R"]), places=7)
+        self.assertEqual(pose_r.roll_deg, 0.0)
+
+        pose_d = _executar(passos_curva_d)
+        self.assertLess(math.hypot(pose_d.x - 8.0, pose_d.y - 11.0), 0.05)
+        self.assertLess(abs(_angle_diff(pose_d.heading_deg, float(DIR_HEADING["D"]))), 1.0)
 
     def test_todas_oito_curvas_suaves_sem_salto_wrap_e_roll_para_dentro(self):
         # Valida as 8 combinações de curva de 90°, incluindo o wrap 270 <-> 0 (R <-> U)
