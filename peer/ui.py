@@ -59,6 +59,8 @@ KEYMAP = {
     curses.KEY_RIGHT: "R", ord("d"): "R", ord("D"): "R",
 }
 FIRE_KEYS = (ord(" "), ord("f"), ord("F"))
+SPEED_KEYS = (ord("e"), ord("E"))
+GHOST_KEYS = (ord("r"), ord("R"))
 QUIT_KEYS = (ord("q"), ord("Q"))
 
 REASON_TEXT = {
@@ -124,6 +126,8 @@ class GameView:
         self.powerup_respawns = {} # (x, y) -> (ticks_restantes, next_kind)
         self.speed_timers = {}     # pid -> ticks restantes de super velocidade 3x
         self.ghost_timers = {}     # pid -> ticks restantes de modo sem colisao
+        self.speed_charges = {}    # pid -> cargas guardadas de super velocidade
+        self.ghost_charges = {}    # pid -> cargas guardadas de modo sem colisao
         self.ammo = {}             # pid -> municao atual
         self.shoot_cooldowns = {}  # pid -> cooldown entre disparos
         self.bullets = []          # [[owner, x, y, dir, ttl], ...]
@@ -168,6 +172,8 @@ class GameView:
             ],
             "speed_timers": dict(self.speed_timers),
             "ghost_timers": dict(self.ghost_timers),
+            "speed_charges": dict(self.speed_charges),
+            "ghost_charges": dict(self.ghost_charges),
             "ammo": dict(self.ammo),
             "shoot_cooldowns": dict(self.shoot_cooldowns),
             "bullets": [[int(b[0]), int(b[1]), int(b[2]), str(b[3]), int(b[4])] for b in self.bullets],
@@ -239,6 +245,12 @@ class GameView:
         self.ghost_timers = {pid: 0 for pid in self.heads}
         if "ghost_timers" in state:
             self.ghost_timers.update({int(k): int(v) for k, v in state["ghost_timers"].items()})
+        self.speed_charges = {pid: 0 for pid in self.heads}
+        if "speed_charges" in state:
+            self.speed_charges.update({int(k): int(v) for k, v in state["speed_charges"].items()})
+        self.ghost_charges = {pid: 0 for pid in self.heads}
+        if "ghost_charges" in state:
+            self.ghost_charges.update({int(k): int(v) for k, v in state["ghost_charges"].items()})
         self.ammo = {pid: INITIAL_AMMO for pid in self.heads}
         if "ammo" in state:
             self.ammo.update({int(k): int(v) for k, v in state["ammo"].items()})
@@ -320,6 +332,12 @@ class GameView:
         self.ghost_timers = {pid: 0 for pid in self.heads}
         if "ghost_timers" in estado:
             self.ghost_timers.update({int(k): int(v) for k, v in estado["ghost_timers"].items()})
+        self.speed_charges = {pid: 0 for pid in self.heads}
+        if "speed_charges" in estado:
+            self.speed_charges.update({int(k): int(v) for k, v in estado["speed_charges"].items()})
+        self.ghost_charges = {pid: 0 for pid in self.heads}
+        if "ghost_charges" in estado:
+            self.ghost_charges.update({int(k): int(v) for k, v in estado["ghost_charges"].items()})
         self.ammo = {pid: INITIAL_AMMO for pid in self.heads}
         if "ammo" in estado:
             self.ammo.update({int(k): int(v) for k, v in estado["ammo"].items()})
@@ -343,10 +361,13 @@ class GameView:
         """
         self.tick = rec["n"]
         portais_usados = {item[0] for item in rec.get("portals_used", ())}
+        ghost_act = set(rec.get("ghost_activated", ()))
         for pid, x, y in rec["mv"]:
             antigo = self.heads.get(pid)
-            ghost_ativo = (self.ghost_timers.get(pid, 0) > 0) or (
-                antigo is not None and antigo in self.obstacles
+            ghost_ativo = (
+                (self.ghost_timers.get(pid, 0) > 0)
+                or (pid in ghost_act)
+                or (antigo is not None and antigo in self.obstacles)
             )
             if antigo is not None:
                 d = aplicar_movimento_rastro(
@@ -378,7 +399,9 @@ class GameView:
         for item in rec.get("powerups_picked", ()):
             pid_pu, _px, _py, kind = item[0], item[1], item[2], item[3]
             label = POWERUP_LABELS.get(kind, kind)
-            self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} pegou {label}")
+            if kind == "SPEED":
+                self.events.append(f"ciclo {rec['n']}: {self.name(pid_pu)} guardou {label} [E]")
+            elif kind == "GHOST":
 
         for pid, reason in rec["el"]:
             self.alive[pid] = False
