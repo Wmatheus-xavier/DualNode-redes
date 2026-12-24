@@ -1048,21 +1048,37 @@ class MotionModel:
                 x=ix,
                 y=iy,
                 heading_deg=target_hdg,
+                roll_deg=track.roll_deg,
+                speed=0.0,
+                alive=False,
+                turn_rate_deg_s=0.0,
+                turn_progress=0.0,
+                discontinuous=False,
+            )
 
-        # Verifica progresso até o impacto
         reason = track.death_reason or "WALL"
         if reason not in _COLLISION_REASONS:
-            # DISC: para no lugar imediatamente e dispara impacto
             track.x, track.y = ix, iy
-            track.heading_deg = hdg
+            track.heading_deg = target_hdg
+            track.omega_rad_s = 0.0
             track.roll_deg = 0.0
+            track.roll_rate_deg_s = 0.0
             track.speed = 0.0
             track.alive = False
             track.impact_emitted = True
             self._pending_impacts.append((track.pid, (ix, iy), reason))
-            return Pose(ix, iy, hdg, 0.0, 0.0, False)
+            return _make_pose(
+                x=ix,
+                y=iy,
+                heading_deg=target_hdg,
+                roll_deg=0.0,
+                speed=0.0,
+                alive=False,
+                turn_rate_deg_s=0.0,
+                turn_progress=0.0,
+                discontinuous=False,
+            )
 
-        # Colisão física (WALL, TRAIL, HEAD): avança 0.5 célula durante alpha [0..0.5]
         if tick > track.death_tick:
             prog = 1.0
         else:
@@ -1071,15 +1087,17 @@ class MotionModel:
             prog = min(1.0, alpha_mono / _IMPACT_ALPHA)
 
         if prog >= 1.0 - 1e-9:
-            # Atingiu o ponto de impacto! Dispara morte e evento sincronizado
             track.x, track.y = ix, iy
-            track.heading_deg = hdg
+            track.heading_deg = target_hdg
+            track.theta_rad = _dir_theta(track.death_dir)
+            track.omega_rad_s = 0.0
             track.roll_deg = 0.0
+            track.roll_rate_deg_s = 0.0
             track.speed = 0.0
             track.alive = False
             track.impact_emitted = True
             self._pending_impacts.append((track.pid, (ix, iy), reason))
-            return Pose(ix, iy, hdg, 0.0, 0.0, False)
+            return _make_pose(
 
         # Em aproximação (ainda viva visualmente até encostar no obstáculo)
         cx, cy = float(track.death_cell[0]), float(track.death_cell[1])
