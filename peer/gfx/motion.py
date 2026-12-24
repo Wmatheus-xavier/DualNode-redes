@@ -894,8 +894,38 @@ class MotionModel:
         last_v_logic: float,
         dt_s: float,
     ) -> Pose:
+        pos_err = math.hypot(track.x - cur_lx, track.y - cur_ly)
+        err_th = abs(_shortest_angle_rad(dir_theta, track.theta_rad))
+        # Snap limpo em reta estabilizada: limpa resíduos < 1e-6
+        if (
+            pos_err < 1e-6
+            and err_th < 1e-5
+            and abs(track.roll_deg) < 1e-4
+            and (
+                last_v_logic <= 1e-4
+                or (abs(track.omega_rad_s) < 1e-4 and abs(track.roll_rate_deg_s) < 1e-2)
+            )
+        ):
+            track.x = cur_lx
+            track.y = cur_ly
+            track.theta_rad = dir_theta
+            track.omega_rad_s = 0.0
+            track.roll_deg = 0.0
+            track.roll_rate_deg_s = 0.0
+            track.active_turn_sign = 0.0
+            if last_v_logic <= 1e-4:
+                track.vx = 0.0
+                track.vy = 0.0
+                track.speed = 0.0
+            else:
+                dx, dy = _dir_delta(track.last_logic_dir)
+                track.vx = dx * last_v_logic
+                track.vy = dy * last_v_logic
+                track.speed = last_v_logic
+            pos_err = 0.0
+            err_th = 0.0
 
-        # No final exato do ciclo, ancora exatamente no centro da célula de destino
+        if frame.phase == PHASE_ENDED:
         if alpha >= 1.0 - 1e-9:
             return (ex, ey, _dir_heading(exit_dir), 0.0)
         if alpha <= 1e-9:
