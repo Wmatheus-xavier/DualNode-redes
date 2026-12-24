@@ -706,28 +706,31 @@ class CameraRig:
         target_near = float(
             near_clip
             if near_clip is not None
+            else (FP_NEAR_CLIP if self.mode == "FIRST_PERSON" else self._default_near)
         )
         if cam_lens is None:
             self._last_aspect = aspect
             self._last_vfov = target_vfov
+            self._last_near = target_near
             return
-        if (
-            self._last_aspect is not None
-            and self._last_vfov is not None
-            and abs(aspect - self._last_aspect) < 1e-4
-            and abs(target_vfov - self._last_vfov) < 1e-2
-        ):
+        aspect_ok = self._last_aspect is not None and abs(aspect - self._last_aspect) < 1e-4
+        vfov_ok = self._last_vfov is not None and abs(target_vfov - self._last_vfov) < 1e-2
+        near_ok = self._last_near is not None and abs(target_near - self._last_near) < 1e-4
+        if aspect_ok and vfov_ok and near_ok:
             return
         self._last_aspect = aspect
         self._last_vfov = target_vfov
+        self._last_near = target_near
         try:
-            if hasattr(cam_lens, "setAspectRatio"):
+            if hasattr(cam_lens, "setAspectRatio") and not aspect_ok:
                 cam_lens.setAspectRatio(aspect)
-            if hasattr(cam_lens, "setMinFov"):
+            if hasattr(cam_lens, "setMinFov") and not vfov_ok:
                 cam_lens.setMinFov(target_vfov)
-            elif hasattr(cam_lens, "setFov"):
+            elif hasattr(cam_lens, "setFov") and (not vfov_ok or not aspect_ok):
                 hfov, vfov = effective_fov_deg(aspect, target_vfov)
                 cam_lens.setFov(hfov, vfov)
+            if hasattr(cam_lens, "setNear") and not near_ok:
+                cam_lens.setNear(target_near)
         except Exception:
             pass
 
@@ -800,6 +803,11 @@ class CameraRig:
                 self._was_alive = None
                 self._spectate_pid = None
                 self._smooth_heading = None
+                self._smooth_roll = 0.0
+                self._smooth_lat = 0.0
+                self._look_yaw_deg = 0.0
+                self._look_pitch_deg = 0.0
+                self._last_target_world_xy = None
                 self._countdown_total_s = max(3.0, float(frame.countdown_s or 0.0))
 
         if frame.phase == PHASE_COUNTDOWN:
@@ -812,7 +820,7 @@ class CameraRig:
         if frame.my_pid is not None and frame.my_pid in frame.bikes:
             my_alive = bool(frame.bikes[frame.my_pid].alive)
             if (
-                (self._was_alive is True or self.mode == "CHASE")
+                (self._was_alive is True or self.mode in ("CHASE", "FIRST_PERSON"))
                 and not my_alive
                 and frame.phase == PHASE_PLAYING
                 and self._pick_alive_pid(frame) is not None
@@ -820,15 +828,22 @@ class CameraRig:
                 self.mode = "SPECTATE"
                 self._spectate_pid = self._pick_alive_pid(frame)
                 self._smooth_heading = None
+                self._look_yaw_deg = 0.0
+                self._look_pitch_deg = 0.0
+                self._last_target_world_xy = None
             self._was_alive = my_alive
 
         if self.mode == "SPECTATE":
+            prev_sp = self._spectate_pid
             self._spectate_pid = self._pick_alive_pid(frame, preferred=self._spectate_pid)
+            if self._spectate_pid != prev_sp:
+                self._smooth_heading = None
+                self._last_target_world_xy = None
 
     def _smooth_angle_deg(self, cur: float | None, target: float, rate: float, dt: float) -> float:
         if cur is None:
             return target
-        diff = ((target - cur + 180.0) % 360.0) - 180.0
+        diff = _angle_diff_deg(target, cur)
         return (cur + diff * _exp_alpha(rate, dt)) % 360.0
 
     def update(self, dt: float, frame: FrameState, poses: dict[int, Pose]) -> None:
@@ -847,6 +862,8 @@ class CameraRig:
         desired_tgt: tuple[float, float, float]
         pos_rate = 8.0
         tgt_rate = 10.0
+        snap_immediate = False
+
 
         if self.mode == "CINEMATIC":
             if frame.phase == PHASE_COUNTDOWN:
