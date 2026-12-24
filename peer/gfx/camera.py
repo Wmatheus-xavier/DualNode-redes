@@ -533,6 +533,9 @@ class CameraRig:
         return self._chase_target_back
 
     @property
+    def look_yaw_deg(self) -> float:
+        """Deslocamento horizontal atual do olhar aplicado pelo mouse (em graus)."""
+        return self._look_yaw_deg
 
     def set_scene(self, scene) -> None:
         """Atualiza a referência de `ArenaScene` (ex.: após um `RESET` recriar a arena)."""
@@ -545,27 +548,37 @@ class CameraRig:
         self._smooth_heading = None
         self._smooth_roll = 0.0
         self._smooth_lat = 0.0
+        self._look_yaw_deg = 0.0
+        self._look_pitch_deg = 0.0
+        self._last_target_world_xy = None
         if self.mode in ("OVERVIEW", "SPECTATE", "CINEMATIC"):
             self.mode = "CHASE"
         self._snap_to_overview()
 
     def set_mode(self, mode: str) -> None:
-        """Alterna o modo ativo (`OVERVIEW`, `CHASE`, `CINEMATIC`, `SPECTATE`)."""
+        """Alterna o modo ativo (`OVERVIEW`, `CHASE`, `FIRST_PERSON`, `CINEMATIC`, `SPECTATE`)."""
         norm = str(mode or "OVERVIEW").strip().upper()
         if norm not in CAMERA_MODES:
             log.warning("Modo de câmera desconhecido '%s'; mantendo '%s'", mode, self.mode)
             return
+        prev_mode = self.mode
         self.mode = norm
         self._manual_mode = True
+        if norm != prev_mode:
+            self._last_target_world_xy = None
+            self._smooth_heading = None
+            self._smooth_roll = 0.0
+            self._smooth_lat = 0.0
+            self._look_yaw_deg = 0.0
+            self._look_pitch_deg = 0.0
         if norm == "SPECTATE" and self._spectate_pid is None and self._last_frame is not None:
             self.next_spectate_target(self._last_frame)
 
     def cycle_mode(self) -> str:
         """Alterna entre `OVERVIEW` e `CHASE` (acionado pela tecla `C`)."""
-        if self.mode == "CHASE":
+        if self.mode in ("CHASE", "FIRST_PERSON"):
             self.set_mode("OVERVIEW")
         else:
-            # Se jogador morto tentar CHASE sem alvo vivo próprio, volta ao OVERVIEW
             frame = self._last_frame
             if frame is not None and frame.my_pid is not None:
                 bike = frame.bikes.get(frame.my_pid)
@@ -578,6 +591,19 @@ class CameraRig:
             self.set_mode("CHASE")
         return self.mode
 
+    def toggle_first_person(self) -> str:
+        """Alterna entre cockpit `FIRST_PERSON` e `CHASE` (acionado pela tecla `V`)."""
+        if self.mode == "FIRST_PERSON":
+            self.set_mode("CHASE")
+            return self.mode
+        frame = self._last_frame
+        if frame is not None and frame.my_pid is not None:
+            bike = frame.bikes.get(frame.my_pid)
+            if bike is not None and not bike.alive:
+                if self.mode == "SPECTATE":
+                    self.set_mode("OVERVIEW")
+                else:
+                    self.set_mode("SPECTATE")
     def next_spectate_target(self, frame: FrameState | None = None) -> int | None:
         """Seleciona a próxima moto viva no modo `SPECTATE` (acionado por `TAB`)."""
         ref = frame or self._last_frame
