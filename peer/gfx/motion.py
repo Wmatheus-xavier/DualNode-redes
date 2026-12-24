@@ -796,6 +796,37 @@ class MotionModel:
                 ay = w_pos * w_pos * (ly_eval - y) + 2.0 * w_pos * (lvy - vy)
                 vx += ax * h
                 vy += ay * h
+                cur_spd = math.hypot(vx, vy)
+                if cur_spd > 1e-6:
+                    target_spd = cur_spd + (v_logic - cur_spd) * 0.50
+                    sc = target_spd / cur_spd
+                    step_vx, step_vy = vx * sc, vy * sc
+                else:
+                    step_vx, step_vy = vx, vy
+                x += step_vx * h
+                y += step_vy * h
+
+            dev = math.hypot(x - lx_end, y - ly_end)
+            if dev > MAX_LOGICAL_DEVIATION:
+                sc_d = MAX_LOGICAL_DEVIATION / dev
+                x = lx_end + (x - lx_end) * sc_d
+                y = ly_end + (y - ly_end) * sc_d
+
+            if v_logic > 1e-4 and math.hypot(step_vx, step_vy) > 1e-4:
+                v_perp = -step_vx * math.sin(theta) + step_vy * math.cos(theta)
+                omega = v_perp / wb
+                theta += omega * h
+            else:
+                err_th = _shortest_angle_rad(seg_dir_theta, theta)
+                omega = err_th * 12.0
+                theta += omega * h
+
+            norm_omega = omega / spd_scale
+            if turn_sign != 0.0 and norm_omega * turn_sign < 0.0:
+                norm_omega_roll = 0.0
+            else:
+                norm_omega_roll = norm_omega
+            x_r = norm_omega_roll / 3.45
         self,
         track: _BikeTrack,
         bike: BikeState,
