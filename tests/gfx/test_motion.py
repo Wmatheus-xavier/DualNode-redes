@@ -652,6 +652,37 @@ class TestMotionPuro(unittest.TestCase):
             _make_frame(
                 tick=0,
                 alpha=0.0,
+                phase=PHASE_WAITING,
+                bikes={0: BikeState(0, (10, 10), (10, 10), "R", True)},
+            )
+        )
+        dt = 1.0 / 60.0
+        for k in range(1, 7):
+            p_entry = mm.update(
+                _make_frame(tick=1, alpha=k / 6.0, bikes={0: BikeState(0, (10, 10), (11, 10), "R", True)}),
+                dt,
+            )[0]
+
+        # Em alpha=0 do tick da curva, intenção já armada (turn_progress == 1.0) sem atraso
+        p_alpha0 = mm.update(
+            _make_frame(tick=2, alpha=0.0, bikes={0: BikeState(0, (11, 10), (11, 11), "D", True)}),
+            0.0,
+        )[0]
+        self.assertEqual(p_alpha0.turn_progress, 1.0)
+        self.assertAlmostEqual(p_alpha0.x, p_entry.x, places=7)
+
+        traj = []
+        prev_p = p_alpha0
+        for tick_off in range(7):
+            tick = 2 + tick_off
+            cp = (11, 10 + tick_off)
+            cc = (11, 11 + tick_off)
+            for k in range(1, 7):
+                alpha = k / 6.0
+                p = mm.update(
+                    _make_frame(tick=tick, alpha=alpha, bikes={0: BikeState(0, cp, cc, "D", True)}),
+                    dt,
+                )[0]
 
 if __name__ == "__main__":
     unittest.main()
