@@ -1127,6 +1127,29 @@ class Hud:
             r, g, b = info["color"]
             pb["root"].show()
             pb["key_tn"].setText(info["key"])
+            pb["name_tn"].setText(info["label"])
+            pb["state_tn"].setText(info["state_text"])
+            if info["active"]:
+                pb["bg"].setColor(0.03 + 0.14 * r, 0.04 + 0.14 * g, 0.06 + 0.14 * b, 0.72)
+                pb["border"].setColorScale(r, g, b, min(1.0, 0.75 + 0.25 * pulse))
+                pb["key_bg"].setColor(r, g, b, 0.92)
+                pb["key_tn"].setTextColor(0.04, 0.06, 0.10, 1.0)
+                pb["name_tn"].setTextColor(1.0, 1.0, 1.0, 1.0)
+                pb["state_tn"].setTextColor(0.35 + 0.65 * r, 0.35 + 0.65 * g, 0.35 + 0.65 * b, 1.0)
+            elif info["ready"]:
+                pb["bg"].setColor(0.012 + 0.06 * r, 0.020 + 0.06 * g, 0.040 + 0.06 * b, 0.58)
+                pb["border"].setColorScale(r, g, b, 0.85)
+                pb["key_bg"].setColor(0.08 + 0.36 * r, 0.10 + 0.36 * g, 0.14 + 0.36 * b, 0.92)
+                pb["key_tn"].setTextColor(0.96, 0.98, 1.0, 1.0)
+                pb["name_tn"].setTextColor(0.94, 0.97, 1.0, 0.98)
+                pb["state_tn"].setTextColor(0.32 + 0.68 * r, 0.32 + 0.68 * g, 0.32 + 0.68 * b, 0.98)
+            else:
+                pb["bg"].setColor(0.008, 0.014, 0.028, 0.36)
+                pb["border"].setColorScale(0.32, 0.42, 0.54, 0.32)
+                pb["key_bg"].setColor(0.09, 0.13, 0.19, 0.65)
+                pb["key_tn"].setTextColor(0.56, 0.64, 0.74, 0.72)
+                pb["name_tn"].setTextColor(0.58, 0.66, 0.76, 0.68)
+                pb["state_tn"].setTextColor(0.48, 0.54, 0.62, 0.62)
 
     def _update_countdown(self, frame: FrameState, dt: float) -> None:
         txt = format_countdown_text(frame.phase, frame.countdown_s, self._go_timer)
@@ -1198,6 +1221,7 @@ class Hud:
             self.set_camera_mode(camera_mode)
 
         step_dt = max(0.0, float(dt))
+        self._anim_t += step_dt
         self._fps.update(step_dt)
         self._process_events(frame, step_dt)
 
@@ -1218,6 +1242,7 @@ class Hud:
         self._update_feed_nodes()
         self._update_debug_panel(frame)
         self._update_status_and_controls(frame)
+        self._update_powerup_buttons(frame)
         self._update_countdown(frame, step_dt)
         self._update_end_overlay(frame)
         self._update_minimap(frame)
@@ -1273,6 +1298,7 @@ class Hud:
         self._feed_nodes.clear()
         self._debug_group.clear()
         self._status_group.clear()
+        self._power_buttons.clear()
         self._end_group.clear()
         self._minimap.clear()
 
@@ -1288,6 +1314,7 @@ __all__ = [
     "compute_hud_layout",
     "controls_hint_text",
     "format_countdown_text",
+    "format_powerup_buttons",
     "format_reason_text",
     "format_result_texts",
     "format_short_reason",
