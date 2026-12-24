@@ -130,10 +130,34 @@ def controls_hint_text(phase: str, camera_mode: str, my_alive: bool = True) -> s
         return "Qualquer tecla continua  |  F3: depuração  |  Q/Esc: sair"
     cam = str(camera_mode or "OVERVIEW").upper()
     if not my_alive or cam == "SPECTATE":
-        return "TAB: trocar moto  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
+        return "TAB: trocar moto  |  Mouse: olhar  |  Roda: zoom  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
+    if cam == "FIRST_PERSON":
+        return "WASD (A/D): mover  |  Mouse: olhar  |  Espaço/F: balas  |  E: veloc  |  R: fant  |  V: Chase  |  C: mapa  |  Q: sair"
     if cam == "CHASE":
-        return "A/D ou Esq/Dir: girar  |  Espaço/F: metralhadora  |  C: Overview  |  F3: debug  |  Q/Esc: sair"
-    return "WASD / Setas: mover  |  Espaço/F: metralhadora  |  C: Chase  |  F3: debug  |  Q/Esc: sair"
+        return "WASD (A/D): mover  |  Mouse: olhar  |  Roda: zoom  |  Espaço/F: balas  |  E: veloc  |  R: fant  |  V: 1ª pess  |  C: mapa  |  Q: sair"
+    return "WASD/Setas: mover  |  Espaço/F: balas  |  E: veloc  |  R: fant  |  V: 1ª pess  |  C: Chase  |  Q: sair"
+
+
+def format_powerup_buttons(frame: FrameState) -> list[dict]:
+    """Descreve os 3 botões de superpoderes do jogador local para renderização no HUD."""
+    pid = frame.my_pid
+    tick_s = max(1, int(getattr(frame, "tick_ms", 100) or 100)) / 1000.0
+    ammo = int(getattr(frame, "ammo", {}).get(pid, 0)) if pid is not None else 0
+    speed_charges = int(getattr(frame, "speed_charges", {}).get(pid, 0)) if pid is not None else 0
+    ghost_charges = int(getattr(frame, "ghost_charges", {}).get(pid, 0)) if pid is not None else 0
+    speed_ticks = int(getattr(frame, "speed_timers", {}).get(pid, 0)) if pid is not None else 0
+    ghost_ticks = int(getattr(frame, "ghost_timers", {}).get(pid, 0)) if pid is not None else 0
+
+    def _entry(kind: str, key: str, label: str, count: int, active_ticks: int) -> dict:
+        active = active_ticks > 0
+        ready = (count > 0) and not active
+        if kind == "BULLET":
+            state_txt = f"x{count}" if count > 0 else "VAZIO"
+            ready = count > 0
+        elif active:
+            state_txt = f"ATIVO {active_ticks * tick_s:.1f}s"
+        elif count > 0:
+            state_txt = f"PRONTO x{count}"
 
 
 def compute_hud_layout(aspect_ratio: float, num_players: int = 4) -> dict:
