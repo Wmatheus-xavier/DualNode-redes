@@ -74,6 +74,8 @@ def _snapshot_from_view(view) -> dict:
         "powerup_respawns",
         "speed_timers",
         "ghost_timers",
+        "speed_charges",
+        "ghost_charges",
         "ammo",
         "shoot_cooldowns",
         "bullets",
@@ -132,6 +134,8 @@ class GraphicalUI:
         self._quit_emitted = False
         self._pending_dir: str | None = None
         self._fire_pending: bool = False
+        self._speed_pending: bool = False
+        self._ghost_pending: bool = False
         self._any_key_seen = False
 
         self._observed_view = None
@@ -193,6 +197,9 @@ class GraphicalUI:
         self._quit_pending = False
         self._quit_emitted = False
         self._pending_dir = None
+        self._fire_pending = False
+        self._speed_pending = False
+        self._ghost_pending = False
         self._any_key_seen = False
         self._needs_reset = True
         self._last_meta = None
@@ -370,6 +377,12 @@ class GraphicalUI:
                 elif key == "FIRE":
                     self._fire_pending = True
                     self._any_key_seen = True
+                elif key == "USE_SPEED":
+                    self._speed_pending = True
+                    self._any_key_seen = True
+                elif key == "USE_GHOST":
+                    self._ghost_pending = True
+                    self._any_key_seen = True
                 elif key in _DIR_KEYS:
                     self._pending_dir = key
                     self._any_key_seen = True
@@ -470,6 +483,15 @@ class GraphicalUI:
             return True
         return False
 
+    def consume_speed(self) -> bool:
+        """Retorna True uma vez se a tecla de super velocidade (E) foi pressionada na janela 3D."""
+        if self._fallback_ui is not None:
+            fn = getattr(self._fallback_ui, "consume_speed", None)
+            return bool(fn()) if callable(fn) else False
+        if self._dead:
+            return False
+        if self._bridge is not None:
+            self._drain_incoming()
     def wait_key(self) -> None:
         """Aguarda o jogador pressionar qualquer tecla na janela 3D ou fechá-la."""
         if self._fallback_ui is not None:
