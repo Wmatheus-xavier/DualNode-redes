@@ -349,5 +349,32 @@ class TestCameraRigStateMachine(unittest.TestCase):
 
 class TestCameraChaseMotionIntegration(unittest.TestCase):
     @staticmethod
+    def _angle_diff(a: float, b: float) -> float:
+        return ((a - b + 180.0) % 360.0) - 180.0
+
+    def test_chase_segue_motion_model_com_atraso_suave_roll_anti_enjoo_e_snap_portal(self):
+        base = _FakeBase(16.0 / 9.0)
+        scene = _FakeScene()
+        rig = CameraRig(base, scene)
+        mm = MotionModel(100)
+        dt = 1.0 / 60.0
+
+        def _mf(tick, alpha, bikes, phase=PHASE_PLAYING, portals=None):
+            return FrameState(
+                width=40,
+                height=20,
+                tick_ms=100,
+                tick=tick,
+                alpha=alpha,
+                phase=phase,
+                countdown_s=0.0,
+                bikes=bikes,
+                events=[],
+                my_pid=0,
+                names={0: "Alice"},
+                status="",
+                result=None,
+                confirming=False,
+                cells={},
 if __name__ == "__main__":
     unittest.main()
