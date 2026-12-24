@@ -129,6 +129,34 @@ def compute_lean_pivot_transform(
     min_z = min(-x * sr + z * cr for (x, z) in pts)
     eps = float(clearance_eps) * min(1.0, abs(r_deg) / 5.0)
     offset_z = max(0.0, -min_z) + eps
+    offset_x = (
+        math.copysign(float(contact_half_width) * (1.0 - math.cos(abs(rad))), r_deg)
+        if abs(r_deg) > 1e-6
+        else 0.0
+    )
+    return (offset_x, offset_z)
+
+
+def _extract_node_xz_points(root_np: NodePath, relative_to: NodePath) -> list[tuple[float, float]]:
+    """Extrai vértices `(x, z)` dos `GeomNode` sob `root_np` no espaço local de `relative_to`."""
+    if root_np is None or root_np.isEmpty():
+        return []
+    geom_nodes: list[NodePath] = []
+    if isinstance(root_np.node(), GeomNode):
+        geom_nodes.append(root_np)
+    geom_nodes.extend(root_np.findAllMatches("**/+GeomNode"))
+
+    points_xz: list[tuple[float, float]] = []
+    for gn_np in geom_nodes:
+        mat = gn_np.getMat(relative_to)
+        gn = gn_np.node()
+        for i in range(gn.getNumGeoms()):
+            geom = gn.getGeom(i)
+            reader = GeomVertexReader(geom.getVertexData(), "vertex")
+            while not reader.isAtEnd():
+                pt = mat.xformPoint(reader.getData3())
+                points_xz.append((float(pt.x), float(pt.z)))
+    return points_xz
 
 _WHEEL_SEGS_BY_QUALITY = {
     "low": 20,
