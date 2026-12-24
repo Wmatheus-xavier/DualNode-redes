@@ -280,6 +280,14 @@ def _worker_trail_cinematica_offscreen(q) -> None:
         assert len(b._polylines) == 2
         split_pt = b._polylines[1]
         for k in range(0, len(b.indices), 3):
+            tri = b.indices[k : k + 3]
+            pt_indices = [idx // VERTS_PER_POINT for idx in tri]
+            lados = {0 if pi < split_pt else 1 for pi in pt_indices}
+            assert len(lados) == 1, f"Triângulo ligou antes/depois do portal: {pt_indices}"
+
+        trails.destroy()
+        scene.destroy()
+        q.put(("ok",))
     except Exception as exc:
         q.put(("err", repr(exc)))
     finally:
@@ -421,6 +429,26 @@ class TestRibbonBuilderPuro(unittest.TestCase):
                 self.assertAlmostEqual(wx - cx_w, esp_world_delta[0], places=6)
                 self.assertAlmostEqual(wy - cy_w, esp_world_delta[1], places=6)
 
+    def test_ribbon_motion_model_60fps_curva_zigue_zague_boost_e_portal(self):
+        """Alimenta RibbonBuilder.push_arc_point com MotionModel a 60 fps em curva, zigue-zague, boost e portal."""
+        dt = 1.0 / 60.0
+
+        def _mf(tick, alpha, bikes, phase=PHASE_PLAYING, portals=None):
+            return FrameState(
+                width=40,
+                height=20,
+                tick_ms=100,
+                tick=tick,
+                alpha=alpha,
+                phase=phase,
+                countdown_s=0.0,
+                bikes=bikes,
+                events=[],
+                my_pid=0,
+                names={0: "A"},
+                status="",
+                result=None,
+                confirming=False,
 
 class TestReconstructCellChains(unittest.TestCase):
     def test_caminho_em_l_com_head_conhecido(self):
