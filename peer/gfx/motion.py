@@ -478,31 +478,45 @@ class MotionModel:
             hdg = _theta_to_heading_deg(dir_theta)
             track.x = float(bike.cell[0])
             track.y = float(bike.cell[1])
-            track.heading_deg = _dir_heading(bike.dir)
-            track.roll_deg = self._amortecer_roll(track.roll_deg, 0.0, dt_s)
-            track.speed = v_nom
+            track.theta_rad = dir_theta
+            track.heading_deg = hdg
+            track.vx = dx * v_nom
+            track.vy = dy * v_nom
+            track.omega_rad_s = 0.0
+            track.roll_deg = 0.0
+            track.roll_rate_deg_s = 0.0
+            track.active_turn_sign = 0.0
+            track.prev_lx = track.x
+            track.prev_ly = track.y
+            track.last_logic_dir = bike.dir
+            track.speed = 0.0 if frame.phase == PHASE_ENDED else v_nom
             track.alive = True
-            return Pose(
+            return _make_pose(
                 x=track.x,
                 y=track.y,
-                heading_deg=track.heading_deg,
-                roll_deg=track.roll_deg,
-                speed=v_nom,
+                heading_deg=hdg,
+                roll_deg=0.0,
+                speed=track.speed,
                 alive=True,
+                turn_rate_deg_s=0.0,
+                turn_progress=0.0,
+                discontinuous=is_first_teleport,
             )
 
-        # 5) Avalia posição e heading nominais na trajetória suave (reta ou curva de 90°)
-        tx, ty, target_hdg, target_roll = self._avaliar_trajetoria(
-            start=track.cycle_start,
-            end=track.cycle_end,
-            entry_dir=track.entry_dir,
-            exit_dir=track.exit_dir,
-            alpha=alpha,
-            tick_s=tick_s,
-            v_nom=v_nom,
+        sx, sy = float(track.cycle_start[0]), float(track.cycle_start[1])
+        ex, ey = float(track.cycle_end[0]), float(track.cycle_end[1])
+        cur_lx = sx + (ex - sx) * alpha
+        cur_ly = sy + (ey - sy) * alpha
+        seg_cells = math.hypot(ex - sx, ey - sy)
+        v_seg = (seg_cells / tick_s) if seg_cells > 1e-9 else v_nom
+
+        turn_sign_new = (
+            self._detectar_curva(prev_logic_dir, prev_cycle_end, bike, pid_moves)
+            if ciclo_mudou
+            else None
         )
 
-        # 6) Anti-teleporte em rajadas (se dt > 0 e alvo saltou muito longe num único frame)
+        dist_to_cur = math.hypot(cur_lx - track.x, cur_ly - track.y)
         prev_x, prev_y = track.x, track.y
         dx_to_target = tx - prev_x
         dy_to_target = ty - prev_y
