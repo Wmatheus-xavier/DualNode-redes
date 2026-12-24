@@ -159,6 +159,23 @@ class TestMapKeyChase(unittest.TestCase):
         self.assertEqual(map_key("w", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=90.0), "L")
         self.assertIsNone(map_key("a", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=90.0))
         self.assertEqual(map_key("d", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=90.0), "U")
+        self.assertEqual(map_key("s", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=90.0), "R")
+
+        # Olhar girado -90° (R): W=R, A=U, D=D (bloqueado por oposto a U!), S=L
+        self.assertEqual(map_key("w", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=-90.0), "R")
+        self.assertEqual(map_key("a", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=-90.0), "U")
+        self.assertIsNone(map_key("d", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=-90.0))
+        self.assertEqual(map_key("s", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=-90.0), "L")
+
+        # Olhar girado 180° (D): S continua frente (U), W seria inversão 180° (D -> None)
+        self.assertIsNone(map_key("w", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=180.0))
+        self.assertEqual(map_key("s", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=180.0), "U")
+        self.assertEqual(map_key("a", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=180.0), "R")
+        self.assertEqual(map_key("d", my_dir="U", camera_mode="CHASE", view_yaw_offset_deg=180.0), "L")
+
+        # Em FIRST_PERSON, direção continua presa ao guidão mesmo olhando pelo capacete
+        self.assertEqual(map_key("w", my_dir="U", camera_mode="FIRST_PERSON", view_yaw_offset_deg=90.0), "U")
+        self.assertEqual(map_key("a", my_dir="U", camera_mode="FIRST_PERSON", view_yaw_offset_deg=90.0), "L")
 
     def test_chase_sem_my_dir_faz_fallback_seguro(self):
         self.assertEqual(map_key("arrow_left", my_dir=None, camera_mode="CHASE"), "L")
@@ -169,6 +186,8 @@ class TestMapUiActionEInputFilter(unittest.TestCase):
     def test_acoes_locais_ui(self):
         self.assertEqual(map_ui_action("c"), "TOGGLE_CAMERA")
         self.assertEqual(map_ui_action("C"), "TOGGLE_CAMERA")
+        self.assertEqual(map_ui_action("v"), "TOGGLE_FIRST_PERSON")
+        self.assertEqual(map_ui_action("V"), "TOGGLE_FIRST_PERSON")
         self.assertEqual(map_ui_action("tab"), "SPECTATE_NEXT")
         self.assertEqual(map_ui_action("f3"), "TOGGLE_DEBUG")
         self.assertEqual(map_ui_action("m"), "TOGGLE_MUTE")
