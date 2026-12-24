@@ -441,6 +441,32 @@ class TestAntiCheatAndElectionSuperpowers(unittest.TestCase):
             "match_id": "88",
             "host_slot": 0,
             "config": {"width": 40, "height": 20, "tick_ms": 50},
+            "players": [
+                {"slot": 0, "name": "Host", "host": "127.0.0.1", "port": p_host},
+                {"slot": 1, "name": "Peer", "host": "127.0.0.1", "port": p_cli},
+            ],
+        }
+        cfg = copy.deepcopy(DEFAULTS)
+        host = Host(cfg, match_start, host_slot=0)
+        cli = Client(cfg, match_start, meu_pid=1)
+        host.jog[1]["presente"] = True
+        host._tratar_input(1, proto.input_msg("88", 1, 1, "L", 0, sseq=1, gseq=1))
+        self.assertTrue(host.jog[1]["speed_pending"])
+        self.assertTrue(host.jog[1]["ghost_pending"])
+        host.jog[1]["speed_pending"] = False
+        host.jog[1]["ghost_pending"] = False
+        # Mesmo sseq/gseq repetido não re-arma
+        host._tratar_input(1, proto.input_msg("88", 1, 2, "L", 0, sseq=1, gseq=1))
+        self.assertFalse(host.jog[1]["speed_pending"])
+        self.assertFalse(host.jog[1]["ghost_pending"])
+
+        class _PowerUI:
+            def __init__(self):
+                self.s = True
+                self.g = True
+
+            def poll_input(self):
+                return "L"
 
 class TestNetworkingFireFseqAndValidation(unittest.TestCase):
     def test_protocol_input_fseq_e_validar_registro(self):
